@@ -171,11 +171,13 @@ Page({
         reportReason: 'copyright',
         reportDetail: '',
         reportNotice: '',
+        createMode: false,
     },
 
     onLoad(options = {}) {
         const branding = resolveChoirBranding();
         const tierEnabled = cloudConfig.TIER_MODE === 'tier1' && !!cloudConfig.ENABLE_CHOIR_WORKSPACE;
+        const createMode = options?.mode === 'create';
         const requestedChoirId = typeof options?.choirId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(options.choirId)
             ? options.choirId
             : '';
@@ -192,16 +194,17 @@ Page({
         this.setData({
             branding,
             tierEnabled,
+            createMode,
             activeChoirId: requestedChoirId,
             notice: tierEnabled ? '' : branding.choir.tierDisabled,
             ...profilePatch,
         });
         try {
-            wx.setNavigationBarTitle({ title: branding.choir.title });
+            wx.setNavigationBarTitle({ title: createMode ? branding.choir.createTitle : branding.choir.title });
         } catch (_) { /* 忽略不支持动态标题 */ }
         this.refreshPublishableSongs();
         const hasCloud = typeof wx !== 'undefined' && wx.cloud && typeof wx.cloud.callFunction === 'function';
-        if (tierEnabled && options?.autoLoad !== false && (options?.choirId || hasCloud)) {
+        if (tierEnabled && !createMode && options?.autoLoad !== false && (options?.choirId || hasCloud)) {
             this.pendingLoad = this.refreshWorkspaces({ background: !options?.choirId });
         }
     },
@@ -436,6 +439,16 @@ Page({
         }
     },
 
+    handleEnterCreateMode() {
+        const text = (this.data.branding || resolveChoirBranding()).choir;
+        this.setData({ createMode: true, notice: '' });
+        try {
+            if (typeof wx !== 'undefined' && typeof wx.setNavigationBarTitle === 'function') {
+                wx.setNavigationBarTitle({ title: text.createTitle });
+            }
+        } catch (_) { /* noop */ }
+    },
+
     handleCreateNameInput(e) { this.setData({ createName: e?.detail?.value ?? '' }); },
     handleCreateDescInput(e) { this.setData({ createDesc: e?.detail?.value ?? '' }); },
     handleCreateAliasInput(e) { this.setData({ createAlias: e?.detail?.value ?? '' }); },
@@ -466,6 +479,7 @@ Page({
                 createName: '',
                 createDesc: '',
                 createAlias: '',
+                createMode: false,
                 activeChoirId: choir.choirId,
                 busy: false,
             });
@@ -615,7 +629,7 @@ Page({
     async handlePublishScore() {
         const choir = this.data.activeChoir;
         const songId = this.data.selectedPublishId;
-        if (!choir || choir.role !== 'leader' || !songId || this.data.busy) return null;
+        if (!choir || (choir.role !== 'leader' && choir.role !== 'section_leader') || !songId || this.data.busy) return null;
         const model = getSong(songId);
         if (!model) return null;
         const text = (this.data.branding || resolveChoirBranding()).choir;
@@ -638,7 +652,7 @@ Page({
         const scoreId = event?.currentTarget?.dataset?.scoreId;
         const songId = event?.currentTarget?.dataset?.songId || this.data.selectedPublishId;
         const existing = this.data.choirScores.find((s) => s.scoreId === scoreId);
-        if (!choir || choir.role !== 'leader' || !scoreId || !songId || !existing || this.data.busy) return null;
+        if (!choir || (choir.role !== 'leader' && choir.role !== 'section_leader') || !scoreId || !songId || !existing || this.data.busy) return null;
         const model = getSong(songId);
         if (!model) return null;
         const text = (this.data.branding || resolveChoirBranding()).choir;
@@ -1071,7 +1085,7 @@ Page({
         const appName = this.data.branding?.appName || defaultBranding.appName;
         if (choir?.inviteCode) {
             return {
-                title: `${appName} · ${choir.name}`,
+                title: `邀请你加入「${choir.name}」`,
                 path: `/pages/share-landing/index?choirId=${encodeURIComponent(choir.choirId)}&inviteCode=${encodeURIComponent(choir.inviteCode)}`,
             };
         }

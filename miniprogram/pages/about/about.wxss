@@ -131,6 +131,14 @@
     font-size: 26rpx;
 }
 
+.profile-block-first {
+    margin-top: 0;
+}
+
+.choir-create-row {
+    margin-top: 8rpx;
+}
+
 .choir-compact-row {
     margin-top: 20rpx;
     padding: 18rpx 4rpx 6rpx;

@@ -250,13 +250,15 @@ test('pages/about loads without avatar, manages profile & choirs silently, toggl
     assert.equal(page.data.nickname, '男高小明');
     assert.equal(toasts[toasts.length - 1].title, branding.about.profileSavedToast);
 
-    // Default part toggle on/off & immediate persistence
+    // Default part selects and stays fixed (radio-style, single active part)
     page.handleDefaultPartTap({ currentTarget: { dataset: { id: 'T' } } });
     assert.equal(page.data.defaultPart, 'T');
     assert.equal(storage.get('dolce_user_profile_v1').defaultPart, 'T');
     page.handleDefaultPartTap({ currentTarget: { dataset: { id: 'T' } } });
-    assert.equal(page.data.defaultPart, '');
-    assert.equal(storage.get('dolce_user_profile_v1').defaultPart, '');
+    assert.equal(page.data.defaultPart, 'T');
+    page.handleDefaultPartTap({ currentTarget: { dataset: { id: 'S' } } });
+    assert.equal(page.data.defaultPart, 'S');
+    assert.equal(storage.get('dolce_user_profile_v1').defaultPart, 'S');
 
     // Joined choirs rendered with role badge & partRoleLabel and navigate to workspace
     assert.equal(page.data.myChoirs.length, 3);
@@ -290,14 +292,14 @@ test('pages/about loads without avatar, manages profile & choirs silently, toggl
     page.handleCloseLegalModal();
     assert.equal(page.data.legalModalOpen, false);
 
-    // Verify WXML structure: no avatar, has profile/choirs/legalModalOpen, and no sprawling bottom cards outside modal
+    // Verify WXML structure: no avatar, no userId/nickname clutter, has defaultPart, choir & create entry, and legalModalOpen
     const aboutWxml = fs.readFileSync(path.join(MP, 'pages/about/about.wxml'), 'utf8');
     const aboutJs = fs.readFileSync(path.join(MP, 'pages/about/about.js'), 'utf8');
     assert.doesNotMatch(aboutWxml + aboutJs, /avatar|chooseAvatar|userInfo/i);
-    assert.match(aboutWxml, /handleCopyUserId/);
-    assert.match(aboutWxml, /handleSaveProfile/);
+    assert.doesNotMatch(aboutWxml, /user-id-pill|profile-input/);
     assert.match(aboutWxml, /handleDefaultPartTap/);
     assert.match(aboutWxml, /handleOpenChoirWorkspace/);
+    assert.match(aboutWxml, /handleCreateChoirEntry/);
     assert.match(aboutWxml, /legalModalOpen/);
     assert.match(aboutWxml, /handleOpenLegalModal/);
     assert.match(aboutWxml, /handleCloseLegalModal/);

@@ -91,6 +91,28 @@
     border: 1rpx solid #e7d8ce;
 }
 
+.choir-top-arrow {
+    font-size: 42rpx;
+    line-height: 1;
+    color: #982d3d;
+    padding-left: 12rpx;
+    flex-shrink: 0;
+}
+
+.choir-song-card.option {
+    padding: 24rpx 28rpx;
+}
+
+.cloud-heading-clickable {
+    cursor: pointer;
+}
+
+.cloud-toggle-arrow {
+    font-size: 38rpx;
+    line-height: 1;
+    padding-left: 12rpx;
+}
+
 .choir-manage-btn {
     margin: 0;
     flex-shrink: 0;

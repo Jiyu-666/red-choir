@@ -1,393 +1,333 @@
 <view class="container" wx:if="{{branding}}">
-    <view class="header">
-        <text class="page-title">{{branding.choir.title}}</text>
-        <text class="page-sub">{{branding.choir.subtitle}}</text>
-    </view>
-
     <view class="notice" wx:if="{{notice}}">{{notice}}</view>
     <view class="notice notice-info" wx:if="{{reportNotice}}">{{reportNotice}}</view>
 
     <block wx:if="{{tierEnabled}}">
-        <view class="card">
-            <view class="row-between">
-                <text class="card-title">{{branding.choir.myChoirsTitle}}</text>
-                <button size="mini" class="btn-secondary inline-btn" disabled="{{busy}}" bindtap="refreshWorkspaces">↻</button>
-            </view>
-            <view wx:if="{{!choirs.length}}" class="muted">{{branding.choir.emptyChoirs}}</view>
-            <view class="choir-tabs" wx:if="{{choirs.length}}">
-                <view
-                    wx:for="{{choirs}}"
-                    wx:key="choirId"
-                    class="choir-pill {{activeChoirId === item.choirId ? 'choir-pill-active' : ''}}"
-                    data-id="{{item.choirId}}"
-                    bindtap="handleSelectChoir"
-                >
-                    <text class="pill-name">{{item.name}}</text>
-                    <text class="pill-role">{{item.role === 'leader' ? branding.choir.leaderTag : (item.role === 'section_leader' ? branding.choir.sectionLeaderTag : branding.choir.memberTag)}}</text>
+        <block wx:if="{{createMode}}">
+            <view class="card">
+                <text class="card-title">{{branding.choir.createTitle}}</text>
+                <input class="input" maxlength="64" value="{{createName}}" placeholder="{{branding.choir.choirNamePlaceholder}}" bindinput="handleCreateNameInput" />
+                <input class="input" maxlength="200" value="{{createDesc}}" placeholder="{{branding.choir.choirDescPlaceholder}}" bindinput="handleCreateDescInput" />
+                <view class="role-strip">
+                    <button
+                        wx:for="{{partRoleOptions}}"
+                        wx:key="code"
+                        size="mini"
+                        class="{{createRole === item.code ? 'btn-primary role-btn' : 'btn-secondary role-btn'}}"
+                        data-role="{{item.code}}"
+                        bindtap="handleCreateRoleTap"
+                    >{{item.label}}</button>
                 </view>
+                <button class="btn-primary" disabled="{{busy}}" bindtap="handleCreateChoir">{{branding.choir.createBtn}}</button>
             </view>
-        </view>
+        </block>
 
-        <view class="card" wx:if="{{activeChoir}}">
-            <view class="row-between">
-                <text class="card-title">{{activeChoir.name}}</text>
-                <button
-                    size="mini"
-                    class="btn-secondary inline-btn"
-                    data-target-type="choir"
-                    data-target-id="{{activeChoir.choirId}}"
-                    bindtap="handleOpenReport"
-                >{{branding.choir.reportAbuseBtn}}</button>
-            </view>
-            <text wx:if="{{activeChoir.description}}" class="muted">{{activeChoir.description}}</text>
-
-            <view class="choir-tabs subtab-strip">
-                <view
-                    class="choir-pill {{activeTab === 'scores' ? 'choir-pill-active' : ''}}"
-                    data-tab="scores"
-                    bindtap="handleSwitchTab"
-                >{{branding.choir.tabScores}}</view>
-                <view
-                    class="choir-pill {{activeTab === 'homework' ? 'choir-pill-active' : ''}}"
-                    data-tab="homework"
-                    bindtap="handleSwitchTab"
-                >{{branding.choir.tabHomework}}</view>
-                <view
-                    wx:if="{{activeChoir.role === 'leader' || activeChoir.role === 'section_leader'}}"
-                    class="choir-pill {{activeTab === 'members' ? 'choir-pill-active' : ''}}"
-                    data-tab="members"
-                    bindtap="handleSwitchTab"
-                >{{branding.choir.tabMembers}}</view>
-            </view>
-
-            <block wx:if="{{activeTab === 'scores'}}">
-                <view class="section-sub">{{branding.choir.scoresTitle}}</view>
-                <view wx:if="{{!choirScores.length}}" class="muted">{{branding.choir.emptyScores}}</view>
-                <view wx:for="{{choirScores}}" wx:key="scoreId" class="score-row">
-                    <view class="score-info">
-                        <text class="score-title">{{item.title}}</text>
-                        <text class="muted">{{branding.choir.versionPrefix}}{{item.version}}</text>
-                    </view>
-                    <view class="btn-row">
-                        <button size="mini" class="btn-primary inline-btn" data-score-id="{{item.scoreId}}" disabled="{{busy}}" bindtap="handleOpenChoirScore">
-                            {{branding.choir.openScoreBtn}}
-                        </button>
-                        <button size="mini" class="btn-secondary inline-btn" data-score-id="{{item.scoreId}}" bindtap="handleOpenErrata">
-                            {{branding.choir.errataEntryBtn}}
-                        </button>
-                        <button wx:if="{{activeChoir.role === 'leader'}}" size="mini" class="btn-secondary inline-btn" data-score-id="{{item.scoreId}}" disabled="{{busy}}" bindtap="handleUpdateScore">
-                            {{branding.choir.updateBtn}}
-                        </button>
-                        <button
-                            size="mini"
-                            class="btn-secondary inline-btn"
-                            data-target-type="choir_score"
-                            data-target-id="{{item.scoreId}}"
-                            bindtap="handleOpenReport"
-                        >{{branding.choir.reportAbuseBtn}}</button>
+        <block wx:else>
+            <view class="card" wx:if="{{choirs.length > 1}}">
+                <view class="row-between">
+                    <text class="card-title">{{branding.choir.myChoirsTitle}}</text>
+                    <button size="mini" class="btn-secondary inline-btn" disabled="{{busy}}" bindtap="refreshWorkspaces">↻</button>
+                </view>
+                <view class="choir-tabs">
+                    <view
+                        wx:for="{{choirs}}"
+                        wx:key="choirId"
+                        class="choir-pill {{activeChoirId === item.choirId ? 'choir-pill-active' : ''}}"
+                        data-id="{{item.choirId}}"
+                        bindtap="handleSelectChoir"
+                    >
+                        <text class="pill-name">{{item.name}}</text>
+                        <text class="pill-role">{{item.role === 'leader' ? branding.choir.leaderTag : (item.role === 'section_leader' ? branding.choir.sectionLeaderTag : branding.choir.memberTag)}}</text>
                     </view>
                 </view>
+            </view>
 
-                <block wx:if="{{activeChoir.role === 'leader'}}">
-                    <view class="section-sub">{{branding.choir.publishTitle}}</view>
-                    <view wx:if="{{!publishableSongs.length}}" class="muted">{{branding.choir.publishEmpty}}</view>
-                    <block wx:else>
-                        <view class="choir-tabs">
-                            <view
-                                wx:for="{{publishableSongs}}"
-                                wx:key="id"
-                                class="choir-pill {{selectedPublishId === item.id ? 'choir-pill-active' : ''}}"
-                                data-id="{{item.id}}"
-                                bindtap="handleSelectPublishSong"
-                            >{{item.title}}</view>
+            <view class="card" wx:if="{{activeChoir}}">
+                <view class="row-between">
+                    <text class="card-title">{{activeChoir.name}}</text>
+                    <button size="mini" class="btn-secondary inline-btn" disabled="{{busy}}" bindtap="refreshWorkspaces">↻</button>
+                </view>
+                <text wx:if="{{activeChoir.description}}" class="muted">{{activeChoir.description}}</text>
+
+                <view class="choir-tabs subtab-strip">
+                    <view
+                        class="choir-pill {{activeTab === 'scores' ? 'choir-pill-active' : ''}}"
+                        data-tab="scores"
+                        bindtap="handleSwitchTab"
+                    >{{branding.choir.tabScores}}</view>
+                    <view
+                        class="choir-pill {{activeTab === 'homework' ? 'choir-pill-active' : ''}}"
+                        data-tab="homework"
+                        bindtap="handleSwitchTab"
+                    >{{branding.choir.tabHomework}}</view>
+                    <view
+                        wx:if="{{activeChoir.role === 'leader' || activeChoir.role === 'section_leader'}}"
+                        class="choir-pill {{activeTab === 'members' ? 'choir-pill-active' : ''}}"
+                        data-tab="members"
+                        bindtap="handleSwitchTab"
+                    >{{branding.choir.tabMembers}}</view>
+                </view>
+
+                <block wx:if="{{activeTab === 'scores'}}">
+                    <view class="section-sub">{{branding.choir.scoresTitle}}</view>
+                    <view wx:if="{{!choirScores.length}}" class="muted">{{branding.choir.emptyScores}}</view>
+                    <view wx:for="{{choirScores}}" wx:key="scoreId" class="score-row">
+                        <view class="score-info">
+                            <text class="score-title">{{item.title}}</text>
                         </view>
-                        <view class="row-between switch-row">
-                            <text class="muted">{{branding.choir.allowPdfLabel}}</text>
-                            <switch checked="{{allowMemberPdf}}" bindchange="handleToggleAllowPdf" />
+                        <view class="btn-row">
+                            <button size="mini" class="btn-primary inline-btn" data-score-id="{{item.scoreId}}" disabled="{{busy}}" bindtap="handleOpenChoirScore">
+                                {{branding.choir.openScoreBtn}}
+                            </button>
+                            <button wx:if="{{activeChoir.role === 'leader' || activeChoir.role === 'section_leader'}}" size="mini" class="btn-secondary inline-btn" data-score-id="{{item.scoreId}}" disabled="{{busy}}" bindtap="handleUpdateScore">
+                                {{branding.choir.updateBtn}}
+                            </button>
                         </view>
-                        <button class="btn-primary" disabled="{{busy || !selectedPublishId}}" bindtap="handlePublishScore">
-                            {{branding.choir.publishBtn}}
-                        </button>
+                    </view>
+
+                    <block wx:if="{{activeChoir.role === 'leader' || activeChoir.role === 'section_leader'}}">
+                        <view class="section-sub">{{branding.choir.publishTitle}}</view>
+                        <view wx:if="{{!publishableSongs.length}}" class="muted">{{branding.choir.publishEmpty}}</view>
+                        <block wx:else>
+                            <view class="choir-tabs">
+                                <view
+                                    wx:for="{{publishableSongs}}"
+                                    wx:key="id"
+                                    class="choir-pill {{selectedPublishId === item.id ? 'choir-pill-active' : ''}}"
+                                    data-id="{{item.id}}"
+                                    bindtap="handleSelectPublishSong"
+                                >{{item.title}}</view>
+                            </view>
+                            <view class="row-between switch-row">
+                                <text class="muted">{{branding.choir.allowPdfLabel}}</text>
+                                <switch checked="{{allowMemberPdf}}" bindchange="handleToggleAllowPdf" />
+                            </view>
+                            <button class="btn-primary" disabled="{{busy || !selectedPublishId}}" bindtap="handlePublishScore">
+                                {{branding.choir.publishBtn}}
+                            </button>
+                        </block>
                     </block>
                 </block>
-            </block>
 
-            <block wx:if="{{activeTab === 'homework'}}">
-                <view wx:if="{{activeChoir.role === 'leader' || activeChoir.role === 'section_leader'}}" class="hw-create-box">
-                    <view class="section-sub">{{branding.choir.homework.createTitle}}</view>
-                    <input class="input" maxlength="60" value="{{hwTitle}}" placeholder="{{branding.choir.homework.titlePlaceholder}}" bindinput="handleHwTitleInput" />
-                    <input class="input" maxlength="32" value="{{hwMeasureRange}}" placeholder="{{branding.choir.homework.measurePlaceholder}}" bindinput="handleHwMeasureInput" />
-                    <input class="input" maxlength="32" value="{{hwDueText}}" placeholder="{{branding.choir.homework.duePlaceholder}}" bindinput="handleHwDueInput" />
-                    <textarea class="textarea" maxlength="200" value="{{hwNote}}" placeholder="{{branding.choir.homework.notePlaceholder}}" bindinput="handleHwNoteInput" />
-                    <text class="muted">{{branding.choir.homework.targetPartsLabel}}</text>
-                    <view class="role-strip">
-                        <button
-                            wx:for="{{partRoleOptions}}"
-                            wx:key="code"
-                            size="mini"
-                            class="{{hwTargetPartMap[item.code] ? 'btn-primary role-btn' : 'btn-secondary role-btn'}}"
-                            data-role="{{item.code}}"
-                            disabled="{{activeChoir.role === 'section_leader' && activeChoir.partRole !== item.code}}"
-                            bindtap="handleHwToggleTargetPart"
-                        >{{item.label}}</button>
-                    </view>
-                    <button class="btn-primary" disabled="{{busy}}" bindtap="handleCreateHomework">{{branding.choir.homework.publishBtn}}</button>
-                </view>
-
-                <view class="section-sub">{{branding.choir.homework.title}}</view>
-                <view wx:if="{{!assignments.length}}" class="muted">{{branding.choir.homework.empty}}</view>
-                <view wx:for="{{assignments}}" wx:key="assignmentId" class="hw-card">
-                    <view class="row-between">
-                        <text class="score-title">{{item.title}}</text>
-                        <text wx:if="{{item.status === 'closed'}}" class="status-pill">{{branding.choir.homework.closedTag}}</text>
-                    </view>
-                    <view class="hw-meta">
-                        <text wx:if="{{item.measureRange}}" class="muted">{{item.measureRange}}</text>
-                        <text class="muted">{{item.targetPartsText}}</text>
-                        <text wx:if="{{item.dueText}}" class="muted">{{item.dueText}}</text>
-                    </view>
-                    <text wx:if="{{item.note}}" class="muted">{{item.note}}</text>
-
-                    <view wx:if="{{item.mySubmission}}" class="hw-my-box">
-                        <text class="hw-status-ok">{{item.myStatusText}}</text>
-                        <text class="muted" wx:if="{{item.mySubmission.note}}">{{item.mySubmission.note}}</text>
-                        <view wx:if="{{item.mySubmission.feedback}}" class="hw-feedback-box">
-                            <text class="hw-feedback-author">{{item.mySubmission.feedback.byAlias}}</text>
-                            <text class="hw-feedback-text">{{item.mySubmission.feedback.text}}</text>
+                <block wx:if="{{activeTab === 'homework'}}">
+                    <view wx:if="{{activeChoir.role === 'leader' || activeChoir.role === 'section_leader'}}" class="hw-create-box">
+                        <view class="section-sub">{{branding.choir.homework.createTitle}}</view>
+                        <input class="input" maxlength="60" value="{{hwTitle}}" placeholder="{{branding.choir.homework.titlePlaceholder}}" bindinput="handleHwTitleInput" />
+                        <input class="input" maxlength="32" value="{{hwMeasureRange}}" placeholder="{{branding.choir.homework.measurePlaceholder}}" bindinput="handleHwMeasureInput" />
+                        <input class="input" maxlength="32" value="{{hwDueText}}" placeholder="{{branding.choir.homework.duePlaceholder}}" bindinput="handleHwDueInput" />
+                        <textarea class="textarea" maxlength="200" value="{{hwNote}}" placeholder="{{branding.choir.homework.notePlaceholder}}" bindinput="handleHwNoteInput" />
+                        <text class="muted">{{branding.choir.homework.targetPartsLabel}}</text>
+                        <view class="role-strip">
+                            <button
+                                wx:for="{{partRoleOptions}}"
+                                wx:key="code"
+                                size="mini"
+                                class="{{hwTargetPartMap[item.code] ? 'btn-primary role-btn' : 'btn-secondary role-btn'}}"
+                                data-role="{{item.code}}"
+                                disabled="{{activeChoir.role === 'section_leader' && activeChoir.partRole !== item.code}}"
+                                bindtap="handleHwToggleTargetPart"
+                            >{{item.label}}</button>
                         </view>
-                        <button
-                            size="mini"
-                            class="btn-secondary inline-btn"
-                            data-id="{{item.assignmentId}}"
-                            data-homework-id="{{item.mySubmission.homeworkId}}"
-                            disabled="{{busy}}"
-                            bindtap="handleWithdrawHomework"
-                        >{{branding.choir.homework.withdrawBtn}}</button>
+                        <button class="btn-primary" disabled="{{busy}}" bindtap="handleCreateHomework">{{branding.choir.homework.publishBtn}}</button>
                     </view>
 
-                    <view wx:if="{{item.canSubmit}}" class="hw-record-box">
-                        <view class="btn-row">
-                            <button
-                                wx:if="{{recordingAssignmentId !== item.assignmentId}}"
-                                size="mini"
-                                class="btn-secondary inline-btn"
-                                data-id="{{item.assignmentId}}"
-                                disabled="{{busy}}"
-                                bindtap="handleStartRecordHomework"
-                            >{{branding.choir.homework.recordStartBtn}}</button>
-                            <button
-                                wx:else
-                                size="mini"
-                                class="btn-primary inline-btn"
-                                bindtap="handleStopRecordHomework"
-                            >{{branding.choir.homework.recordStopBtn}}</button>
-                            <button
-                                wx:if="{{recordedClips[item.assignmentId]}}"
-                                size="mini"
-                                class="btn-secondary inline-btn"
-                                data-id="{{item.assignmentId}}"
-                                bindtap="handleTogglePreviewHomework"
-                            >{{previewPlayingId === item.assignmentId ? branding.choir.homework.previewStopBtn : branding.choir.homework.previewPlayBtn}}</button>
+                    <view class="section-sub">{{branding.choir.homework.title}}</view>
+                    <view wx:if="{{!assignments.length}}" class="muted">{{branding.choir.homework.empty}}</view>
+                    <view wx:for="{{assignments}}" wx:key="assignmentId" class="hw-card">
+                        <view class="row-between">
+                            <text class="score-title">{{item.title}}</text>
+                            <text wx:if="{{item.status === 'closed'}}" class="status-pill">{{branding.choir.homework.closedTag}}</text>
                         </view>
-                        <block wx:if="{{recordedClips[item.assignmentId]}}">
-                            <input
-                                class="input hw-note-input"
-                                maxlength="160"
-                                value="{{hwSubmitNotes[item.assignmentId] || ''}}"
-                                data-id="{{item.assignmentId}}"
-                                placeholder="{{branding.choir.homework.submitNotePlaceholder}}"
-                                bindinput="handleHwSubmitNoteInput"
-                            />
-                            <text class="disclosure">{{branding.choir.homework.audioConsentHint}}</text>
-                            <button
-                                size="mini"
-                                class="btn-primary inline-btn"
-                                data-id="{{item.assignmentId}}"
-                                disabled="{{busy}}"
-                                bindtap="handleSubmitHomework"
-                            >{{item.mySubmission ? branding.choir.homework.resubmitBtn : branding.choir.homework.submitBtn}}</button>
-                        </block>
-                    </view>
-
-                    <view wx:if="{{activeChoir.role === 'leader' || activeChoir.role === 'section_leader'}}" class="hw-leader-bar">
-                        <view class="btn-row">
-                            <button
-                                size="mini"
-                                class="btn-secondary inline-btn"
-                                data-id="{{item.assignmentId}}"
-                                bindtap="handleToggleSubmissions"
-                            >{{branding.choir.homework.submissionsTitle}} ({{branding.choir.homework.submittedCountPrefix}}{{item.submittedCount || 0}})</button>
-                            <button
-                                wx:if="{{item.status === 'active' && item.canClose}}"
-                                size="mini"
-                                class="btn-secondary inline-btn"
-                                data-id="{{item.assignmentId}}"
-                                disabled="{{busy}}"
-                                bindtap="handleCloseHomework"
-                            >{{branding.choir.homework.closeBtn}}</button>
+                        <view class="hw-meta">
+                            <text wx:if="{{item.measureRange}}" class="muted">{{item.measureRange}}</text>
+                            <text class="muted">{{item.targetPartsText}}</text>
+                            <text wx:if="{{item.dueText}}" class="muted">{{item.dueText}}</text>
                         </view>
+                        <text wx:if="{{item.note}}" class="muted">{{item.note}}</text>
 
-                        <view wx:if="{{expandedSubmissionsId === item.assignmentId && submissionsByAssignment[item.assignmentId]}}" class="hw-subs-panel">
-                            <view class="hw-unsubmitted" wx:if="{{submissionsByAssignment[item.assignmentId].unsubmittedMembers.length}}">
-                                <text class="muted">{{branding.choir.homework.unsubmittedTitle}}</text>
-                                <text
-                                    wx:for="{{submissionsByAssignment[item.assignmentId].unsubmittedMembers}}"
-                                    wx:for-item="um"
-                                    wx:key="memberId"
-                                    class="muted"
-                                >{{um.alias}} ({{um.partLabel}})</text>
+                        <view wx:if="{{item.mySubmission}}" class="hw-my-box">
+                            <text class="hw-status-ok">{{item.myStatusText}}</text>
+                            <text class="muted" wx:if="{{item.mySubmission.note}}">{{item.mySubmission.note}}</text>
+                            <view wx:if="{{item.mySubmission.feedback}}" class="hw-feedback-box">
+                                <text class="hw-feedback-author">{{item.mySubmission.feedback.byAlias}}</text>
+                                <text class="hw-feedback-text">{{item.mySubmission.feedback.text}}</text>
                             </view>
-                            <text wx:else class="muted">{{branding.choir.homework.allSubmittedText}}</text>
+                            <button
+                                size="mini"
+                                class="btn-secondary inline-btn"
+                                data-id="{{item.assignmentId}}"
+                                data-homework-id="{{item.mySubmission.homeworkId}}"
+                                disabled="{{busy}}"
+                                bindtap="handleWithdrawHomework"
+                            >{{branding.choir.homework.withdrawBtn}}</button>
+                        </view>
 
-                            <view
-                                wx:for="{{submissionsByAssignment[item.assignmentId].items}}"
-                                wx:for-item="sub"
-                                wx:key="homeworkId"
-                                class="hw-sub-row"
-                            >
-                                <view class="row-between">
-                                    <text class="member-label">{{sub.memberAlias}} · {{sub.partLabel}} · {{sub.durationSec}}s</text>
-                                    <text class="status-pill">{{sub.statusTag}}</text>
-                                </view>
-                                <text wx:if="{{sub.note}}" class="muted">{{sub.note}}</text>
-                                <view class="btn-row">
-                                    <button
-                                        size="mini"
-                                        class="btn-secondary inline-btn"
-                                        data-homework-id="{{sub.homeworkId}}"
-                                        bindtap="handlePlaySubmission"
-                                    >{{playingHomeworkId === sub.homeworkId ? branding.choir.homework.stopSubmissionBtn : branding.choir.homework.playSubmissionBtn}}</button>
-                                </view>
+                        <view wx:if="{{item.canSubmit}}" class="hw-record-box">
+                            <view class="btn-row">
+                                <button
+                                    wx:if="{{recordingAssignmentId !== item.assignmentId}}"
+                                    size="mini"
+                                    class="btn-secondary inline-btn"
+                                    data-id="{{item.assignmentId}}"
+                                    disabled="{{busy}}"
+                                    bindtap="handleStartRecordHomework"
+                                >{{branding.choir.homework.recordStartBtn}}</button>
+                                <button
+                                    wx:else
+                                    size="mini"
+                                    class="btn-primary inline-btn"
+                                    bindtap="handleStopRecordHomework"
+                                >{{branding.choir.homework.recordStopBtn}}</button>
+                                <button
+                                    wx:if="{{recordedClips[item.assignmentId]}}"
+                                    size="mini"
+                                    class="btn-secondary inline-btn"
+                                    data-id="{{item.assignmentId}}"
+                                    bindtap="handleTogglePreviewHomework"
+                                >{{previewPlayingId === item.assignmentId ? branding.choir.homework.previewStopBtn : branding.choir.homework.previewPlayBtn}}</button>
+                            </view>
+                            <block wx:if="{{recordedClips[item.assignmentId]}}">
                                 <input
                                     class="input hw-note-input"
-                                    maxlength="200"
-                                    value="{{feedbackDrafts[sub.homeworkId] || ''}}"
-                                    data-homework-id="{{sub.homeworkId}}"
-                                    placeholder="{{branding.choir.homework.feedbackPlaceholder}}"
-                                    bindinput="handleFeedbackInput"
+                                    maxlength="160"
+                                    value="{{hwSubmitNotes[item.assignmentId] || ''}}"
+                                    data-id="{{item.assignmentId}}"
+                                    placeholder="{{branding.choir.homework.submitNotePlaceholder}}"
+                                    bindinput="handleHwSubmitNoteInput"
                                 />
+                                <text class="disclosure">{{branding.choir.homework.audioConsentHint}}</text>
                                 <button
                                     size="mini"
                                     class="btn-primary inline-btn"
-                                    data-homework-id="{{sub.homeworkId}}"
-                                    data-assignment-id="{{item.assignmentId}}"
+                                    data-id="{{item.assignmentId}}"
                                     disabled="{{busy}}"
-                                    bindtap="handleSaveFeedback"
-                                >{{branding.choir.homework.saveFeedbackBtn}}</button>
+                                    bindtap="handleSubmitHomework"
+                                >{{item.mySubmission ? branding.choir.homework.resubmitBtn : branding.choir.homework.submitBtn}}</button>
+                            </block>
+                        </view>
+
+                        <view wx:if="{{activeChoir.role === 'leader' || activeChoir.role === 'section_leader'}}" class="hw-leader-bar">
+                            <view class="btn-row">
+                                <button
+                                    size="mini"
+                                    class="btn-secondary inline-btn"
+                                    data-id="{{item.assignmentId}}"
+                                    bindtap="handleToggleSubmissions"
+                                >{{branding.choir.homework.submissionsTitle}} ({{branding.choir.homework.submittedCountPrefix}}{{item.submittedCount || 0}})</button>
+                                <button
+                                    wx:if="{{item.status === 'active' && item.canClose}}"
+                                    size="mini"
+                                    class="btn-secondary inline-btn"
+                                    data-id="{{item.assignmentId}}"
+                                    disabled="{{busy}}"
+                                    bindtap="handleCloseHomework"
+                                >{{branding.choir.homework.closeBtn}}</button>
+                            </view>
+
+                            <view wx:if="{{expandedSubmissionsId === item.assignmentId && submissionsByAssignment[item.assignmentId]}}" class="hw-subs-panel">
+                                <view class="hw-unsubmitted" wx:if="{{submissionsByAssignment[item.assignmentId].unsubmittedMembers.length}}">
+                                    <text class="muted">{{branding.choir.homework.unsubmittedTitle}}</text>
+                                    <text
+                                        wx:for="{{submissionsByAssignment[item.assignmentId].unsubmittedMembers}}"
+                                        wx:for-item="um"
+                                        wx:key="memberId"
+                                        class="muted"
+                                    >{{um.alias}} ({{um.partLabel}})</text>
+                                </view>
+                                <text wx:else class="muted">{{branding.choir.homework.allSubmittedText}}</text>
+
+                                <view
+                                    wx:for="{{submissionsByAssignment[item.assignmentId].items}}"
+                                    wx:for-item="sub"
+                                    wx:key="homeworkId"
+                                    class="hw-sub-row"
+                                >
+                                    <view class="row-between">
+                                        <text class="member-label">{{sub.memberAlias}} · {{sub.partLabel}} · {{sub.durationSec}}s</text>
+                                        <text class="status-pill">{{sub.statusTag}}</text>
+                                    </view>
+                                    <text wx:if="{{sub.note}}" class="muted">{{sub.note}}</text>
+                                    <view class="btn-row">
+                                        <button
+                                            size="mini"
+                                            class="btn-secondary inline-btn"
+                                            data-homework-id="{{sub.homeworkId}}"
+                                            bindtap="handlePlaySubmission"
+                                        >{{playingHomeworkId === sub.homeworkId ? branding.choir.homework.stopSubmissionBtn : branding.choir.homework.playSubmissionBtn}}</button>
+                                    </view>
+                                    <input
+                                        class="input hw-note-input"
+                                        maxlength="200"
+                                        value="{{feedbackDrafts[sub.homeworkId] || ''}}"
+                                        data-homework-id="{{sub.homeworkId}}"
+                                        placeholder="{{branding.choir.homework.feedbackPlaceholder}}"
+                                        bindinput="handleFeedbackInput"
+                                    />
+                                    <button
+                                        size="mini"
+                                        class="btn-primary inline-btn"
+                                        data-homework-id="{{sub.homeworkId}}"
+                                        data-assignment-id="{{item.assignmentId}}"
+                                        disabled="{{busy}}"
+                                        bindtap="handleSaveFeedback"
+                                    >{{branding.choir.homework.saveFeedbackBtn}}</button>
+                                </view>
                             </view>
                         </view>
                     </view>
-                </view>
-            </block>
-
-            <block wx:if="{{activeTab === 'members'}}">
-                <view class="invite-box" wx:if="{{activeChoir.role === 'leader' && activeChoir.inviteCode}}">
-                    <text class="invite-code">{{branding.choir.inviteCodePrefix}}{{activeChoir.inviteCode}}</text>
-                    <view class="btn-row">
-                        <button size="mini" class="btn-secondary inline-btn" bindtap="handleCopyInviteCode">{{branding.choir.shareInviteBtn}}</button>
-                        <button size="mini" class="btn-secondary inline-btn" disabled="{{busy}}" bindtap="handleRotateInviteCode">{{branding.choir.rotateInviteBtn}}</button>
-                    </view>
-                </view>
-
-                <block wx:if="{{activeChoir.role === 'leader'}}">
-                    <view class="section-sub">{{branding.choir.membersTitle}}</view>
-                    <view wx:for="{{members}}" wx:key="memberId" class="member-row">
-                        <view class="member-info">
-                            <text class="member-label">{{item.alias}} · {{item.partLabel}}</text>
-                            <text class="muted">{{item.roleBadge}} · {{item.status}}</text>
-                        </view>
-                        <view class="btn-row" wx:if="{{item.role !== 'leader' && item.status === 'active'}}">
-                            <button
-                                size="mini"
-                                class="btn-secondary inline-btn"
-                                data-id="{{item.memberId}}"
-                                disabled="{{busy}}"
-                                bindtap="handleToggleSectionLeader"
-                            >{{item.role === 'section_leader' ? branding.choir.unsetSectionLeaderBtn : branding.choir.setSectionLeaderBtn}}</button>
-                            <button
-                                size="mini"
-                                class="btn-secondary inline-btn"
-                                data-id="{{item.memberId}}"
-                                disabled="{{busy}}"
-                                bindtap="handleRevokeMember"
-                            >{{branding.choir.revokeMemberBtn}}</button>
-                        </view>
-                    </view>
                 </block>
 
-                <block wx:if="{{activeChoir.role === 'section_leader'}}">
-                    <view class="section-sub">{{branding.choir.sectionMembersTitle}}</view>
-                    <view wx:for="{{members}}" wx:key="memberId" class="member-row">
-                        <text class="member-label">{{item.alias}} · {{item.partLabel}} · {{item.roleBadge}}</text>
+                <block wx:if="{{activeTab === 'members'}}">
+                    <view class="invite-box" wx:if="{{activeChoir.role === 'leader' && activeChoir.inviteCode}}">
+                        <view class="btn-row">
+                            <button size="mini" class="btn-primary inline-btn" open-type="share">{{branding.choir.shareInviteBtn}}</button>
+                            <button size="mini" class="btn-secondary inline-btn" disabled="{{busy}}" bindtap="handleRotateInviteCode">{{branding.choir.rotateInviteBtn}}</button>
+                        </view>
                     </view>
+
+                    <block wx:if="{{activeChoir.role === 'leader'}}">
+                        <view class="section-sub">{{branding.choir.membersTitle}}</view>
+                        <view wx:for="{{members}}" wx:key="memberId" class="member-row">
+                            <view class="member-info">
+                                <text class="member-label">{{item.alias}} · {{item.partLabel}}</text>
+                                <text class="muted">{{item.roleBadge}}</text>
+                            </view>
+                            <view class="btn-row" wx:if="{{item.role !== 'leader' && item.status === 'active'}}">
+                                <button
+                                    size="mini"
+                                    class="btn-secondary inline-btn"
+                                    data-id="{{item.memberId}}"
+                                    disabled="{{busy}}"
+                                    bindtap="handleToggleSectionLeader"
+                                >{{item.role === 'section_leader' ? branding.choir.unsetSectionLeaderBtn : branding.choir.setSectionLeaderBtn}}</button>
+                                <button
+                                    size="mini"
+                                    class="btn-secondary inline-btn"
+                                    data-id="{{item.memberId}}"
+                                    disabled="{{busy}}"
+                                    bindtap="handleRevokeMember"
+                                >{{branding.choir.revokeMemberBtn}}</button>
+                            </view>
+                        </view>
+                    </block>
+
+                    <block wx:if="{{activeChoir.role === 'section_leader'}}">
+                        <view class="section-sub">{{branding.choir.sectionMembersTitle}}</view>
+                        <view wx:for="{{members}}" wx:key="memberId" class="member-row">
+                            <text class="member-label">{{item.alias}} · {{item.partLabel}} · {{item.roleBadge}}</text>
+                        </view>
+                    </block>
                 </block>
-            </block>
 
-            <button wx:if="{{activeChoir.role !== 'leader'}}" size="mini" class="btn-secondary leave-btn" disabled="{{busy}}" bindtap="handleLeaveChoir">
-                {{branding.choir.leaveBtn}}
-            </button>
-
-            <text class="disclosure">{{branding.choir.disclosure}}</text>
-        </view>
-
-        <view class="card" wx:if="{{reportOpen}}">
-            <text class="card-title">{{branding.choir.reportTitle}}</text>
-            <view class="choir-tabs">
-                <button
-                    wx:for="{{branding.choir.reportReasons}}"
-                    wx:key="code"
-                    size="mini"
-                    class="{{reportReason === item.code ? 'btn-primary inline-btn' : 'btn-secondary inline-btn'}}"
-                    data-code="{{item.code}}"
-                    bindtap="handleReportReasonTap"
-                >{{item.label}}</button>
+                <button wx:if="{{activeChoir.role !== 'leader'}}" size="mini" class="btn-secondary leave-btn" disabled="{{busy}}" bindtap="handleLeaveChoir">
+                    {{branding.choir.leaveBtn}}
+                </button>
             </view>
-            <textarea
-                class="textarea"
-                maxlength="500"
-                value="{{reportDetail}}"
-                placeholder="{{branding.choir.reportDetailPlaceholder}}"
-                bindinput="handleReportDetailInput"
-            />
-            <view class="btn-row">
-                <button size="mini" class="btn-primary inline-btn" disabled="{{busy}}" bindtap="handleSubmitReport">{{branding.choir.reportSubmitBtn}}</button>
-                <button size="mini" class="btn-secondary inline-btn" bindtap="handleCloseReport">{{branding.choir.reportCancelBtn}}</button>
-            </view>
-        </view>
 
-        <view class="card">
-            <text class="card-title">{{branding.choir.joinTitle}}</text>
-            <input class="input" value="{{joinCode}}" placeholder="{{branding.choir.inviteCodePlaceholder}}" bindinput="handleJoinCodeInput" />
-            <input class="input" maxlength="16" value="{{joinAlias}}" placeholder="{{branding.choir.aliasPlaceholder}}" bindinput="handleJoinAliasInput" />
-            <view class="role-strip">
-                <button
-                    wx:for="{{partRoleOptions}}"
-                    wx:key="code"
-                    size="mini"
-                    class="{{joinRole === item.code ? 'btn-primary role-btn' : 'btn-secondary role-btn'}}"
-                    data-role="{{item.code}}"
-                    bindtap="handleJoinRoleTap"
-                >{{item.label}}</button>
+            <view class="card" wx:if="{{!activeChoir && !busy}}">
+                <text class="muted">{{branding.choir.emptyChoirs}}</text>
+                <button class="btn-primary" style="margin-top: 20rpx;" bindtap="handleEnterCreateMode">{{branding.choir.createTitle}}</button>
             </view>
-            <button class="btn-secondary" disabled="{{busy}}" bindtap="handleJoinChoir">{{branding.choir.joinBtn}}</button>
-        </view>
-
-        <view class="card">
-            <text class="card-title">{{branding.choir.createTitle}}</text>
-            <input class="input" maxlength="64" value="{{createName}}" placeholder="{{branding.choir.choirNamePlaceholder}}" bindinput="handleCreateNameInput" />
-            <input class="input" maxlength="200" value="{{createDesc}}" placeholder="{{branding.choir.choirDescPlaceholder}}" bindinput="handleCreateDescInput" />
-            <input class="input" maxlength="16" value="{{createAlias}}" placeholder="{{branding.choir.aliasPlaceholder}}" bindinput="handleCreateAliasInput" />
-            <view class="role-strip">
-                <button
-                    wx:for="{{partRoleOptions}}"
-                    wx:key="code"
-                    size="mini"
-                    class="{{createRole === item.code ? 'btn-primary role-btn' : 'btn-secondary role-btn'}}"
-                    data-role="{{item.code}}"
-                    bindtap="handleCreateRoleTap"
-                >{{item.label}}</button>
-            </view>
-            <button class="btn-primary" disabled="{{busy}}" bindtap="handleCreateChoir">{{branding.choir.createBtn}}</button>
-        </view>
+        </block>
     </block>
 </view>

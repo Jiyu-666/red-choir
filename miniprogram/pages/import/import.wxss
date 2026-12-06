@@ -73,6 +73,14 @@
     box-shadow: 0 8rpx 20rpx rgba(192, 57, 43, 0.22);
 }
 
+.omr-entry-btn {
+    margin-top: 0;
+    background: #ffffff;
+    color: #5d4a3f;
+    border: 2rpx solid #eadfd8;
+    font-weight: 600;
+}
+
 .notice {
     font-size: 25rpx;
     line-height: 1.65;

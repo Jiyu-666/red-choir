@@ -7,32 +7,8 @@
     </view>
 
     <view class="card profile-card">
-        <text class="section-title">{{branding.about.profileSectionTitle || '个人资料与所属合唱团'}}</text>
-
-        <view class="profile-row user-id-row">
-            <text class="field-label">{{branding.about.userIdLabel || '我的编号'}}</text>
-            <view class="user-id-actions">
-                <text class="user-id-pill">{{userId}}</text>
-                <button size="mini" class="btn-secondary compact-btn" bindtap="handleCopyUserId">{{branding.about.copyIdButton || '复制'}}</button>
-            </view>
-        </view>
-
-        <view class="profile-block">
-            <text class="field-label">{{branding.about.nicknameLabel || '排练昵称（选填）'}}</text>
-            <view class="nickname-row">
-                <input
-                    class="profile-input"
-                    maxlength="16"
-                    value="{{nickname}}"
-                    placeholder="{{branding.about.nicknamePlaceholder || '未填写（个人爱好者可留空）'}}"
-                    bindinput="handleNicknameInput"
-                />
-                <button size="mini" class="btn-primary compact-btn" bindtap="handleSaveProfile">{{branding.about.saveProfileButton || '保存资料'}}</button>
-            </view>
-        </view>
-
-        <view class="profile-block">
-            <text class="field-label">{{branding.about.defaultPartLabel || '常用声部（选填）'}}</text>
+        <view class="profile-block profile-block-first">
+            <text class="field-label">{{branding.about.defaultPartLabel || '常用声部'}}</text>
             <view class="part-grid-2x2">
                 <view
                     wx:for="{{partOptions}}"
@@ -49,12 +25,17 @@
         <view class="profile-row choir-compact-row" bindtap="handleOpenChoirWorkspace">
             <text class="field-label choir-compact-label">{{branding.about.choirSectionLabel || '所属合唱团'}}</text>
             <view class="choir-compact-right">
-                <text class="choir-compact-value">{{choirSummaryText || (branding.about.choirCompactEmpty || '加入或创建')}}</text>
+                <text class="choir-compact-value">{{choirSummaryText || (branding.about.choirCompactEmpty || '暂未加入')}}</text>
                 <text class="entry-arrow">›</text>
             </view>
         </view>
 
-        <text class="profile-optional-hint">{{branding.about.profileOptionalHint || '个人爱好者不填资料、不加合唱团也能正常使用全部功能。'}}</text>
+        <view wx:if="{{choirEnabled}}" class="profile-row choir-compact-row choir-create-row" bindtap="handleCreateChoirEntry">
+            <text class="field-label choir-compact-label">{{branding.about.createChoirEntry || '新建合唱团'}}</text>
+            <view class="choir-compact-right">
+                <text class="entry-arrow">›</text>
+            </view>
+        </view>
     </view>
 
     <view class="card practice-status-card">
@@ -92,10 +73,10 @@
                 <text class="body-text">{{branding.about.intro}}</text>
 
                 <text class="legal-section-title">{{branding.about.upstreamTitle}}</text>
-                <text class="body-text" wx:for="{{branding.about.upstream}}" wx:key="index">{{item}}</text>
+                <text wx:for="{{branding.about.upstream}}" wx:key="*this" class="body-text">{{item}}</text>
 
                 <text class="legal-section-title">{{branding.about.licenseTitle}}</text>
-                <view class="license-item" wx:for="{{branding.about.licenses}}" wx:key="name">
+                <view wx:for="{{branding.about.licenses}}" wx:key="name" class="license-item">
                     <text class="license-name">{{item.name}}</text>
                     <text class="body-text">{{item.license}}</text>
                 </view>

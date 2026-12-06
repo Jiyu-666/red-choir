@@ -1,10 +1,10 @@
 <view class="container" wx:if="{{branding}}">
     <view wx:if="{{choirEnabled}}" class="choir-top-wrap">
-        <view wx:if="{{activeChoir}}" class="card choir-top-bar choir-top-joined">
-            <view class="choir-top-main" bindtap="handleSwitchChoir">
+        <view wx:if="{{activeChoir}}" class="card choir-top-bar choir-top-joined" bindtap="handleOpenActiveChoir">
+            <view class="choir-top-main">
                 <view class="choir-top-eyebrow-row">
                     <text class="choir-top-eyebrow">{{branding.select.affiliatedChoirLabel}}</text>
-                    <text wx:if="{{myChoirs.length > 1}}" class="choir-switch-chip">{{branding.select.choirSwitchHint}} ▾</text>
+                    <text wx:if="{{myChoirs.length > 1}}" class="choir-switch-chip" catchtap="handleSwitchChoir">{{branding.select.choirSwitchHint}} ▾</text>
                 </view>
                 <view class="choir-top-title-row">
                     <text class="choir-top-name">{{activeChoir.name}}</text>
@@ -12,17 +12,14 @@
                     <text wx:if="{{activeChoir.partRoleLabel}}" class="choir-part-badge">{{activeChoir.partRoleLabel}}</text>
                 </view>
             </view>
-            <button size="mini" class="btn-secondary choir-manage-btn" bindtap="handleOpenActiveChoir">
-                {{branding.select.choirManageBtn}} ›
-            </button>
+            <text class="entry-arrow choir-top-arrow">›</text>
         </view>
 
         <view wx:else class="card choir-top-bar choir-top-solo" bindtap="handleOpenChoirWorkspace">
             <view class="choir-solo-main">
                 <text class="choir-solo-title">{{branding.select.noChoirTitle}}</text>
-                <text class="choir-solo-hint">{{branding.select.noChoirHint}}</text>
             </view>
-            <text class="choir-solo-action">{{branding.select.joinOrCreateChoir}} ›</text>
+            <text class="entry-arrow choir-top-arrow">›</text>
         </view>
     </view>
 
@@ -61,7 +58,7 @@
         <view
             wx:for="{{filteredChoirSongs}}"
             wx:key="id"
-            class="card option song-card {{selectedSongId === item.id ? 'option-active' : ''}}"
+            class="card option song-card choir-song-card {{selectedSongId === item.id ? 'option-active' : ''}}"
             data-id="{{item.id}}"
             data-cloud-only="{{item.isCloudOnly ? '1' : ''}}"
             data-choir-id="{{item.choirId || ''}}"
@@ -72,10 +69,8 @@
                 <view class="title-row">
                     <text class="option-title">{{item.title}}</text>
                     <text wx:if="{{item.isPinned}}" class="badge badge-pin">{{branding.select.pinnedBadge}}</text>
-                    <text class="badge badge-choir">{{branding.select.choirBadge}}</text>
-                    <text wx:if="{{item.isCloudOnly}}" class="badge badge-cloud">{{branding.select.choirCloudTag}}</text>
                 </view>
-                <text class="option-sub">{{syncingScoreId && syncingScoreId === item.scoreId ? branding.select.choirSyncingHint : item.subtitle}}</text>
+                <text wx:if="{{syncingScoreId && syncingScoreId === item.scoreId}}" class="option-sub">{{branding.select.choirSyncingHint}}</text>
             </view>
             <view class="option-actions">
                 <text class="option-check" wx:if="{{selectedSongId === item.id}}">✓</text>
@@ -85,7 +80,7 @@
 
         <view wx:if="{{!filteredChoirSongs.length && activeChoir && !searchQuery}}" class="card choir-empty-card">
             <text class="option-sub">{{branding.select.choirEmptyScores}}</text>
-            <button wx:if="{{activeChoir.role === 'leader'}}" size="mini" class="btn-secondary inline-action-btn" bindtap="handleOpenActiveChoir">
+            <button wx:if="{{activeChoir.role === 'leader' || activeChoir.role === 'section_leader'}}" size="mini" class="btn-secondary inline-action-btn" bindtap="handleOpenActiveChoir">
                 {{branding.select.choirPublishQuick}} ›
             </button>
         </view>
@@ -169,7 +164,6 @@
                     <text class="part-name">{{item.name}}</text>
                     <text class="part-dot {{selectedPartId === item.id ? 'part-dot-active' : ''}}"></text>
                 </view>
-                <text class="part-hint">{{item.hint}}</text>
             </view>
         </view>
 
@@ -184,17 +178,10 @@
     </view>
 
     <view class="secondary-workspace">
-        <view class="import-row">
-            <button class="btn-secondary import-btn" bindtap="handleImport">{{branding.select.importEntry}}</button>
-            <button class="btn-secondary import-btn" bindtap="handleOmr">{{branding.select.omrEntry}}</button>
-        </view>
-
         <view class="card cloud-library">
-            <view class="cloud-heading">
+            <view class="cloud-heading cloud-heading-clickable" bindtap="handleToggleCloudPanel">
                 <text class="option-title">{{branding.select.cloud.title}}</text>
-                <button size="mini" class="btn-secondary cloud-btn" bindtap="handleToggleCloudPanel">
-                    {{cloudOpen ? branding.select.cloud.hide : branding.select.cloud.browse}}
-                </button>
+                <text class="entry-arrow cloud-toggle-arrow">{{cloudOpen ? '⌄' : '›'}}</text>
             </view>
             <view class="cloud-panel-body" wx:if="{{cloudOpen}}">
                 <view class="cloud-heading cloud-subheading">

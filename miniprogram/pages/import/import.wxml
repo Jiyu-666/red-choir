@@ -21,7 +21,11 @@
         </view>
 
         <button class="btn-primary choose-btn {{busy || unsupported ? 'btn-disabled' : ''}}" bindtap="handleChoose" disabled="{{busy || unsupported}}">
-            {{busy ? (i18n.busyButton || '正在识别处理…') : branding.importPage.chooseButton}}
+            {{busy ? (i18n.busyButton || '正在识别处理…') : (branding.importPage.chooseButton || '导入谱子')}}
+        </button>
+
+        <button class="btn-secondary omr-entry-btn" bindtap="handleOpenOmr" disabled="{{busy}}">
+            {{branding.importPage.omrButton || branding.select.omrEntry || '拍照 / 选图识谱'}}
         </button>
     </view>
 

@@ -230,14 +230,19 @@ Page({
     handleDefaultPartTap(e) {
         const id = e && e.currentTarget && e.currentTarget.dataset && e.currentTarget.dataset.id;
         if (!id) return null;
-        const nextPart = this.data && this.data.defaultPart === id ? '' : id;
-        const saved = saveUserProfile({ defaultPart: nextPart });
+        const saved = saveUserProfile({ defaultPart: id });
         this.setData({
             userId: saved.userId,
             nickname: saved.nickname,
             defaultPart: saved.defaultPart,
         });
         return saved;
+    },
+
+    handleCreateChoirEntry() {
+        if (typeof wx !== 'undefined' && typeof wx.navigateTo === 'function') {
+            wx.navigateTo({ url: '/subpackages/choir/workspace/workspace?mode=create' });
+        }
     },
 
     handleOpenChoirItem(e) {

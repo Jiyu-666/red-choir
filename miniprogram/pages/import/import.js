@@ -116,6 +116,11 @@ Page({
         this.setUpdaterBusy(false);
     },
 
+    handleOpenOmr() {
+        if (this.data.busy) return;
+        wx.navigateTo({ url: '/subpackages/omr/omr/omr' });
+    },
+
     handleToggleAdvancedImport() {
         this.setData({ showAdvancedImport: !this.data.showAdvancedImport });
     },
