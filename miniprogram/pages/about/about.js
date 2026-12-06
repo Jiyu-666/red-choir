@@ -1,4 +1,6 @@
 const defaultBranding = require('../../config/branding.js');
+const changelog = require('../../utils/changelog.js');
+const onboarding = require('../../utils/onboarding.js');
 
 const CALIBRATION_KEY = 'dolce_latency_cal_v1';
 const PRACTICE_HISTORY_KEY = 'dolce_practice_history_v1';
@@ -44,13 +46,15 @@ Page({
         latencyMs: null,
         calibrationStatusText: '未校准',
         validSessionCount: 0,
+        emergencyBanner: '',
     },
 
-    onLoad() {
+    onLoad(options) {
         const app = typeof getApp === 'function' ? getApp() : null;
         const branding = (app && app.globalData && app.globalData.branding) || defaultBranding;
         this.setData({ branding });
         this.refreshPracticeStatus();
+        this.loadEmergencyBanner(options && options.cloudApi ? { cloudApi: options.cloudApi } : undefined);
     },
 
     onShow() {
@@ -68,9 +72,29 @@ Page({
         });
     },
 
+    async loadEmergencyBanner(options) {
+        try {
+            const banner = await changelog.fetchEmergencyBanner(options);
+            if (typeof this.setData === 'function' && banner !== (this.data && this.data.emergencyBanner)) {
+                this.setData({ emergencyBanner: banner || '' });
+            }
+            return banner || '';
+        } catch (_) {
+            return '';
+        }
+    },
+
     handleOpenCalibration() {
         if (typeof wx !== 'undefined' && typeof wx.navigateTo === 'function') {
             wx.navigateTo({ url: CALIBRATION_PAGE_URL });
         }
+    },
+
+    handleShowChangelog() {
+        return changelog.showChangelogModal();
+    },
+
+    handleShowOnboarding() {
+        return onboarding.showOnboardingModal({ force: true });
     },
 });

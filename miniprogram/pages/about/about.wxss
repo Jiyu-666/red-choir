@@ -5,6 +5,26 @@
     margin: 16rpx 0 24rpx;
 }
 
+.emergency-banner-card {
+    background: #fff7ed;
+    border: 1rpx solid #fdba74;
+}
+
+.emergency-banner-title {
+    font-size: 28rpx;
+    font-weight: 700;
+    color: #9a3412;
+    display: block;
+    margin-bottom: 8rpx;
+}
+
+.emergency-banner-text {
+    font-size: 26rpx;
+    color: #7c2d12;
+    line-height: 1.6;
+    display: block;
+}
+
 .app-name {
     font-size: 34rpx;
     font-weight: 700;
@@ -55,6 +75,16 @@
 
 .calibration-btn {
     margin-top: 20rpx;
+}
+
+.guide-actions {
+    display: flex;
+    gap: 16rpx;
+    margin-top: 8rpx;
+}
+
+.guide-btn {
+    flex: 1;
 }
 
 .license-item {

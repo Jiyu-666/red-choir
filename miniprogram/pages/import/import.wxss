@@ -1,14 +1,18 @@
 .hero {
     display: flex;
     flex-direction: column;
-    gap: 16rpx;
-    margin-top: 24rpx;
+    gap: 20rpx;
+    margin-top: 16rpx;
+    padding: 38rpx 34rpx;
+    border: 2rpx solid #efe6df;
+    box-shadow: 0 8rpx 24rpx rgba(120, 60, 40, 0.06);
 }
 
 .hero-title {
-    font-size: 40rpx;
+    font-size: 42rpx;
     font-weight: 700;
     color: #7b241c;
+    line-height: 1.3;
 }
 
 .hero-hint {
@@ -17,15 +21,67 @@
     line-height: 1.7;
 }
 
+.flow-steps {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8rpx;
+    background: #faf5f0;
+    border: 1rpx solid #efe3da;
+    border-radius: 18rpx;
+    padding: 18rpx 20rpx;
+    margin-top: 4rpx;
+}
+
+.flow-step {
+    display: flex;
+    align-items: center;
+    gap: 8rpx;
+    min-width: 0;
+}
+
+.flow-num {
+    width: 34rpx;
+    height: 34rpx;
+    border-radius: 50%;
+    background: #f3dfd9;
+    color: #982d3d;
+    font-size: 22rpx;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+
+.flow-label {
+    font-size: 22rpx;
+    font-weight: 600;
+    color: #4e3b31;
+    line-height: 1.35;
+}
+
+.flow-arrow {
+    font-size: 22rpx;
+    color: #bfa89a;
+    flex-shrink: 0;
+}
+
+.choose-btn {
+    margin-top: 12rpx;
+    font-weight: 600;
+    box-shadow: 0 8rpx 20rpx rgba(192, 57, 43, 0.22);
+}
+
 .notice {
-    font-size: 24rpx;
-    line-height: 1.6;
+    font-size: 25rpx;
+    line-height: 1.65;
     color: #8a5a2b;
     background: #fdf3e3;
     border: 2rpx solid #f0d9b5;
-    border-radius: 16rpx;
-    padding: 16rpx 20rpx;
-    margin-top: 20rpx;
+    border-radius: 18rpx;
+    padding: 18rpx 24rpx;
+    margin-top: 16rpx;
 }
 
 .notice.warn {
@@ -34,43 +90,98 @@
     border-color: #f5b7b1;
 }
 
-.notice.ok {
-    color: #1e8449;
-    background: #eafaf1;
-    border-color: #a9dfbf;
+.progress-card {
+    margin-top: 18rpx;
+    padding: 28rpx 30rpx;
+    background: #ffffff;
+    border: 2rpx solid #cfead9;
+    display: flex;
+    flex-direction: column;
+    gap: 18rpx;
 }
 
-.choose-btn {
-    margin-top: 40rpx;
+.progress-head {
+    display: flex;
+    align-items: center;
+    gap: 16rpx;
+}
+
+.progress-dot {
+    width: 18rpx;
+    height: 18rpx;
+    border-radius: 50%;
+    background: #1e8449;
+    box-shadow: 0 0 0 6rpx #eafaf1;
+    flex-shrink: 0;
+}
+
+.progress-text {
+    font-size: 28rpx;
+    font-weight: 600;
+    color: #1e8449;
+    line-height: 1.5;
+}
+
+.cancel-cloud-btn {
+    margin-top: 4rpx;
+    font-size: 26rpx;
+    padding: 14rpx 0;
 }
 
 .staff-all-card {
-    margin-top: 28rpx;
+    margin-top: 20rpx;
     display: flex;
     flex-direction: column;
-    gap: 12rpx;
-    border: 2rpx solid #d98880;
+    gap: 16rpx;
+    border: 2rpx solid #e6b0aa;
     background: #fff9f7;
+    padding: 30rpx;
 }
 
 .staff-all-title {
-    font-size: 30rpx;
+    font-size: 31rpx;
     font-weight: 700;
     color: #7b241c;
 }
 
 .staff-all-hint {
-    font-size: 24rpx;
-    line-height: 1.6;
+    font-size: 25rpx;
+    line-height: 1.65;
     color: #5d4a3f;
 }
 
-.section-label {
-    margin-top: 32rpx;
-    margin-bottom: 8rpx;
+.resume-actions {
+    display: flex;
+    gap: 16rpx;
+    margin-top: 6rpx;
+}
+
+button.resume-btn,
+button.discard-btn {
+    width: auto;
+    flex: 1;
+    margin: 0;
     font-size: 28rpx;
+    padding: 16rpx 12rpx;
+}
+
+.pdf-full-btn {
+    margin-top: 4rpx;
+}
+
+.single-page-toggle {
+    margin-top: 4rpx;
+    font-size: 26rpx;
+    background: #ffffff;
+    border: 2rpx solid #eadfd8;
+}
+
+.section-label {
+    margin-top: 28rpx;
+    margin-bottom: 12rpx;
+    font-size: 26rpx;
     font-weight: 600;
-    color: #7b241c;
+    color: #8a7d74;
 }
 
 .pdf-page {
@@ -78,13 +189,15 @@
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
-    padding: 24rpx 32rpx;
+    padding: 26rpx 30rpx;
+    margin-bottom: 16rpx;
+    border: 2rpx solid #efe6df;
 }
 
 .pdf-page-main {
     display: flex;
     flex-direction: column;
-    gap: 4rpx;
+    gap: 6rpx;
 }
 
 .pdf-page-title {
@@ -100,32 +213,53 @@
 
 .pdf-page-go {
     font-size: 26rpx;
+    font-weight: 600;
     color: #c0392b;
 }
 
-.single-page-toggle {
-    margin-top: 12rpx;
-}
-
 .advanced-wrap {
-    margin-top: 32rpx;
+    margin-top: auto;
+    padding-top: 40rpx;
+    padding-bottom: 24rpx;
 }
 
 .advanced-toggle {
-    font-size: 26rpx;
+    font-size: 25rpx;
+    color: #8a7d74;
+    background: #f5ece6;
+    padding: 14rpx 0;
 }
 
 .advanced-panel {
     margin-top: 16rpx;
+    padding: 26rpx 28rpx;
+    border: 2rpx solid #efe6df;
+    box-shadow: none;
+}
+
+.advanced-body {
     display: flex;
     flex-direction: column;
-    gap: 12rpx;
+    gap: 14rpx;
 }
 
 .offline-row {
     display: flex;
     align-items: center;
-    gap: 12rpx;
-    font-size: 26rpx;
+    justify-content: space-between;
+    gap: 16rpx;
+    padding-bottom: 12rpx;
+    border-bottom: 1rpx solid #f1e7e0;
+}
+
+.offline-label {
+    font-size: 28rpx;
+    font-weight: 600;
     color: #2b2420;
+}
+
+.advanced-hint {
+    font-size: 24rpx;
+    color: #7b6c63;
+    line-height: 1.65;
 }

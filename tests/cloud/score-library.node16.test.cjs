@@ -138,6 +138,24 @@ async function run() {
 
   const host = createLibraryHost();
   assert.deepEqual(await call(host, 'ping'), { ok: true, service: 'score-library', node: process.version });
+  assert.deepEqual(await call(host, 'getAnnouncement'), { ok: true, banner: '' });
+  await host.db.createCollection('announcements');
+  assert.deepEqual(await call(host, 'getAnnouncement'), { ok: true, banner: '' });
+  const announcements = host.tables.get('announcements');
+  announcements.set('expired-1', {
+    _id: 'expired-1', status: 'active', message: 'Expired notice',
+    expiresAt: new Date(Date.now() - 60000).toISOString(), updatedAt: '2026-12-06T10:00:00Z',
+  });
+  announcements.set('inactive-1', {
+    _id: 'inactive-1', status: 'archived', message: 'Archived notice', updatedAt: '2026-12-06T12:00:00Z',
+  });
+  assert.deepEqual(await call(host, 'getAnnouncement'), { ok: true, banner: '' });
+  announcements.set('live-banner', {
+    _id: 'live-banner', status: 'active', message: '今晚 22:00 例行维护',
+    expiresAt: new Date(Date.now() + 3600000).toISOString(), updatedAt: '2026-12-06T11:00:00Z',
+  });
+  assert.deepEqual(await call(host, 'getAnnouncement'), { ok: true, banner: '今晚 22:00 例行维护' });
+  announcements.clear();
   console.log('ping ' + process.version + ': score-library ready');
 
   assert.equal((await call(host, 'listCurated')).source, 'seed');

@@ -2,31 +2,56 @@
     <view class="card hero">
         <text class="hero-title">{{branding.importPage.title}}</text>
         <text class="hero-hint">{{branding.importPage.hint}}</text>
+
+        <view class="flow-steps">
+            <view class="flow-step">
+                <text class="flow-num">1</text>
+                <text class="flow-label">选文件</text>
+            </view>
+            <text class="flow-arrow">→</text>
+            <view class="flow-step">
+                <text class="flow-num">2</text>
+                <text class="flow-label">自动识谱匹配声部</text>
+            </view>
+            <text class="flow-arrow">→</text>
+            <view class="flow-step">
+                <text class="flow-num">3</text>
+                <text class="flow-label">直接试听练唱</text>
+            </view>
+        </view>
+
+        <button class="btn-primary choose-btn {{busy || unsupported ? 'btn-disabled' : ''}}" bindtap="handleChoose" disabled="{{busy || unsupported}}">
+            {{busy ? (i18n.busyButton || '正在识别处理…') : branding.importPage.chooseButton}}
+        </button>
     </view>
 
     <view class="notice" wx:if="{{unsupported}}">{{branding.importPage.unsupported}}</view>
     <view class="notice warn" wx:if="{{errorText}}">{{errorText}}</view>
-    <view class="notice ok" wx:if="{{stageText && !errorText}}">{{stageText}}</view>
     <view class="notice" wx:if="{{cloudNotice}}">{{cloudNotice}}</view>
+
+    <view class="card progress-card" wx:if="{{(stageText && !errorText) || cloudBusy}}">
+        <view class="progress-head">
+            <view class="progress-dot"></view>
+            <text class="progress-text">{{stageText || i18n.busyButton || '正在识别处理…'}}</text>
+        </view>
+        <button class="btn-secondary cancel-cloud-btn" wx:if="{{cloudBusy}}" bindtap="handleCancelCloud">{{i18n.cloudCancel}}</button>
+    </view>
 
     <view class="card staff-all-card" wx:if="{{resumeCheckpoint && !cloudBusy}}">
         <view class="staff-all-title">{{i18n.resumeTitle}}</view>
         <view class="staff-all-hint">{{resumeCheckpoint.title}} · {{i18n.resumeHintPrefix}}{{resumeCheckpoint.doneCount}}/{{resumeCheckpoint.pageCount || '?'}}{{i18n.resumeHintSuffix}}</view>
-        <button class="btn-primary" bindtap="handleResumeCloud" disabled="{{busy}}">{{i18n.resumeButton}}</button>
-        <button class="btn-secondary choose-btn" bindtap="handleDiscardCheckpoint" disabled="{{busy}}">{{i18n.discardCheckpointButton}}</button>
+        <view class="resume-actions">
+            <button class="btn-primary resume-btn" bindtap="handleResumeCloud" disabled="{{busy}}">{{i18n.resumeButton}}</button>
+            <button class="btn-secondary discard-btn" bindtap="handleDiscardCheckpoint" disabled="{{busy}}">{{i18n.discardCheckpointButton}}</button>
+        </view>
     </view>
-
-    <button class="btn-primary choose-btn" bindtap="handleChoose" disabled="{{busy || unsupported}}">
-        {{busy ? (i18n.busyButton || '正在识别处理…') : branding.importPage.chooseButton}}
-    </button>
-    <button class="btn-secondary choose-btn" wx:if="{{cloudBusy}}" bindtap="handleCancelCloud">{{i18n.cloudCancel}}</button>
 
     <!-- 多页扫描版 PDF：单主按钮引导整本识别，单页选择默认折叠 -->
     <block wx:if="{{pdfPages.length}}">
         <view class="card staff-all-card" wx:if="{{pdfKey}}">
             <view class="staff-all-title">{{i18n.pdfAllStaffCtaPrefix || '识别这本 PDF（共 '}}{{pdfTotalCount}}{{i18n.pdfPageCountSuffix || ' 页）'}}</view>
             <view class="staff-all-hint">{{i18n.pdfAllStaffHint}}</view>
-            <button class="btn-primary" bindtap="handlePdfFullStaffTap" disabled="{{busy}}">
+            <button class="btn-primary pdf-full-btn" bindtap="handlePdfFullStaffTap" disabled="{{busy}}">
                 {{i18n.pdfAllStaffCtaPrefix || '识别这本 PDF（共 '}}{{pdfTotalCount}}{{i18n.pdfPageCountSuffix || ' 页）'}}
             </button>
             <button class="btn-secondary single-page-toggle" bindtap="handleToggleSinglePages" disabled="{{busy}}">
@@ -59,16 +84,16 @@
         </button>
         <view class="card advanced-panel" wx:if="{{showAdvancedImport}}">
             <view class="notice warn" wx:if="{{cloudErrorDetail}}">{{cloudErrorDetail}}</view>
-            <view wx:if="{{cloudAvailable}}">
+            <view wx:if="{{cloudAvailable}}" class="advanced-body">
                 <label class="offline-row">
-                    <switch checked="{{offline}}" bindchange="handleOfflineChange" disabled="{{busy && !cloudBusy}}" />
-                    <text>{{i18n.offlineMode}}</text>
+                    <text class="offline-label">{{i18n.offlineMode}}</text>
+                    <switch checked="{{offline}}" bindchange="handleOfflineChange" disabled="{{busy && !cloudBusy}}" color="#c0392b" />
                 </label>
-                <view class="hero-hint" wx:if="{{!offline}}">{{i18n.cloudHint}}</view>
-                <view class="hero-hint">{{offline ? i18n.offlineBoundaryHint : i18n.cloudBoundaryHint}}</view>
+                <view class="advanced-hint" wx:if="{{!offline}}">{{i18n.cloudHint}}</view>
+                <view class="advanced-hint">{{offline ? i18n.offlineBoundaryHint : i18n.cloudBoundaryHint}}</view>
             </view>
-            <view wx:else>
-                <view class="hero-hint">{{i18n.offlineBoundaryHint}}</view>
+            <view wx:else class="advanced-body">
+                <view class="advanced-hint">{{i18n.offlineBoundaryHint}}</view>
             </view>
         </view>
     </view>

@@ -1,22 +1,35 @@
 <view class="container" wx:if="{{branding}}">
     <text class="page-title">{{branding.about.title}}</text>
 
+    <view class="card emergency-banner-card" wx:if="{{emergencyBanner}}">
+        <text class="emergency-banner-title">{{branding.about.emergencyBannerTitle || '重要通知'}}</text>
+        <text class="emergency-banner-text">{{emergencyBanner}}</text>
+    </view>
+
     <view class="card">
         <text class="app-name">{{branding.appName}}</text>
         <text class="body-text">{{branding.about.intro}}</text>
     </view>
 
     <view class="card practice-status-card">
-        <text class="section-title">耳机校准与本地记录</text>
+        <text class="section-title">{{branding.about.calibrationSectionTitle || '耳机校准与本地记录'}}</text>
         <view class="status-row">
-            <text class="status-label">耳机延迟状态</text>
+            <text class="status-label">{{branding.about.calibrationStatusLabel || '耳机延迟状态'}}</text>
             <text class="status-value {{calibrated ? 'status-ok' : 'status-pending'}}">{{calibrationStatusText}}</text>
         </view>
         <view class="status-row">
-            <text class="status-label">本地有效练唱次数</text>
+            <text class="status-label">{{branding.about.sessionCountLabel || '本地有效练唱次数'}}</text>
             <text class="status-value">{{validSessionCount}} 次</text>
         </view>
-        <button class="btn-secondary calibration-btn" bindtap="handleOpenCalibration">耳机延迟校准</button>
+        <button class="btn-secondary calibration-btn" bindtap="handleOpenCalibration">{{branding.about.calibrationButton || '耳机延迟校准'}}</button>
+    </view>
+
+    <view class="card guide-card">
+        <text class="section-title">{{branding.about.guideSectionTitle || '使用指引与更新'}}</text>
+        <view class="guide-actions">
+            <button class="btn-secondary guide-btn" bindtap="handleShowChangelog">{{branding.about.changelogButton || '版本说明'}}</button>
+            <button class="btn-secondary guide-btn" bindtap="handleShowOnboarding">{{branding.about.onboardingButton || '新手使用指引'}}</button>
+        </view>
     </view>
 
     <view class="card">
@@ -32,7 +45,7 @@
         </view>
     </view>
 
-    <view class="card">
+    <view class="card privacy-card">
         <text class="section-title">{{branding.about.privacyTitle}}</text>
         <text class="body-text">{{branding.about.privacy}}</text>
     </view>

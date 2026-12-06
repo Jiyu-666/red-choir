@@ -1,5 +1,7 @@
 <view class="container" wx:if="{{branding}}">
-    <text class="page-title">{{branding.select.title}}</text>
+    <view class="page-header">
+        <text class="page-title">{{branding.select.title}}</text>
+    </view>
 
     <view class="search-bar">
         <input
@@ -21,40 +23,42 @@
             <text class="option-title">{{branding.select.shareCreatedTitle}}</text>
             <button size="mini" class="btn-secondary cloud-btn" bindtap="handleCloseSharePanel">×</button>
         </view>
-        <text class="option-sub">{{activeShare.title}} · {{activeShare.shareToken}}</text>
+        <text class="option-sub share-token-line">{{activeShare.title}} · {{activeShare.shareToken}}</text>
         <text class="option-sub">{{branding.select.shareExportDisclosure}}</text>
         <button size="mini" class="btn-secondary share-copy-btn" bindtap="handleCopyShareToken">
             {{branding.select.shareCopyBtn}}
         </button>
     </view>
 
-    <block wx:if="{{filteredSongs.length}}">
+    <view class="song-section" wx:if="{{filteredSongs.length}}">
         <view class="section-label">{{branding.select.curatedSection}}</view>
         <view
             wx:for="{{filteredSongs}}"
             wx:key="id"
-            class="card option {{selectedSongId === item.id ? 'option-active' : ''}}"
+            class="card option song-card {{selectedSongId === item.id ? 'option-active' : ''}}"
             data-id="{{item.id}}"
             bindtap="handleSongTap"
         >
             <view class="option-main">
-                <text class="option-title">{{item.title}}</text>
+                <view class="title-row">
+                    <text class="option-title">{{item.title}}</text>
+                    <text class="badge badge-piano" wx:if="{{item.hasPiano}}">{{branding.select.pianoBadge}}</text>
+                </view>
                 <text class="option-sub">{{item.subtitle}}</text>
-                <text class="option-sub" wx:if="{{item.hasPiano}}">{{branding.select.pianoBadge}}</text>
             </view>
             <view class="option-actions">
                 <text class="option-check" wx:if="{{selectedSongId === item.id}}">✓</text>
                 <button wx:if="{{item.isCuratedDownload}}" size="mini" class="btn-secondary manage-btn" data-id="{{item.id}}" catchtap="handleManageSong">⋯</button>
             </view>
         </view>
-    </block>
+    </view>
 
-    <block wx:if="{{filteredChoirSongs.length}}">
+    <view class="song-section" wx:if="{{filteredChoirSongs.length}}">
         <view class="section-label">{{branding.select.choirSection}}</view>
         <view
             wx:for="{{filteredChoirSongs}}"
             wx:key="id"
-            class="card option {{selectedSongId === item.id ? 'option-active' : ''}}"
+            class="card option song-card {{selectedSongId === item.id ? 'option-active' : ''}}"
             data-id="{{item.id}}"
             bindtap="handleSongTap"
         >
@@ -71,14 +75,14 @@
                 <button size="mini" class="btn-secondary manage-btn" data-id="{{item.id}}" catchtap="handleManageSong">⋯</button>
             </view>
         </view>
-    </block>
+    </view>
 
-    <block wx:if="{{filteredMySongs.length}}">
+    <view class="song-section" wx:if="{{filteredMySongs.length}}">
         <view class="section-label">{{branding.select.mySection}}</view>
         <view
             wx:for="{{filteredMySongs}}"
             wx:key="id"
-            class="card option {{selectedSongId === item.id ? 'option-active' : ''}}"
+            class="card option song-card {{selectedSongId === item.id ? 'option-active' : ''}}"
             data-id="{{item.id}}"
             bindtap="handleSongTap"
         >
@@ -89,89 +93,100 @@
                     <text wx:if="{{item.isShareReadonly}}" class="badge badge-share">{{branding.select.shareBadge}}</text>
                 </view>
                 <text class="option-sub">{{item.subtitle}}</text>
+                <view class="song-status-row" wx:if="{{item.isDraft || (item.ambiguous && !item.cloudDraft) || item.pending || (cloudOpen && item.canBackup)}}">
+                    <view wx:if="{{item.isDraft}}" class="draft-inline">
+                        <text class="option-pending">{{branding.select.draftBadge}}</text>
+                        <button size="mini" class="btn-secondary inline-action-btn" data-id="{{item.id}}" catchtap="handleReviewParts">{{branding.select.reviewParts}}</button>
+                    </view>
+                    <text class="option-blocked" wx:elif="{{item.ambiguous && !item.cloudDraft}}">{{branding.select.ambiguityBadge}}</text>
+                    <text class="option-pending" wx:elif="{{item.pending}}">{{branding.select.pendingMapping}}</text>
+                    <button wx:if="{{cloudOpen && item.canBackup}}" size="mini" class="btn-secondary inline-action-btn" data-id="{{item.id}}"
+                        disabled="{{cloudBusy}}" catchtap="handleSyncCloudScore">{{branding.select.cloud.sync}}</button>
+                </view>
             </view>
             <view class="option-actions">
-                <view wx:if="{{item.isDraft}}" class="draft-inline">
-                    <text class="option-pending">{{branding.select.draftBadge}}</text>
-                    <button size="mini" class="btn-secondary manage-btn" data-id="{{item.id}}" catchtap="handleReviewParts">{{branding.select.reviewParts}}</button>
-                </view>
-                <text class="option-blocked" wx:elif="{{item.ambiguous && !item.cloudDraft}}">{{branding.select.ambiguityBadge}}</text>
-                <text class="option-pending" wx:elif="{{item.pending}}">{{branding.select.pendingMapping}}</text>
-                <text class="option-check" wx:elif="{{selectedSongId === item.id}}">✓</text>
-                <button wx:if="{{cloudOpen && item.canBackup}}" size="mini" class="btn-secondary cloud-btn" data-id="{{item.id}}"
-                    disabled="{{cloudBusy}}" catchtap="handleSyncCloudScore">{{branding.select.cloud.sync}}</button>
+                <text class="option-check" wx:if="{{selectedSongId === item.id && !item.pending && !(item.ambiguous && !item.cloudDraft)}}">✓</text>
                 <button size="mini" class="btn-secondary manage-btn" data-id="{{item.id}}" catchtap="handleManageSong">⋯</button>
             </view>
         </view>
-    </block>
+    </view>
 
     <view wx:if="{{searchQuery && !filteredSongs.length && !filteredChoirSongs.length && !filteredMySongs.length}}" class="card empty-search">
         <text class="option-sub">{{branding.select.emptySearch}}</text>
     </view>
 
-    <view class="import-row">
-        <button class="btn-secondary import-btn" bindtap="handleImport">{{branding.select.importEntry}}</button>
-        <button class="btn-secondary import-btn" bindtap="handleOmr">{{branding.select.omrEntry}}</button>
-    </view>
-    <button class="btn-secondary score-btn" bindtap="handleScore" disabled="{{!selectedSongId}}">{{branding.select.scoreEntry}}</button>
-
-    <view wx:if="{{choirEnabled}}" class="card choir-entry" bindtap="handleOpenChoirWorkspace">
-        <view class="option-main">
-            <text class="option-title">{{branding.select.choirEntry}}</text>
-            <text class="option-sub">{{branding.select.choirHint}}</text>
-        </view>
-        <text class="entry-arrow">›</text>
-    </view>
-
-    <view class="card cloud-library">
-        <view class="cloud-heading">
-            <text class="option-title">{{branding.select.cloud.title}}</text>
-            <button size="mini" class="btn-secondary cloud-btn" bindtap="handleToggleCloudPanel">
-                {{cloudOpen ? branding.select.cloud.hide : branding.select.cloud.browse}}
-            </button>
-        </view>
-        <view wx:if="{{cloudOpen}}">
-            <view class="cloud-heading cloud-subheading">
-                <text>{{branding.select.cloud.curated}}</text>
-                <button size="mini" class="btn-secondary cloud-btn" disabled="{{cloudBusy}}" bindtap="handleRefreshCloudLibrary">{{branding.select.cloud.refresh}}</button>
-            </view>
-            <view wx:if="{{cloudBusy}}" class="option-sub">{{branding.select.cloud.loading}}</view>
-            <view wx:if="{{cloudNotice}}" class="notice">{{cloudNotice}}</view>
-            <view wx:for="{{curatedScores}}" wx:key="id" class="cloud-row">
-                <view class="option-main">
-                    <text class="option-title">{{item.displayTitle}}</text>
-                    <text class="option-sub">{{item.composer}} · {{item.voicing}}</text>
+    <view class="practice-launch-panel">
+        <view class="section-label">{{branding.select.partSection}}</view>
+        <view class="part-grid">
+            <view
+                wx:for="{{parts}}"
+                wx:key="id"
+                class="part-card {{selectedPartId === item.id ? 'part-active' : ''}}"
+                data-id="{{item.id}}"
+                bindtap="handlePartTap"
+            >
+                <view class="part-head">
+                    <text class="part-name">{{item.name}}</text>
+                    <text class="part-dot {{selectedPartId === item.id ? 'part-dot-active' : ''}}"></text>
                 </view>
-                <button size="mini" class="btn-secondary cloud-btn" data-id="{{item.id}}" disabled="{{cloudBusy}}" bindtap="handleDownloadCurated">{{branding.select.cloud.download}}</button>
+                <text class="part-hint">{{item.hint}}</text>
             </view>
-            <text class="cloud-subheading">{{branding.select.cloud.backups}}</text>
-            <view wx:if="{{cloudLoaded && !cloudBackups.length}}" class="option-sub">{{branding.select.cloud.empty}}</view>
-            <view wx:for="{{cloudBackups}}" wx:key="localId" class="cloud-row cloud-backup">
-                <text class="option-title">{{item.title}}</text>
-                <text wx:if="{{item.reviewStatus === 'draft'}}" class="option-pending">{{branding.select.draftBadge}}</text>
-                <button size="mini" class="btn-secondary cloud-btn" data-id="{{item.localId}}" disabled="{{cloudBusy}}" bindtap="handleRestoreCloudScore">{{branding.select.cloud.restore}}</button>
-                <button size="mini" class="btn-secondary cloud-btn" data-id="{{item.localId}}" disabled="{{cloudBusy}}" bindtap="handleDeleteCloudScore">{{branding.select.cloud.delete}}</button>
-            </view>
+        </view>
+
+        <view class="primary-cta-group">
+            <button
+                class="btn-primary start-btn {{!selectedSongId || !selectedPartId ? 'btn-disabled' : ''}}"
+                bindtap="handleStart"
+                disabled="{{!selectedSongId || !selectedPartId}}"
+            >{{branding.select.startPractice}}</button>
+            <button class="btn-secondary score-btn" bindtap="handleScore" disabled="{{!selectedSongId}}">{{branding.select.scoreEntry}}</button>
         </view>
     </view>
 
-    <view class="section-label">{{branding.select.partSection}}</view>
-    <view class="part-grid">
-        <view
-            wx:for="{{parts}}"
-            wx:key="id"
-            class="part-card {{selectedPartId === item.id ? 'part-active' : ''}}"
-            data-id="{{item.id}}"
-            bindtap="handlePartTap"
-        >
-            <text class="part-name">{{item.name}}</text>
-            <text class="part-hint">{{item.hint}}</text>
+    <view class="secondary-workspace">
+        <view class="import-row">
+            <button class="btn-secondary import-btn" bindtap="handleImport">{{branding.select.importEntry}}</button>
+            <button class="btn-secondary import-btn" bindtap="handleOmr">{{branding.select.omrEntry}}</button>
+        </view>
+
+        <view wx:if="{{choirEnabled}}" class="card choir-entry" bindtap="handleOpenChoirWorkspace">
+            <view class="option-main">
+                <text class="option-title">{{branding.select.choirEntry}}</text>
+                <text class="option-sub">{{branding.select.choirHint}}</text>
+            </view>
+            <text class="entry-arrow">›</text>
+        </view>
+
+        <view class="card cloud-library">
+            <view class="cloud-heading">
+                <text class="option-title">{{branding.select.cloud.title}}</text>
+                <button size="mini" class="btn-secondary cloud-btn" bindtap="handleToggleCloudPanel">
+                    {{cloudOpen ? branding.select.cloud.hide : branding.select.cloud.browse}}
+                </button>
+            </view>
+            <view class="cloud-panel-body" wx:if="{{cloudOpen}}">
+                <view class="cloud-heading cloud-subheading">
+                    <text>{{branding.select.cloud.curated}}</text>
+                    <button size="mini" class="btn-secondary cloud-btn" disabled="{{cloudBusy}}" bindtap="handleRefreshCloudLibrary">{{branding.select.cloud.refresh}}</button>
+                </view>
+                <view wx:if="{{cloudBusy}}" class="option-sub">{{branding.select.cloud.loading}}</view>
+                <view wx:if="{{cloudNotice}}" class="notice">{{cloudNotice}}</view>
+                <view wx:for="{{curatedScores}}" wx:key="id" class="cloud-row">
+                    <view class="option-main">
+                        <text class="option-title">{{item.displayTitle}}</text>
+                        <text class="option-sub">{{item.composer}} · {{item.voicing}}</text>
+                    </view>
+                    <button size="mini" class="btn-secondary cloud-btn" data-id="{{item.id}}" disabled="{{cloudBusy}}" bindtap="handleDownloadCurated">{{branding.select.cloud.download}}</button>
+                </view>
+                <text class="cloud-subheading">{{branding.select.cloud.backups}}</text>
+                <view wx:if="{{cloudLoaded && !cloudBackups.length}}" class="option-sub">{{branding.select.cloud.empty}}</view>
+                <view wx:for="{{cloudBackups}}" wx:key="localId" class="cloud-row cloud-backup">
+                    <text class="option-title">{{item.title}}</text>
+                    <text wx:if="{{item.reviewStatus === 'draft'}}" class="option-pending">{{branding.select.draftBadge}}</text>
+                    <button size="mini" class="btn-secondary cloud-btn" data-id="{{item.localId}}" disabled="{{cloudBusy}}" bindtap="handleRestoreCloudScore">{{branding.select.cloud.restore}}</button>
+                    <button size="mini" class="btn-secondary cloud-btn" data-id="{{item.localId}}" disabled="{{cloudBusy}}" bindtap="handleDeleteCloudScore">{{branding.select.cloud.delete}}</button>
+                </view>
+            </view>
         </view>
     </view>
-
-    <button
-        class="btn-primary start-btn {{!selectedSongId || !selectedPartId ? 'btn-disabled' : ''}}"
-        bindtap="handleStart"
-        disabled="{{!selectedSongId || !selectedPartId}}"
-    >{{branding.select.startPractice}}</button>
 </view>

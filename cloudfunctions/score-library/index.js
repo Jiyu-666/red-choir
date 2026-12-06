@@ -36,6 +36,7 @@ const SHARE_TOKENS = 'share_tokens';
 const SHARE_SNAPSHOTS = 'share_snapshots';
 const ERRATA_INBOX = 'errata_inbox';
 const ABUSE_REPORTS = 'abuse_reports';
+const ANNOUNCEMENTS = 'announcements';
 const RESERVATION_TTL = 15 * 60 * 1000;
 const MAX_CHOIR_MEMBERS = 200;
 const MAX_CHOIR_SCORES = 100;
@@ -47,7 +48,7 @@ const INVITE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const storagePath = /^cloud:\/\/([a-zA-Z0-9._-]+)\/(.+)$/;
 const sha256 = (value) => createHash('sha256').update(value).digest('hex');
 
-const ANON_ACTIONS = new Set(['ping', 'listCurated', 'getCurated']);
+const ANON_ACTIONS = new Set(['ping', 'listCurated', 'getCurated', 'getAnnouncement']);
 const PART_ROLES = new Set(['S', 'A', 'T', 'B']);
 const ERRATA_ISSUE_KINDS = new Set([
   'wrong-pitch', 'wrong-rhythm', 'missing-note', 'lyrics-typo',
@@ -457,6 +458,24 @@ function createHandler({
       switch (action) {
         case 'ping':
           return { ok: true, service: 'score-library', node: process.version };
+
+        case 'getAnnouncement': {
+          const res = await querySafe(ANNOUNCEMENTS, (col) =>
+            col.where({ status: 'active' }).orderBy('updatedAt', 'desc').limit(10).get());
+          const nowMs = Date.now();
+          const active = (res.data || []).find((doc) => {
+            if (!doc || doc.status !== 'active') return false;
+            if (doc.expiresAt != null) {
+              const exp = new Date(doc.expiresAt).getTime();
+              if (!Number.isFinite(exp) || exp <= nowMs) return false;
+            }
+            return typeof (doc.message ?? doc.banner) === 'string' && String(doc.message ?? doc.banner).trim().length > 0;
+          });
+          if (!active) return { ok: true, banner: '' };
+          const banner = String(active.message ?? active.banner ?? '').trim();
+          assertNoAudioPayload({ banner });
+          return { ok: true, banner };
+        }
 
         case 'listCurated': {
           try {

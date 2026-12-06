@@ -33,6 +33,12 @@ const DEFAULT_CAL_TEXT = {
   audioUnavailable: '当前环境音频播放不可用，请使用下方手动延迟设置。',
 };
 
+function setUpdaterBusy(task, active) {
+  const updater = typeof getApp === 'function' ? getApp()?.updater : null;
+  if (active) updater?.setBusyTask?.(task);
+  else updater?.clearBusyTask?.(task);
+}
+
 function resolveCalibrationBranding() {
   const app = typeof getApp === 'function' ? getApp() : null;
   const raw = (app && app.globalData && app.globalData.branding) || {};
@@ -290,6 +296,7 @@ const pageConfig = {
   },
 
   teardownActiveRun() {
+    setUpdaterBusy('calibrating', false);
     if (this._calTimer) {
       clearTimeout(this._calTimer);
       this._calTimer = null;
@@ -324,6 +331,9 @@ const pageConfig = {
 
   async handleStartCalibration() {
     if (this.data.phase === 'calibrating') return;
+    let started = false;
+    setUpdaterBusy('calibrating', true);
+    try {
     this.setData({
       phase: 'calibrating',
       recalibrationNotice: '',
@@ -417,6 +427,10 @@ const pageConfig = {
       this.finishCalibrationMeasurement();
     }, Math.round(CAPTURE_DURATION_SECONDS * 1000) + 120);
     this._calTimer?.unref?.();
+    started = true;
+    } finally {
+      if (!started) setUpdaterBusy('calibrating', false);
+    }
   },
 
   finishCalibrationMeasurement() {

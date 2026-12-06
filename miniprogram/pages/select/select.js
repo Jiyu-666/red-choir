@@ -171,7 +171,8 @@ Page({
         return {
             id: m.id,
             title: m.title,
-            subtitle: (meta.measureCount || '?') + ' ' + selectText.measureUnit + ' · ' + bpmText + ' BPM'
+            subtitle: (meta.measureCount || '?') + ' ' + selectText.measureUnit + ' · ' + bpmText
+                + (selectText.bpmUnit ? ' ' + selectText.bpmUnit : ' 拍/分')
                 + (meta.bpmAssumed ? selectText.assumedSuffix : ''),
             pending,
             ambiguous,
@@ -208,6 +209,9 @@ Page({
     onShow() {
         const branding = this.data.branding || resolveSelectBranding();
         const selectText = branding.select || defaultBranding.select;
+        const appInst = (typeof getApp === 'function' && getApp()) || app;
+        const gd = appInst && appInst.globalData;
+        const hasPendingDeepLinkOrSong = Boolean(gd && (gd.pendingDeepLink || gd.pendingSelectSongId));
         let imported = [];
         try { imported = sortImportedModels(listSongs()); } catch (err) { imported = []; }
         const requestedId = this.consumePendingSongId() || this.requestedSongId;
@@ -227,6 +231,15 @@ Page({
             shareEnabled: cloudConfig.TIER_MODE !== 'tier3' && !!cloudConfig.ENABLE_CLOUD_SHARE,
             notice: '',
         });
+        if (!hasPendingDeepLinkOrSong && !this._wave4GuideChecked) {
+            this._wave4GuideChecked = true;
+            const onboarding = appInst?.onboarding || gd?.onboarding;
+            const changelog = appInst?.changelog || gd?.changelog;
+            const onboardRes = onboarding?.showOnboardingModal?.({ onlyIfUnseen: true });
+            if (!onboardRes?.shown) {
+                changelog?.showChangelogModal?.({ onlyIfUnseen: true });
+            }
+        }
     },
 
     handleSearchInput(event) {

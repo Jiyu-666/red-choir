@@ -1,89 +1,171 @@
+.page-header {
+  padding: 8rpx 4rpx 4rpx;
+}
+
 .page-title {
-  font-size: 40rpx;
+  display: block;
+  font-size: 42rpx;
   font-weight: 700;
   color: #7b241c;
-  margin: 16rpx 0 24rpx;
+  margin: 8rpx 0 24rpx;
+}
+
+.status-card,
+.manual-card {
+  padding: 32rpx 32rpx;
+  border: 2rpx solid #efe6df;
+  box-shadow: 0 6rpx 20rpx rgba(120, 60, 40, 0.05);
 }
 
 .status-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 18rpx;
+  gap: 16rpx;
 }
 
 .status-badge {
-  padding: 6rpx 20rpx;
-  border-radius: 24rpx;
-  font-size: 26rpx;
-  font-weight: 600;
+  padding: 8rpx 22rpx;
+  border-radius: 28rpx;
+  font-size: 25rpx;
+  font-weight: 700;
+  letter-spacing: 0.3rpx;
 }
 
 .badge-ok {
-  background: #eafaf1;
-  color: #1e8449;
+  background: #e6f7ed;
+  color: #166a3a;
+  border: 2rpx solid #b7e4c7;
 }
 
 .badge-idle {
-  background: #f5ebe4;
-  color: #7b5e57;
+  background: #f4ebe4;
+  color: #6b5347;
+  border: 2rpx solid #e0cfc3;
+}
+
+.latency-pill {
+  background: #fdf2ef;
+  border: 2rpx solid #f5cdc8;
+  border-radius: 20rpx;
+  padding: 6rpx 20rpx;
 }
 
 .latency-value {
-  font-size: 38rpx;
+  font-size: 36rpx;
   font-weight: 700;
   color: #c0392b;
+}
+
+.card-divider {
+  height: 2rpx;
+  background: #f3eae3;
+  margin: 22rpx 0;
 }
 
 .instruction-text {
   display: block;
   font-size: 30rpx;
+  line-height: 1.65;
   color: #2b2420;
-  margin-bottom: 12rpx;
+  margin-bottom: 16rpx;
+}
+
+.privacy-note {
+  background: #faf5f0;
+  border-radius: 14rpx;
+  padding: 14rpx 18rpx;
 }
 
 .notice-warn {
   background: #fff4e5;
+  border: 2rpx solid #f6d5a9;
   border-left: 8rpx solid #d35400;
+  padding: 22rpx 26rpx;
 }
 
 .warn-text {
-  color: #a04000;
-  font-size: 28rpx;
+  color: #9c3d00;
+  font-size: 27rpx;
+  line-height: 1.6;
 }
 
 .notice-info {
-  margin-top: 18rpx;
-  padding: 16rpx 20rpx;
+  margin-top: 20rpx;
+  padding: 18rpx 22rpx;
   background: #faf3ee;
+  border: 2rpx solid #eadfd8;
   border-radius: 16rpx;
 }
 
 .info-text {
-  font-size: 28rpx;
+  font-size: 27rpx;
+  line-height: 1.6;
   color: #5d4a3f;
 }
 
 .section-title {
   display: block;
-  font-size: 30rpx;
-  font-weight: 600;
+  font-size: 31rpx;
+  font-weight: 700;
   color: #2b2420;
   margin-bottom: 10rpx;
 }
 
-.slider-row {
-  margin: 20rpx 0 8rpx;
+.manual-hint {
+  display: block;
+  line-height: 1.6;
 }
 
-.slider-label {
-  display: block;
-  font-size: 28rpx;
-  font-weight: 600;
-  color: #8c3a2b;
+.slider-row {
+  margin: 22rpx 0 12rpx;
+  padding: 18rpx 20rpx 10rpx;
+  background: #faf6f2;
+  border-radius: 16rpx;
+}
+
+.slider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   margin-bottom: 8rpx;
 }
 
+.slider-label {
+  font-size: 28rpx;
+  font-weight: 700;
+  color: #8c3a2b;
+}
+
 .action-btn {
-  margin-top: 20rpx;
+  margin-top: 24rpx;
+}
+
+.primary-cal-btn {
+  font-weight: 600;
+  box-shadow: 0 8rpx 18rpx rgba(192, 57, 43, 0.20);
+}
+
+.footer-actions {
+  margin-top: auto;
+  padding-top: 16rpx;
+  padding-bottom: 24rpx;
+  display: flex;
+  flex-direction: column;
+  gap: 16rpx;
+}
+
+.footer-actions .action-btn {
+  margin-top: 0;
+}
+
+.reset-btn {
+  background: #ffffff;
+  color: #922b21;
+  border: 2rpx solid #f1d0cd;
+}
+
+.back-btn {
+  background: #f5ece6;
+  color: #5d4a3f;
 }

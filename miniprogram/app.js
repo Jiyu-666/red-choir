@@ -2,10 +2,14 @@
 require('./vendor/shims/polyfill.js');
 const defaults = require('./config/branding.js');
 const { applyInnerAudioOption } = require('./utils/audio-option.js');
+const updater = require('./utils/updater.js');
+const changelog = require('./utils/changelog.js');
+const onboarding = require('./utils/onboarding.js');
+
 const language = typeof wx !== 'undefined' && typeof wx.getAppBaseInfo === 'function'
     ? (wx.getAppBaseInfo() || {}).language
     : '';
-const SECTIONS = ['select', 'importPage', 'omrPage', 'mapping', 'scorePage', 'practice', 'result', 'about', 'shareLanding', 'workbench'];
+const SECTIONS = ['select', 'importPage', 'omrPage', 'mapping', 'scorePage', 'practice', 'result', 'about', 'shareLanding', 'workbench', 'choir'];
 const branding = /^en(?:$|[-_])/i.test(language || '')
     ? Object.assign(
         { ...defaults, en: defaults.en },
@@ -16,10 +20,22 @@ const branding = /^en(?:$|[-_])/i.test(language || '')
     : defaults;
 
 App({
-    onLaunch() { applyInnerAudioOption(); },
-    onShow() { applyInnerAudioOption(); },
+    onLaunch() {
+        applyInnerAudioOption();
+        updater.initUpdater();
+    },
+    onShow() {
+        applyInnerAudioOption();
+        updater.maybeApplyDeferredUpdate();
+    },
+    updater,
+    changelog,
+    onboarding,
     globalData: {
         appName: branding.appName,
         branding,
+        updater,
+        changelog,
+        onboarding,
     },
 });

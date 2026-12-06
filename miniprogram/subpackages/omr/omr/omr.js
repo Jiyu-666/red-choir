@@ -118,6 +118,16 @@ Page({
     }
   },
 
+  setUpdaterBusy(active) {
+    const currentApp = (typeof getApp === 'function' && getApp()) || app;
+    const updater = currentApp && (currentApp.updater || currentApp.globalData?.updater);
+    if (active) {
+      updater?.setBusyTask?.('proofing');
+    } else {
+      updater?.clearBusyTask?.('proofing');
+    }
+  },
+
   onUnload() {
     this.staffCancelled = true;
     this._staffJobId = 0;
@@ -125,6 +135,7 @@ Page({
     if (this.staffTempSessionId) {
       omrstore.cleanupPageTempImages(this.staffTempSessionId);
     }
+    this.setUpdaterBusy(false);
   },
 
   fail(stage, err) {
@@ -134,6 +145,7 @@ Page({
       stage,
       error: (text.failedAt || '') + stage + (err ? '：' + (err.message || String(err)) : ''),
     });
+    this.setUpdaterBusy(false);
   },
 
   handleSwitchMode() {
@@ -148,6 +160,7 @@ Page({
       this.setData({ error: text.imageUnsupported || '' });
       return;
     }
+    this.setUpdaterBusy(true);
     this.setData({ busy: true, stage: text.choosing || '' });
     wx.chooseMedia({
       count: 1,
@@ -166,6 +179,7 @@ Page({
       fail: (err) => {
         if (typeof err?.errMsg === 'string' && /cancel/i.test(err.errMsg)) {
           this.setData({ busy: false, stage: '' });
+          this.setUpdaterBusy(false);
           return;
         }
         this.fail(text.choosing || '', err);
@@ -215,6 +229,7 @@ Page({
   /** canvas 2d 解码 → RGBA → 端上简谱识别。任何阶段失败都保留原图并写明环节。 */
   decodeAndRecognize(path) {
     const text = (this.data.branding && this.data.branding.omrPage) || {};
+    this.setUpdaterBusy(true);
     if (!wx.createSelectorQuery) { this.fail(text.decoding || '', new Error('缺少 createSelectorQuery')); return; }
     this.setData({ stage: text.decoding || '' });
     wx.createSelectorQuery().in(this).select('#omr-canvas').fields({ node: true, size: true }).exec((res) => {
@@ -249,6 +264,7 @@ Page({
             canConfirm: cells.length > 0,
             error: '',
           });
+          this.setUpdaterBusy(false);
         } catch (err) {
           this.fail(text.recognizing || '', err);
         }
@@ -264,6 +280,7 @@ Page({
     this._staffJobId = jobId;
     this._staffRunning = true;
     this.staffCancelled = false;
+    this.setUpdaterBusy(true);
     this.setData({ busy: true, error: '', stage: text.decoding || '解码中…', staffReady: false });
     try {
       const rgba = await this.decodeImageToRgba(path, 2200);
@@ -301,7 +318,10 @@ Page({
       }
       this.fail(text.recognizing || '五线谱识别', err);
     } finally {
-      if (jobId === this._staffJobSeq) this._staffRunning = false;
+      if (jobId === this._staffJobSeq) {
+        this._staffRunning = false;
+        this.setUpdaterBusy(false);
+      }
     }
   },
 
@@ -319,6 +339,7 @@ Page({
     this.activePdfKey = pdfKey;
     this.staffCancelled = false;
     this.staffTempSessionId = 'staff-' + Date.now();
+    this.setUpdaterBusy(true);
     this.setData({
       mode: 'staff',
       busy: true,
@@ -394,7 +415,10 @@ Page({
       this.fail('扫描版五线谱识别', err);
       return null;
     } finally {
-      if (jobId === this._staffJobSeq) this._staffRunning = false;
+      if (jobId === this._staffJobSeq) {
+        this._staffRunning = false;
+        this.setUpdaterBusy(false);
+      }
     }
   },
 
@@ -405,7 +429,10 @@ Page({
     const patch = {
       stage: i18n.cancelledText || '已取消本次识别',
     };
-    if (!this._staffRunning) patch.busy = false;
+    if (!this._staffRunning) {
+      patch.busy = false;
+      this.setUpdaterBusy(false);
+    }
     this.setData(patch);
   },
 

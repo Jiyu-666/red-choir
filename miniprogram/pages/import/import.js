@@ -99,10 +99,21 @@ Page({
         if (options.offline !== undefined) this.handleOfflineChange({ detail: { value: options.offline === '1' } });
     },
 
+    setUpdaterBusy(active) {
+        const currentApp = (typeof getApp === 'function' && getApp()) || app;
+        const updater = currentApp && (currentApp.updater || currentApp.globalData?.updater);
+        if (active) {
+            updater?.setBusyTask?.('importing');
+        } else {
+            updater?.clearBusyTask?.('importing');
+        }
+    },
+
     onUnload() {
         this.unloaded = true;
         if (this.cloudJob) this.cloudJob.signal.aborted = true;
         this.cloudJob = null;
+        this.setUpdaterBusy(false);
     },
 
     handleToggleAdvancedImport() {
@@ -143,6 +154,7 @@ Page({
             cloudNotice: (this.data.i18n && this.data.i18n.cloudCancelled) || '已取消云端识谱',
             cloudErrorDetail: '',
         });
+        this.setUpdaterBusy(false);
     },
 
     handleDiscardCheckpoint() {
@@ -172,6 +184,7 @@ Page({
             signal: { aborted: false },
         };
         this.cloudJob = job;
+        this.setUpdaterBusy(true);
         this.setData({
             busy: true,
             cloudBusy: true,
@@ -215,6 +228,7 @@ Page({
             });
         } finally {
             if (this.cloudJob === job) this.cloudJob = null;
+            this.setUpdaterBusy(false);
         }
     },
 
@@ -258,6 +272,7 @@ Page({
 
     async readPdf(file) {
         this.setData({ cloudErrorDetail: '' });
+        this.setUpdaterBusy(true);
         if (!this.data.cloudAvailable || this.data.offline || (file.size && file.size > PDF_MAX_FILE_BYTES)) {
             return this.readAndExtractPdf(file);
         }
@@ -271,6 +286,7 @@ Page({
             busy: true, cloudBusy: true, errorText: '', cloudNotice: '', showSinglePages: false,
             pdfPages: [], pdfKey: '', pdfTotalCount: 0, pdfTruncated: false, resumeCheckpoint: null,
         });
+        let delegatedToLocal = false;
         try {
             const { runCloudPdfOmr } = await loadAsync('cloud-omr',
                 () => require.async('../../subpackages/omr/utils/cloud-omr.js'), CLOUD_OMR_MODULE);
@@ -296,9 +312,11 @@ Page({
             const message = err?.message || err?.errMsg || String(err || '');
             const cloudErrorDetail = [err?.code, message].filter(Boolean).join(': ').trim().slice(0, 160);
             this.setData({ cloudBusy: false, cloudNotice: text.cloudFallback, cloudErrorDetail });
+            delegatedToLocal = true;
             return this.readAndExtractPdf(file);
         } finally {
             if (this.cloudJob === job) this.cloudJob = null;
+            if (!delegatedToLocal) this.setUpdaterBusy(false);
         }
     },
 
@@ -330,6 +348,7 @@ Page({
             }
         }
         this.setData({ busy: false, cloudBusy: false, stageText: '', resumeCheckpoint: null });
+        this.setUpdaterBusy(false);
         const id = encodeURIComponent(model.id);
         const isDraft = previouslyEdited ? previous.meta?.reviewStatus === 'draft' : !alreadyConfirmed;
         wx.redirectTo({ url: '/subpackages/score/workbench/workbench?mode=view&songId=' + id + (isDraft ? '&draft=1' : '') });
@@ -337,29 +356,34 @@ Page({
 
     readAndParse(file) {
         const text = this.data.i18n || (this.data.branding && this.data.branding.importPage) || {};
-        let xml;
+        this.setUpdaterBusy(true);
         try {
-            xml = wx.getFileSystemManager().readFileSync(file.path, 'utf8');
-        } catch (err) {
-            this.setData({ busy: false, stageText: '', errorText: (text.fileFailed || '') + '：' + (err.errMsg || err.message || err) });
-            return;
+            let xml;
+            try {
+                xml = wx.getFileSystemManager().readFileSync(file.path, 'utf8');
+            } catch (err) {
+                this.setData({ busy: false, stageText: '', errorText: (text.fileFailed || '') + '：' + (err.errMsg || err.message || err) });
+                return;
+            }
+            this.setData({ stageText: text.parsing || '' });
+            let model;
+            try {
+                model = songFromMusicXml(xml, { fallbackTitle: (file.name || '').replace(/\.(musicxml|xml)$/i, ''), source: 'musicxml' });
+            } catch (err) {
+                this.setData({ busy: false, stageText: '', errorText: (text.parseFailed || '') + '：' + (err.message || err) });
+                return;
+            }
+            try {
+                putSong(model);
+            } catch (err) {
+                this.setData({ busy: false, stageText: '', errorText: (text.fileFailed || '') + '：' + (err.message || err) });
+                return;
+            }
+            this.setData({ busy: false, stageText: text.ok || '' });
+            wx.redirectTo({ url: '/subpackages/omr/mapping/mapping?id=' + model.id });
+        } finally {
+            this.setUpdaterBusy(false);
         }
-        this.setData({ stageText: text.parsing || '' });
-        let model;
-        try {
-            model = songFromMusicXml(xml, { fallbackTitle: (file.name || '').replace(/\.(musicxml|xml)$/i, ''), source: 'musicxml' });
-        } catch (err) {
-            this.setData({ busy: false, stageText: '', errorText: (text.parseFailed || '') + '：' + (err.message || err) });
-            return;
-        }
-        try {
-            putSong(model);
-        } catch (err) {
-            this.setData({ busy: false, stageText: '', errorText: (text.fileFailed || '') + '：' + (err.message || err) });
-            return;
-        }
-        this.setData({ busy: false, stageText: text.ok || '' });
-        wx.redirectTo({ url: '/subpackages/omr/mapping/mapping?id=' + model.id });
     },
 
     /**
@@ -369,8 +393,10 @@ Page({
      */
     readAndExtractPdf(file) {
         const text = this.data.i18n || (this.data.branding && this.data.branding.importPage) || {};
+        this.setUpdaterBusy(true);
         if (file.size && file.size > PDF_MAX_FILE_BYTES) {
             this.setData({ busy: false, stageText: '', errorText: text.pdfFileTooLarge || '' });
+            this.setUpdaterBusy(false);
             return;
         }
         const pdfModule = getSync('pdfimage', PDF_MODULE);
@@ -379,8 +405,10 @@ Page({
         return loadAsync('pdfimage', () => require.async('../../subpackages/omr/utils/pdfimage.js'), PDF_MODULE)
             .then((pdfimage) => {
                 if (!this.unloaded) this.extractPdf(file, pdfimage);
+                else this.setUpdaterBusy(false);
             }, (err) => {
                 if (!this.unloaded) this.setData({ busy: false, stageText: '', errorText: (text.pdfUnsupported || '') + '：' + (err.message || err) });
+                this.setUpdaterBusy(false);
             });
     },
 
@@ -391,6 +419,7 @@ Page({
             rawBuf = wx.getFileSystemManager().readFileSync(file.path); // 不传 encoding：返回 ArrayBuffer
         } catch (err) {
             this.setData({ busy: false, stageText: '', errorText: (text.fileFailed || '') + '：' + (err.errMsg || err.message || err) });
+            this.setUpdaterBusy(false);
             return;
         }
         const pdfBytes = new Uint8Array(rawBuf);
@@ -407,6 +436,7 @@ Page({
             const message = map[err && err.code]
                 || (text.pdfUnsupported || '') + (err && err.message ? '：' + err.message : '：' + String(err));
             this.setData({ busy: false, stageText: '', errorText: message });
+            this.setUpdaterBusy(false);
             return;
         }
 
@@ -450,13 +480,17 @@ Page({
             pdfTruncated: info.pages.length > PDF_MAX_PAGES,
             errorText: info.skipped.length ? (text.pdfSkippedPrefix || '') + info.skipped.length + (text.pdfSkippedSuffix || '') : '',
         });
+        this.setUpdaterBusy(false);
     },
 
     /** 按需仅解码并写出选中的那一页图片，进入识谱校对页。 */
     openPdfPage(index) {
         const text = this.data.i18n || (this.data.branding && this.data.branding.importPage) || {};
         const desc = this.pdfPageDescs && this.pdfPageDescs[index];
-        if (!desc || !this.pdfBytes) return;
+        if (!desc || !this.pdfBytes) {
+            this.setUpdaterBusy(false);
+            return;
+        }
         let img;
         try {
             const { extractPageImage } = getSync('pdfimage', PDF_MODULE);
@@ -466,10 +500,12 @@ Page({
                 ? (text.pdfImageTooLarge || '')
                 : (text.pdfUnsupported || '') + '：' + (err.message || err);
             this.setData({ busy: false, stageText: '', errorText: msg });
+            this.setUpdaterBusy(false);
             return;
         }
         if (img.bytes.length > PDF_MAX_IMAGE_BYTES) {
             this.setData({ busy: false, stageText: '', errorText: text.pdfImageTooLarge || '' });
+            this.setUpdaterBusy(false);
             return;
         }
         const ext = img.kind === 'jpeg' ? 'jpg' : 'png';
@@ -478,6 +514,7 @@ Page({
             wx.getFileSystemManager().writeFileSync(filePath, img.bytes.slice().buffer, 'binary');
         } catch (err) {
             this.setData({ busy: false, stageText: '', errorText: (text.fileFailed || '') + '：' + (err.errMsg || err.message || err) });
+            this.setUpdaterBusy(false);
             return;
         }
         const title = encodeURIComponent(this.pdfTitle || '');
@@ -485,6 +522,7 @@ Page({
         this.pdfBytes = null;
         this.pdfPageDescs = null;
         this.setData({ busy: false, stageText: '', showSinglePages: false, pdfPages: [], pdfTotalCount: 0, pdfKey: '', pdfTruncated: false });
+        this.setUpdaterBusy(false);
         wx.redirectTo({
             url: '/subpackages/omr/omr/omr?imagePath=' + encodeURIComponent(filePath) + '&title=' + title,
         });
@@ -510,8 +548,10 @@ Page({
 
     readAndImportMxl(file) {
         const text = this.data.i18n || (this.data.branding && this.data.branding.importPage) || {};
+        this.setUpdaterBusy(true);
         if (file.size && file.size > MXL_MAX_FILE_BYTES) {
             this.setData({ busy: false, stageText: '', errorText: text.mxlTooLarge || text.mxlFailed || '' });
+            this.setUpdaterBusy(false);
             return Promise.resolve();
         }
         const mxlModule = getSync('import-mxl', MXL_MODULE);
@@ -523,60 +563,68 @@ Page({
         return loadAsync('import-mxl', () => require.async('../../subpackages/omr/import-mxl.js'), MXL_MODULE)
             .then((mod) => {
                 if (!this.unloaded) this.importMxlWithModule(file, mod);
+                else this.setUpdaterBusy(false);
             }, (err) => {
                 if (!this.unloaded) {
                     this.setData({ busy: false, stageText: '', errorText: (text.mxlFailed || text.parseFailed || '') + '：' + (err.message || err) });
                 }
+                this.setUpdaterBusy(false);
             });
     },
 
     importMxlWithModule(file, { importMxlBytes }) {
         const text = this.data.i18n || (this.data.branding && this.data.branding.importPage) || {};
-        let rawBuf;
         try {
-            rawBuf = wx.getFileSystemManager().readFileSync(file.path);
-        } catch (err) {
-            this.setData({ busy: false, stageText: '', errorText: (text.fileFailed || '') + '：' + (err.errMsg || err.message || err) });
-            return;
-        }
-        const bytes = new Uint8Array(rawBuf);
-        if (bytes.byteLength > MXL_MAX_FILE_BYTES) {
-            this.setData({ busy: false, stageText: '', errorText: text.mxlTooLarge || text.mxlFailed || '' });
-            return;
-        }
-        this.setData({ stageText: text.mxlParsing || text.parsing || '' });
-        let imported;
-        try {
-            imported = importMxlBytes(bytes, {
-                fallbackTitle: (file.name || '').replace(/\.mxl$/i, ''),
-            });
-        } catch (err) {
-            const prefix = (err && (err.code === 'XML_XXE_FORBIDDEN' || err.code === 'MXL_XXE_FORBIDDEN'))
-                ? (text.parseFailed || '')
-                : (text.mxlFailed || text.parseFailed || '');
-            this.setData({ busy: false, stageText: '', errorText: prefix + '：' + (err.message || err) });
-            return;
-        }
-        const { model } = imported;
-        try {
-            putSong(model);
-        } catch (err) {
-            this.setData({ busy: false, stageText: '', errorText: (text.fileFailed || '') + '：' + (err.message || err) });
-            return;
-        }
-        const isDraft = Boolean(model.hasAmbiguity || model.meta?.hasAmbiguity || model.meta?.reviewStatus === 'draft');
-        this.setData({ busy: false, stageText: text.ok || '' });
-        if (isDraft) {
-            wx.redirectTo({ url: '/subpackages/score/workbench/workbench?mode=view&songId=' + encodeURIComponent(model.id) + '&draft=1' });
-        } else {
-            wx.redirectTo({ url: '/subpackages/omr/mapping/mapping?id=' + encodeURIComponent(model.id) });
+            let rawBuf;
+            try {
+                rawBuf = wx.getFileSystemManager().readFileSync(file.path);
+            } catch (err) {
+                this.setData({ busy: false, stageText: '', errorText: (text.fileFailed || '') + '：' + (err.errMsg || err.message || err) });
+                return;
+            }
+            const bytes = new Uint8Array(rawBuf);
+            if (bytes.byteLength > MXL_MAX_FILE_BYTES) {
+                this.setData({ busy: false, stageText: '', errorText: text.mxlTooLarge || text.mxlFailed || '' });
+                return;
+            }
+            this.setData({ stageText: text.mxlParsing || text.parsing || '' });
+            let imported;
+            try {
+                imported = importMxlBytes(bytes, {
+                    fallbackTitle: (file.name || '').replace(/\.mxl$/i, ''),
+                });
+            } catch (err) {
+                const prefix = (err && (err.code === 'XML_XXE_FORBIDDEN' || err.code === 'MXL_XXE_FORBIDDEN'))
+                    ? (text.parseFailed || '')
+                    : (text.mxlFailed || text.parseFailed || '');
+                this.setData({ busy: false, stageText: '', errorText: prefix + '：' + (err.message || err) });
+                return;
+            }
+            const { model } = imported;
+            try {
+                putSong(model);
+            } catch (err) {
+                this.setData({ busy: false, stageText: '', errorText: (text.fileFailed || '') + '：' + (err.message || err) });
+                return;
+            }
+            const isDraft = Boolean(model.hasAmbiguity || model.meta?.hasAmbiguity || model.meta?.reviewStatus === 'draft');
+            this.setData({ busy: false, stageText: text.ok || '' });
+            if (isDraft) {
+                wx.redirectTo({ url: '/subpackages/score/workbench/workbench?mode=view&songId=' + encodeURIComponent(model.id) + '&draft=1' });
+            } else {
+                wx.redirectTo({ url: '/subpackages/omr/mapping/mapping?id=' + encodeURIComponent(model.id) });
+            }
+        } finally {
+            this.setUpdaterBusy(false);
         }
     },
 
     readAndUnpackProject(file) {
         const text = this.data.i18n || (this.data.branding && this.data.branding.importPage) || {};
+        this.setUpdaterBusy(true);
         if (file.size && file.size > 100 * 1024 * 1024) {
             this.setData({ busy: false, stageText: '', errorText: text.projectFailed || '' });
+            this.setUpdaterBusy(false);
             return;
         }
         const fs = wx.getFileSystemManager();
@@ -585,51 +633,57 @@ Page({
             bytes = fs.readFileSync(file.path);
         } catch (err) {
             this.setData({ busy: false, stageText: '', errorText: (text.fileFailed || '') + '：' + (err.errMsg || err.message || err) });
+            this.setUpdaterBusy(false);
             return;
         }
         this.setData({ stageText: text.projectParsing || text.parsing || '' });
         unpackChoirProject(new Uint8Array(bytes)).then((project) => {
-            let model;
             try {
-                model = songFromMusicXml(project.sourceXml, {
-                    fallbackTitle: (file.name || '').replace(/\.dolcechoir$/i, ''),
-                    source: 'dolcechoir',
-                });
-            } catch (err) {
-                this.setData({ busy: false, stageText: '', errorText: (text.parseFailed || '') + '：' + (err.message || err) });
-                return;
-            }
-            const isDraft = Boolean(model.hasAmbiguity || model.meta?.hasAmbiguity || model.meta?.reviewStatus === 'draft');
-            const confirmed = !isDraft && project.mapping && project.mapping.bindings
-                && project.mapping.bindings.every((b) => b.confirmed);
-            let stored = model;
-            if (confirmed) {
+                let model;
                 try {
-                    stored = confirmMapping(model, project.mapping.bindings);
+                    model = songFromMusicXml(project.sourceXml, {
+                        fallbackTitle: (file.name || '').replace(/\.dolcechoir$/i, ''),
+                        source: 'dolcechoir',
+                    });
                 } catch (err) {
-                    this.setData({ busy: false, stageText: '', errorText: (text.projectFailed || '') + '：' + (err.message || err) });
+                    this.setData({ busy: false, stageText: '', errorText: (text.parseFailed || '') + '：' + (err.message || err) });
                     return;
                 }
-            }
-            try {
-                putSong(stored);
-            } catch (err) {
-                this.setData({ busy: false, stageText: '', errorText: (text.fileFailed || '') + '：' + (err.message || err) });
-                return;
-            }
-            if (confirmed) {
-                this.setData({ busy: false, stageText: text.okConfirmed || text.ok || '' });
-                app.globalData.pendingSelectSongId = stored.id;
-                wx.switchTab({ url: '/pages/select/select' });
-            } else if (isDraft) {
-                this.setData({ busy: false, stageText: text.ok || '' });
-                wx.redirectTo({ url: '/subpackages/score/workbench/workbench?mode=view&songId=' + encodeURIComponent(model.id) + '&draft=1' });
-            } else {
-                this.setData({ busy: false, stageText: text.ok || '' });
-                wx.redirectTo({ url: '/subpackages/omr/mapping/mapping?id=' + model.id });
+                const isDraft = Boolean(model.hasAmbiguity || model.meta?.hasAmbiguity || model.meta?.reviewStatus === 'draft');
+                const confirmed = !isDraft && project.mapping && project.mapping.bindings
+                    && project.mapping.bindings.every((b) => b.confirmed);
+                let stored = model;
+                if (confirmed) {
+                    try {
+                        stored = confirmMapping(model, project.mapping.bindings);
+                    } catch (err) {
+                        this.setData({ busy: false, stageText: '', errorText: (text.projectFailed || '') + '：' + (err.message || err) });
+                        return;
+                    }
+                }
+                try {
+                    putSong(stored);
+                } catch (err) {
+                    this.setData({ busy: false, stageText: '', errorText: (text.fileFailed || '') + '：' + (err.message || err) });
+                    return;
+                }
+                if (confirmed) {
+                    this.setData({ busy: false, stageText: text.okConfirmed || text.ok || '' });
+                    app.globalData.pendingSelectSongId = stored.id;
+                    wx.switchTab({ url: '/pages/select/select' });
+                } else if (isDraft) {
+                    this.setData({ busy: false, stageText: text.ok || '' });
+                    wx.redirectTo({ url: '/subpackages/score/workbench/workbench?mode=view&songId=' + encodeURIComponent(model.id) + '&draft=1' });
+                } else {
+                    this.setData({ busy: false, stageText: text.ok || '' });
+                    wx.redirectTo({ url: '/subpackages/omr/mapping/mapping?id=' + model.id });
+                }
+            } finally {
+                this.setUpdaterBusy(false);
             }
         }, (err) => {
             this.setData({ busy: false, stageText: '', errorText: (text.projectFailed || '') + '：' + (err.message || err) });
+            this.setUpdaterBusy(false);
         });
     },
 });

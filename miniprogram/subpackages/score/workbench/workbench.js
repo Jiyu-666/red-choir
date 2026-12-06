@@ -59,6 +59,12 @@ const practiceScoreModules = {
 /** 起音时长与间隙，语义同网页版 transport.ts::start：起音 0.6s → 停 300ms → 预备拍。 */
 const { ensurePrivacyConsent } = require('../../../utils/privacy.js');
 
+function setUpdaterBusy(task, active) {
+  const updater = typeof getApp === 'function' ? getApp()?.updater : null;
+  if (active) updater?.setBusyTask?.(task);
+  else updater?.clearBusyTask?.(task);
+}
+
 const CUE_SECONDS = 0.6;
 const CUE_GAP_SECONDS = 0.3;
 const VALID_ROLES = ['S', 'A', 'T', 'B'];
@@ -1627,6 +1633,9 @@ const practice = {
             this._unloaded ||
             (startToken !== undefined && this._startToken !== startToken)
         ) return;
+        let attemptStarted = false;
+        setUpdaterBusy('recording', true);
+        try {
         this._handoffResult = false;
         this.clearTimers();
         if (app && app.globalData) {
@@ -1846,6 +1855,10 @@ const practice = {
         this.recordAnchor = firstSettleBlock ? firstSettleBlock.captureStartTime : this.engine.now();
         if (firstSettleBlock) {
             this.handleBlock(firstSettleBlock.block, firstSettleBlock.firstFrame);
+        }
+        attemptStarted = true;
+        } finally {
+            if (!attemptStarted) setUpdaterBusy('recording', false);
         }
     },
 
@@ -2178,6 +2191,7 @@ const practice = {
     },
 
     handleMicFailure() {
+        setUpdaterBusy('recording', false);
         this.stopSessionRecording();
         this.comparison = null;
         this.loopPasses = null;
@@ -2187,6 +2201,7 @@ const practice = {
     },
 
     handleInterruption() {
+        setUpdaterBusy('recording', false);
         this.stopSessionRecording();
         this.pauseSession('practice');
         this.engine?.pause();
@@ -2206,6 +2221,7 @@ const practice = {
     },
 
     finishAttempt(notice) {
+        try {
         const now = this.engine.now();
         this.clearTimers();
         this.setData({ settingsLocked: false });
@@ -2332,6 +2348,9 @@ const practice = {
             },
             complete: notifyEnded,
         });
+        } finally {
+            setUpdaterBusy('recording', false);
+        }
     },
 };
 
@@ -4034,6 +4053,7 @@ Page({
   },
 
   onHide() {
+    setUpdaterBusy('recording', false);
     this.pageHidden = this._pageHidden = true;
     const practicing = this.data.mode === 'practice';
     const engine = practicing ? this.engine : this.referenceEngine;
@@ -4074,6 +4094,7 @@ Page({
   },
 
   onUnload() {
+    setUpdaterBusy('recording', false);
     this._unloaded = true;
     this._finishPracticeSetup = null;
     if (this.practiceAudio) this.releaseResources(false);

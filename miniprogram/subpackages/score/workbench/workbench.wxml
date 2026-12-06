@@ -1,17 +1,17 @@
 <view class="workbench" wx:if="{{branding}}">
     <view class="workbench-bar">
-        <button class="bar-button" bindtap="handleBack" aria-label="{{workbench.back}}">‹</button>
+        <button class="bar-button bar-back" bindtap="handleBack" aria-label="{{workbench.back}}">‹</button>
         <text class="workbench-title">{{title || songTitle || workbench.title}}</text>
         <picker wx:if="{{practiceParts.length}}" mode="selector" range="{{practiceParts}}" range-key="label"
             value="{{practicePartIndex}}" bindchange="handleRoleChange" disabled="{{settingsLocked}}">
-            <view class="bar-button">{{practiceParts[practicePartIndex].label}} ▾</view>
+            <view class="bar-button bar-pill">{{practiceParts[practicePartIndex].label}} ▾</view>
         </picker>
-        <button class="bar-button" data-mode="{{mode === 'view' ? 'practice' : 'view'}}" bindtap="handleModeSwitch"
+        <button class="bar-button bar-pill" data-mode="{{mode === 'view' ? 'practice' : 'view'}}" bindtap="handleModeSwitch"
             disabled="{{(settingsLocked && phase !== 'loading') || (mode === 'view' && !choirReady)}}">{{mode === 'view' ? (fromPractice ? ui.returnToPractice : workbench.practice) : workbench.view}}</button>
         <button class="bar-primary" bindtap="handlePrimary" disabled="{{!measureCount || phase === 'loading' || (mode === 'practice' && phase === 'unsupported')}}">
             {{mode === 'view' ? (previewing ? workbench.stop : workbench.play) : ((phase === 'practicing' || phase === 'leadin') ? workbench.stop : workbench.sing)}}
         </button>
-        <button class="bar-button" bindtap="handleDrawerToggle">{{drawerOpen ? workbench.closeDrawer : workbench.openDrawer}}</button>
+        <button class="bar-button bar-drawer {{drawerOpen ? 'bar-drawer-active' : ''}}" bindtap="handleDrawerToggle">{{drawerOpen ? workbench.closeDrawer : workbench.openDrawer}}</button>
     </view>
     <view class="canvas-layer" wx:if="{{mode === 'view' && !fallback && view !== 'jianpu'}}" style="height: {{viewportHeight}}px;">
         <scroll-view
@@ -185,6 +185,7 @@
     </view>
 
     <view class="workbench-drawer" wx:if="{{drawerOpen}}">
+        <view class="drawer-handle"></view>
         <view class="drawer-tabs">
             <button wx:for="{{workbench.tabs}}" wx:key="id" data-tab="{{item.id}}" bindtap="handleDrawerTab"
                 class="drawer-tab {{drawerTab === item.id ? 'seg-active' : ''}}">{{item.label}}</button>
@@ -192,127 +193,147 @@
         <view class="drawer-audio-notice" wx:if="{{audioSessionNotice}}">{{audioSessionNotice}}</view>
         <scroll-view class="drawer-body" scroll-y="true">
             <view class="drawer-panel" wx:if="{{drawerTab === 'view'}}">
-                <view class="view-switch">
-                    <text class="toolbar-label">{{ui.viewModeLabel}}</text>
-                    <button class="seg-btn {{view === 'staff' ? 'seg-active' : ''}}" data-view="staff" bindtap="handleViewChange">{{ui.viewStaff}}</button>
-                    <button class="seg-btn {{view === 'mixed' ? 'seg-active' : ''}}" data-view="mixed" bindtap="handleViewChange">{{ui.viewMixed}}</button>
-                    <button class="seg-btn" bindtap="handlePageModeToggle">{{pageMode === 'paged' ? ui.pageModeLabel : ui.scrollModeLabel}}</button>
-                    <button class="seg-btn" wx:if="{{choirReady && hasExtraParts}}" bindtap="handlePartScopeToggle" disabled="{{settingsLocked}}">{{partScope === 'source' ? ui.partScopeSource : ui.partScopeChoir}}</button>
-                    <button class="seg-btn {{view === 'jianpu' ? 'seg-active' : ''}}" data-view="jianpu" bindtap="handleViewChange">{{branding.practice.viewJianpu}}</button>
-                </view>
-                <view class="view-switch" wx:if="{{measureCount && (view === 'mixed' || choirReady || hasPiano)}}">
-                    <view class="solfege-switch" wx:if="{{view !== 'staff'}}">
-                        <button class="seg-btn {{solfegeMode === 'movable' ? 'seg-active' : ''}}" data-mode="movable" bindtap="handleSolfegeChange">{{ui.movableDo}}</button>
-                        <button class="seg-btn {{solfegeMode === 'fixed' ? 'seg-active' : ''}}" data-mode="fixed" bindtap="handleSolfegeChange">{{ui.fixedDo}}</button>
+                <view class="drawer-section">
+                    <view class="view-switch">
+                        <text class="toolbar-label">{{ui.viewModeLabel}}</text>
+                        <button class="seg-btn {{view === 'staff' ? 'seg-active' : ''}}" data-view="staff" bindtap="handleViewChange">{{ui.viewStaff}}</button>
+                        <button class="seg-btn {{view === 'mixed' ? 'seg-active' : ''}}" data-view="mixed" bindtap="handleViewChange">{{ui.viewMixed}}</button>
+                        <button class="seg-btn {{view === 'jianpu' ? 'seg-active' : ''}}" data-view="jianpu" bindtap="handleViewChange">{{branding.practice.viewJianpu}}</button>
                     </view>
-                    <button class="seg-btn {{displayScope === 'single' ? 'seg-active' : ''}}" wx:if="{{choirReady}}" bindtap="handleDisplayScopeToggle">{{displayScope === 'single' ? ui.singlePart : ui.allParts}}</button>
-                    <button class="seg-btn" wx:if="{{hasPiano}}" bindtap="handlePianoToggle">{{showPiano ? ui.pianoShown : ui.pianoHidden}}</button>
-                </view>
-                <view class="font-row">
-                    <text class="toolbar-label">{{branding.scorePage.fontSizeLabel}}</text>
-                    <button class="font-btn" data-delta="-4" bindtap="handleFontStep" disabled="{{fontSize <= fontMin}}">−</button>
-                    <text class="font-value">{{fontSize}}</text>
-                    <button class="font-btn" data-delta="4" bindtap="handleFontStep" disabled="{{fontSize >= fontMax}}">＋</button>
-                    <text class="toolbar-info">{{systemCount}}{{branding.scorePage.systemInfo}}{{columnCount}}{{branding.scorePage.columnUnit}}</text>
-                </view>
-                <view class="page-nav" wx:if="{{pageMode === 'paged' && pageCount > 1}}">
-                    <button class="seg-btn" data-delta="-1" bindtap="handlePageStep" disabled="{{pageIndex <= 0}}">{{ui.prevPage}}</button>
-                    <text class="page-info">{{ui.pageInfoPrefix}}{{pageIndex + 1}}{{ui.pageInfoSep}}{{pageCount}}{{ui.pageInfoSuffix}}</text>
-                    <button class="seg-btn" data-delta="1" bindtap="handlePageStep" disabled="{{pageIndex >= pageCount - 1}}">{{ui.nextPage}}</button>
-                </view>
-                <view class="score-browse-bar" wx:if="{{mode === 'view' && !fallback && pageMode === 'scroll' && maxScrollTop > 0}}">
-                    <text>{{ui.browseMeasurePrefix}}{{browseMeasure}}/{{measureCount}}{{ui.browseMeasureSuffix}}</text>
-                    <slider class="score-browse-slider" min="0" max="{{maxScrollTop}}" value="{{sliderTop}}"
-                        block-size="18" activeColor="#8c3a2b" backgroundColor="#ead7cb"
-                        bindchanging="handleScoreSliderChanging" bindchange="handleScoreSliderChange" />
-                    <button wx:if="{{previewing && !autoFollow}}" class="score-browse-action"
-                        bindtap="handleJumpToPlaying">{{ui.backToPlayingPrefix}}{{playingMeasureNumber || startMeasureNumber}}{{ui.backToPlayingSuffix}}</button>
-                </view>
-
-                <view class="score-browse-bar" wx:if="{{mode === 'practice' && measureCount && view !== 'jianpu' && !mixedFallback && mixedMaxScrollTop > 0}}">
-                    <text>{{branding.practice.browseMeasurePrefix}}{{mixedBrowseMeasure}}/{{measureCount}}{{branding.practice.browseMeasureSuffix}}</text>
-                    <slider class="score-browse-slider" min="0" max="{{mixedMaxScrollTop}}" value="{{mixedSliderTop}}"
-                        block-size="18" activeColor="#c0392b" backgroundColor="#ead7cb"
-                        bindchanging="handleMixedSliderChanging" bindchange="handleMixedSliderChange" />
-                    <button wx:if="{{!mixedAutoFollow}}" class="score-browse-action score-browse-resume"
-                        bindtap="handleResumeMixedFollow">{{branding.practice.backToCurrentPrefix}}{{currentMeasure}}{{branding.practice.backToCurrentSuffix}}</button>
-                    <button wx:elif="{{previewing || phase === 'leadin' || phase === 'practicing'}}" class="score-browse-action"
-                        bindtap="handlePauseMixedFollow">{{branding.practice.freeBrowse}}</button>
-                </view>
-            </view>
-            <view class="drawer-panel" wx:elif="{{drawerTab === 'mix'}}">
-                <view class="view-switch" wx:if="{{measureCount}}">
-                    <block wx:for="{{mixOptions}}" wx:key="mode">
-                        <button wx:if="{{item.mode !== 'piano' || hasPiano}}" class="seg-btn {{!customMixActive && mixMode === item.mode ? 'seg-active' : ''}}"
-                            data-mode="{{item.mode}}" bindtap="handleMixChange" disabled="{{settingsLocked}}">{{item.label}}</button>
-                    </block>
-                </view>
-                <view class="mixer-panel" wx:if="{{choirReady}}">
-                    <view class="mixer-heading">
-                        <text class="settings-label">{{workbench.mixerTitle}}</text>
-                        <button class="seg-btn" bindtap="handleResetMixChannels" disabled="{{settingsLocked || !customMixActive}}">{{workbench.resetMix}}</button>
+                    <view class="section-divider"></view>
+                    <view class="view-switch">
+                        <button class="seg-btn" bindtap="handlePageModeToggle">{{pageMode === 'paged' ? ui.pageModeLabel : ui.scrollModeLabel}}</button>
+                        <button class="seg-btn" wx:if="{{choirReady && hasExtraParts}}" bindtap="handlePartScopeToggle" disabled="{{settingsLocked}}">{{partScope === 'source' ? ui.partScopeSource : ui.partScopeChoir}}</button>
                     </view>
-                    <block wx:for="{{mixChannelIds}}" wx:for-item="channel" wx:key="*this">
-                        <view wx:if="{{channel !== 'piano' || hasPiano}}" class="mixer-channel">
-                            <text class="mixer-channel-name">{{workbench.mixerChannels[channel]}}</text>
-                            <slider class="mixer-gain" min="0" max="{{maxChannelGain}}" value="{{mixChannels[channel].gain * 100}}"
-                                data-channel="{{channel}}" bindchanging="handleChannelGainChanging" bindchange="handleChannelGainChange"
-                                disabled="{{settingsLocked}}" block-size="16" show-value="true"
-                                aria-label="{{workbench.mixerChannels[channel]}} {{workbench.volume}}" />
-                            <button class="seg-btn {{mixChannels[channel].mute ? 'seg-active' : ''}}" data-channel="{{channel}}"
-                                bindtap="handleChannelMuteToggle" disabled="{{settingsLocked}}">{{workbench.mute}}</button>
-                            <button class="seg-btn {{mixChannels[channel].solo ? 'seg-active' : ''}}" data-channel="{{channel}}"
-                                bindtap="handleChannelSoloToggle" disabled="{{settingsLocked}}">{{workbench.solo}}</button>
+                    <block wx:if="{{measureCount && (view === 'mixed' || choirReady || hasPiano)}}">
+                        <view class="section-divider"></view>
+                        <view class="view-switch">
+                            <view class="solfege-switch" wx:if="{{view !== 'staff'}}">
+                                <button class="seg-btn {{solfegeMode === 'movable' ? 'seg-active' : ''}}" data-mode="movable" bindtap="handleSolfegeChange">{{ui.movableDo}}</button>
+                                <button class="seg-btn {{solfegeMode === 'fixed' ? 'seg-active' : ''}}" data-mode="fixed" bindtap="handleSolfegeChange">{{ui.fixedDo}}</button>
+                            </view>
+                            <button class="seg-btn {{displayScope === 'single' ? 'seg-active' : ''}}" wx:if="{{choirReady}}" bindtap="handleDisplayScopeToggle">{{displayScope === 'single' ? ui.singlePart : ui.allParts}}</button>
+                            <button class="seg-btn" wx:if="{{hasPiano}}" bindtap="handlePianoToggle">{{showPiano ? ui.pianoShown : ui.pianoHidden}}</button>
                         </view>
                     </block>
                 </view>
-                <view class="view-switch" wx:if="{{measureCount}}">
-                    <text class="settings-label">{{workbench.transpose}}</text>
-                    <button class="seg-btn" data-delta="-1" bindtap="handleTransposeStep" aria-label="{{workbench.transposeDown}}"
-                        disabled="{{settingsLocked || semitoneTranspose <= -12}}">−1</button>
-                    <button class="seg-btn" bindtap="handleResetTranspose" disabled="{{settingsLocked || !semitoneTranspose}}">{{workbench.originalKey}}</button>
-                    <button class="seg-btn" data-delta="1" bindtap="handleTransposeStep" aria-label="{{workbench.transposeUp}}"
-                        disabled="{{settingsLocked || semitoneTranspose >= 12}}">+1</button>
-                    <text wx:if="{{semitoneTranspose}}">{{semitoneTranspose > 0 ? '+' : ''}}{{semitoneTranspose}} {{workbench.semitones}}</text>
-                </view>
-                <view class="view-switch">
-                    <text class="settings-label">{{workbench.audioRoute}}</text>
-                    <button class="seg-btn {{audioRoute === 'speaker' ? 'seg-active' : ''}}" data-route="speaker"
-                        bindtap="handleAudioRouteChange" disabled="{{settingsLocked}}">{{workbench.speaker}}</button>
-                    <button class="seg-btn {{audioRoute === 'headphone' ? 'seg-active' : ''}}" data-route="headphone"
-                        bindtap="handleAudioRouteChange" disabled="{{settingsLocked}}">{{workbench.headphone}}</button>
-                </view>
-                <view class="view-switch calibration-row" wx:if="{{mode === 'practice'}}">
-                    <text class="settings-label" wx:if="{{audioRoute === 'speaker' && !speakerScoringEnabled}}">{{workbench.speakerFollowNotice}}</text>
-                    <button class="seg-btn calibration-link" wx:elif="{{audioRoute === 'headphone' && calibrationInvalidated}}"
-                        bindtap="handleOpenCalibration" disabled="{{settingsLocked}}">{{workbench.calibrationInvalidated}}</button>
-                    <button class="seg-btn calibration-link" wx:elif="{{audioRoute === 'headphone' && !calibrated}}"
-                        bindtap="handleOpenCalibration" disabled="{{settingsLocked}}">{{workbench.calibrationNeeded}}</button>
-                    <view class="calibration-ok-row" wx:elif="{{audioRoute === 'headphone' && calibrated}}">
-                        <text class="settings-label">{{workbench.calibrationOkPrefix}}{{calibrationMs}}{{workbench.calibrationOkSuffix}}</text>
-                        <button class="seg-btn" bindtap="handleOpenCalibration" disabled="{{settingsLocked}}">{{workbench.goCalibrate}}</button>
+                <view class="drawer-section">
+                    <view class="font-row">
+                        <text class="toolbar-label">{{branding.scorePage.fontSizeLabel}}</text>
+                        <button class="font-btn" data-delta="-4" bindtap="handleFontStep" disabled="{{fontSize <= fontMin}}">−</button>
+                        <text class="font-value">{{fontSize}}</text>
+                        <button class="font-btn" data-delta="4" bindtap="handleFontStep" disabled="{{fontSize >= fontMax}}">＋</button>
+                        <text class="toolbar-info">{{systemCount}}{{branding.scorePage.systemInfo}}{{columnCount}}{{branding.scorePage.columnUnit}}</text>
+                    </view>
+                    <view class="page-nav" wx:if="{{pageMode === 'paged' && pageCount > 1}}">
+                        <button class="seg-btn" data-delta="-1" bindtap="handlePageStep" disabled="{{pageIndex <= 0}}">{{ui.prevPage}}</button>
+                        <text class="page-info">{{ui.pageInfoPrefix}}{{pageIndex + 1}}{{ui.pageInfoSep}}{{pageCount}}{{ui.pageInfoSuffix}}</text>
+                        <button class="seg-btn" data-delta="1" bindtap="handlePageStep" disabled="{{pageIndex >= pageCount - 1}}">{{ui.nextPage}}</button>
+                    </view>
+                    <view class="score-browse-bar" wx:if="{{mode === 'view' && !fallback && pageMode === 'scroll' && maxScrollTop > 0}}">
+                        <text>{{ui.browseMeasurePrefix}}{{browseMeasure}}/{{measureCount}}{{ui.browseMeasureSuffix}}</text>
+                        <slider class="score-browse-slider" min="0" max="{{maxScrollTop}}" value="{{sliderTop}}"
+                            block-size="18" activeColor="#8c3a2b" backgroundColor="#ead7cb"
+                            bindchanging="handleScoreSliderChanging" bindchange="handleScoreSliderChange" />
+                        <button wx:if="{{previewing && !autoFollow}}" class="score-browse-action"
+                            bindtap="handleJumpToPlaying">{{ui.backToPlayingPrefix}}{{playingMeasureNumber || startMeasureNumber}}{{ui.backToPlayingSuffix}}</button>
+                    </view>
+                    <view class="score-browse-bar" wx:if="{{mode === 'practice' && measureCount && view !== 'jianpu' && !mixedFallback && mixedMaxScrollTop > 0}}">
+                        <text>{{branding.practice.browseMeasurePrefix}}{{mixedBrowseMeasure}}/{{measureCount}}{{branding.practice.browseMeasureSuffix}}</text>
+                        <slider class="score-browse-slider" min="0" max="{{mixedMaxScrollTop}}" value="{{mixedSliderTop}}"
+                            block-size="18" activeColor="#c0392b" backgroundColor="#ead7cb"
+                            bindchanging="handleMixedSliderChanging" bindchange="handleMixedSliderChange" />
+                        <button wx:if="{{!mixedAutoFollow}}" class="score-browse-action score-browse-resume"
+                            bindtap="handleResumeMixedFollow">{{branding.practice.backToCurrentPrefix}}{{currentMeasure}}{{branding.practice.backToCurrentSuffix}}</button>
+                        <button wx:elif="{{previewing || phase === 'leadin' || phase === 'practicing'}}" class="score-browse-action"
+                            bindtap="handlePauseMixedFollow">{{branding.practice.freeBrowse}}</button>
                     </view>
                 </view>
-                <view class="view-switch" wx:if="{{mode === 'practice'}}">
-                    <button class="seg-btn" bindtap="handlePreview" wx:if="{{!previewing}}" disabled="{{!audioAvailable || settingsLocked}}">{{branding.practice.previewButton}}</button>
-                    <button class="seg-btn" bindtap="stopPreview" wx:else>{{branding.practice.stopPreview}}</button>
-                    <button class="seg-btn" bindtap="handleCue" disabled="{{!audioAvailable || settingsLocked}}">{{branding.practice.cueButton}}</button>
+            </view>
+            <view class="drawer-panel" wx:elif="{{drawerTab === 'mix'}}">
+                <view class="drawer-section" wx:if="{{measureCount || choirReady}}">
+                    <view class="view-switch" wx:if="{{measureCount}}">
+                        <block wx:for="{{mixOptions}}" wx:key="mode">
+                            <button wx:if="{{item.mode !== 'piano' || hasPiano}}" class="seg-btn {{!customMixActive && mixMode === item.mode ? 'seg-active' : ''}}"
+                                data-mode="{{item.mode}}" bindtap="handleMixChange" disabled="{{settingsLocked}}">{{item.label}}</button>
+                        </block>
+                    </view>
+                    <view class="mixer-panel" wx:if="{{choirReady}}">
+                        <view class="section-divider" wx:if="{{measureCount}}"></view>
+                        <view class="mixer-heading">
+                            <text class="settings-label">{{workbench.mixerTitle}}</text>
+                            <button class="seg-btn" bindtap="handleResetMixChannels" disabled="{{settingsLocked || !customMixActive}}">{{workbench.resetMix}}</button>
+                        </view>
+                        <block wx:for="{{mixChannelIds}}" wx:for-item="channel" wx:key="*this">
+                            <view wx:if="{{channel !== 'piano' || hasPiano}}" class="mixer-channel">
+                                <text class="mixer-channel-name">{{workbench.mixerChannels[channel]}}</text>
+                                <slider class="mixer-gain" min="0" max="{{maxChannelGain}}" value="{{mixChannels[channel].gain * 100}}"
+                                    data-channel="{{channel}}" bindchanging="handleChannelGainChanging" bindchange="handleChannelGainChange"
+                                    disabled="{{settingsLocked}}" block-size="16" show-value="true"
+                                    aria-label="{{workbench.mixerChannels[channel]}} {{workbench.volume}}" />
+                                <button class="seg-btn {{mixChannels[channel].mute ? 'seg-active' : ''}}" data-channel="{{channel}}"
+                                    bindtap="handleChannelMuteToggle" disabled="{{settingsLocked}}">{{workbench.mute}}</button>
+                                <button class="seg-btn {{mixChannels[channel].solo ? 'seg-active' : ''}}" data-channel="{{channel}}"
+                                    bindtap="handleChannelSoloToggle" disabled="{{settingsLocked}}">{{workbench.solo}}</button>
+                            </view>
+                        </block>
+                    </view>
+                </view>
+                <view class="drawer-section">
+                    <view class="view-switch" wx:if="{{measureCount}}">
+                        <text class="settings-label">{{workbench.transpose}}</text>
+                        <button class="seg-btn" data-delta="-1" bindtap="handleTransposeStep" aria-label="{{workbench.transposeDown}}"
+                            disabled="{{settingsLocked || semitoneTranspose <= -12}}">−1</button>
+                        <button class="seg-btn" bindtap="handleResetTranspose" disabled="{{settingsLocked || !semitoneTranspose}}">{{workbench.originalKey}}</button>
+                        <button class="seg-btn" data-delta="1" bindtap="handleTransposeStep" aria-label="{{workbench.transposeUp}}"
+                            disabled="{{settingsLocked || semitoneTranspose >= 12}}">+1</button>
+                        <text class="transpose-readout" wx:if="{{semitoneTranspose}}">{{semitoneTranspose > 0 ? '+' : ''}}{{semitoneTranspose}} {{workbench.semitones}}</text>
+                    </view>
+                    <view class="section-divider" wx:if="{{measureCount}}"></view>
+                    <view class="view-switch">
+                        <text class="settings-label">{{workbench.audioRoute}}</text>
+                        <button class="seg-btn {{audioRoute === 'speaker' ? 'seg-active' : ''}}" data-route="speaker"
+                            bindtap="handleAudioRouteChange" disabled="{{settingsLocked}}">{{workbench.speaker}}</button>
+                        <button class="seg-btn {{audioRoute === 'headphone' ? 'seg-active' : ''}}" data-route="headphone"
+                            bindtap="handleAudioRouteChange" disabled="{{settingsLocked}}">{{workbench.headphone}}</button>
+                    </view>
+                    <view class="view-switch calibration-row" wx:if="{{mode === 'practice'}}">
+                        <text class="settings-label" wx:if="{{audioRoute === 'speaker' && !speakerScoringEnabled}}">{{workbench.speakerFollowNotice}}</text>
+                        <button class="seg-btn calibration-link" wx:elif="{{audioRoute === 'headphone' && calibrationInvalidated}}"
+                            bindtap="handleOpenCalibration" disabled="{{settingsLocked}}">{{workbench.calibrationInvalidated}}</button>
+                        <button class="seg-btn calibration-link" wx:elif="{{audioRoute === 'headphone' && !calibrated}}"
+                            bindtap="handleOpenCalibration" disabled="{{settingsLocked}}">{{workbench.calibrationNeeded}}</button>
+                        <view class="calibration-ok-row" wx:elif="{{audioRoute === 'headphone' && calibrated}}">
+                            <text class="settings-label">{{workbench.calibrationOkPrefix}}{{calibrationMs}}{{workbench.calibrationOkSuffix}}</text>
+                            <button class="seg-btn" bindtap="handleOpenCalibration" disabled="{{settingsLocked}}">{{workbench.goCalibrate}}</button>
+                        </view>
+                    </view>
+                    <view class="section-divider" wx:if="{{mode === 'practice'}}"></view>
+                    <view class="view-switch" wx:if="{{mode === 'practice'}}">
+                        <button class="seg-btn" bindtap="handlePreview" wx:if="{{!previewing}}" disabled="{{!audioAvailable || settingsLocked}}">{{branding.practice.previewButton}}</button>
+                        <button class="seg-btn" bindtap="stopPreview" wx:else>{{branding.practice.stopPreview}}</button>
+                        <button class="seg-btn" bindtap="handleCue" disabled="{{!audioAvailable || settingsLocked}}">{{branding.practice.cueButton}}</button>
+                    </view>
                 </view>
             </view>
             <view class="drawer-panel" wx:elif="{{drawerTab === 'tempo'}}">
-                <view class="practice-options" wx:if="{{measureCount}}">
-                    <text class="practice-loop-active" wx:if="{{loopEnabled}}">{{branding.practice.loopPrefix}}{{loopStartMeasure}}{{loopStartPass ? workbench.repeatPassPrefix + loopStartPass + workbench.repeatPassSuffix : ''}}–{{loopEndMeasure}}{{loopEndPass ? workbench.repeatPassPrefix + loopEndPass + workbench.repeatPassSuffix : ''}}{{branding.practice.measureSuffix}}</text>
-                    <text wx:elif="{{loopStartIndex !== null}}">A · {{branding.practice.measurePrefix}}{{loopStartMeasure}}{{loopStartPass ? workbench.repeatPassPrefix + loopStartPass + workbench.repeatPassSuffix : ''}}{{branding.practice.measureSuffix}}</text>
-                    <text wx:if="{{loopCount > 0}}">{{branding.practice.loopCountLabel}}{{loopCount}}</text>
-                    <button class="option-btn" bindtap="handleSetLoopA" disabled="{{settingsLocked || (mode === 'view' && !selectedNote && !selectedMeasure)}}">{{branding.practice.setLoopA}}</button>
-                    <button class="option-btn" bindtap="handleSetLoopB" disabled="{{settingsLocked || (mode === 'view' && !selectedNote && !selectedMeasure)}}">{{branding.practice.setLoopB}}</button>
-                    <button class="option-btn" bindtap="handleToggleLoop" disabled="{{settingsLocked || loopEndIndex === null}}">{{loopEnabled ? branding.practice.loopOff : branding.practice.loopOn}}</button>
-                    <button class="option-btn" wx:if="{{loopStartIndex !== null}}" bindtap="handleClearLoop" disabled="{{settingsLocked}}">{{branding.practice.clearLoop}}</button>
+                <view class="drawer-section" wx:if="{{measureCount || startMeasureIndex > 0}}">
+                    <view class="practice-options" wx:if="{{measureCount}}">
+                        <text class="practice-loop-active" wx:if="{{loopEnabled}}">{{branding.practice.loopPrefix}}{{loopStartMeasure}}{{loopStartPass ? workbench.repeatPassPrefix + loopStartPass + workbench.repeatPassSuffix : ''}}–{{loopEndMeasure}}{{loopEndPass ? workbench.repeatPassPrefix + loopEndPass + workbench.repeatPassSuffix : ''}}{{branding.practice.measureSuffix}}</text>
+                        <text class="practice-loop-pill" wx:elif="{{loopStartIndex !== null}}">A · {{branding.practice.measurePrefix}}{{loopStartMeasure}}{{loopStartPass ? workbench.repeatPassPrefix + loopStartPass + workbench.repeatPassSuffix : ''}}{{branding.practice.measureSuffix}}</text>
+                        <text class="practice-loop-pill" wx:if="{{loopCount > 0}}">{{branding.practice.loopCountLabel}}{{loopCount}}</text>
+                        <view class="loop-actions-grid">
+                            <button class="option-btn" bindtap="handleSetLoopA" disabled="{{settingsLocked || (mode === 'view' && !selectedNote && !selectedMeasure)}}">{{branding.practice.setLoopA}}</button>
+                            <button class="option-btn" bindtap="handleSetLoopB" disabled="{{settingsLocked || (mode === 'view' && !selectedNote && !selectedMeasure)}}">{{branding.practice.setLoopB}}</button>
+                            <button class="option-btn" bindtap="handleToggleLoop" disabled="{{settingsLocked || loopEndIndex === null}}">{{loopEnabled ? branding.practice.loopOff : branding.practice.loopOn}}</button>
+                            <button class="option-btn" wx:if="{{loopStartIndex !== null}}" bindtap="handleClearLoop" disabled="{{settingsLocked}}">{{branding.practice.clearLoop}}</button>
+                        </view>
+                    </view>
+                    <button class="option-btn reset-start-btn" wx:if="{{startMeasureIndex > 0}}" bindtap="handleResetStartMeasure"
+                        disabled="{{settingsLocked}}">{{branding.practice.resetStartMeasure}}</button>
                 </view>
-                <button class="option-btn" wx:if="{{startMeasureIndex > 0}}" bindtap="handleResetStartMeasure"
-                    disabled="{{settingsLocked}}">{{branding.practice.resetStartMeasure}}</button>
-                <block wx:if="{{mode === 'practice'}}">
-                    <view class="settings-row">
+                <view class="drawer-section" wx:if="{{mode === 'practice'}}">
+                    <view class="settings-row settings-row-first">
                         <text class="settings-label">{{branding.practice.bpmLabel}}</text>
                         <view class="bpm-stepper">
                             <button
@@ -361,55 +382,43 @@
                             color="#c0392b"
                         />
                     </view>
-                </block>
+                </view>
             </view>
             <view class="drawer-panel" wx:elif="{{drawerTab === 'bookmarks'}}">
-                <button class="seg-btn" bindtap="handleAddBookmark" disabled="{{!measureCount}}">{{workbench.addBookmark}}</button>
-                <text wx:if="{{!bookmarks.length}}">{{workbench.noBookmarks}}</text>
-                <view class="bookmark-row" wx:for="{{bookmarks}}" wx:key="id">
-                    <button class="bookmark-location" data-id="{{item.id}}" bindtap="handleJumpBookmark">
-                        {{item.label || ui.measurePrefix + item.measureNumber + ui.measureSuffix}} {{item.partRole}}
-                        <text wx:if="{{item.stale}}" class="bookmark-warning">{{item.warning}}</text>
-                    </button>
-                    <button class="seg-btn" data-id="{{item.id}}" bindtap="handleRemoveBookmark">{{workbench.removeBookmark}}</button>
+                <view class="drawer-section">
+                    <button class="seg-btn add-bookmark-btn" bindtap="handleAddBookmark" disabled="{{!measureCount}}">{{workbench.addBookmark}}</button>
+                    <text class="empty-bookmark-text" wx:if="{{!bookmarks.length}}">{{workbench.noBookmarks}}</text>
+                    <view class="bookmark-list" wx:if="{{bookmarks.length}}">
+                        <view class="bookmark-row" wx:for="{{bookmarks}}" wx:key="id">
+                            <button class="bookmark-location" data-id="{{item.id}}" bindtap="handleJumpBookmark">
+                                {{item.label || ui.measurePrefix + item.measureNumber + ui.measureSuffix}} {{item.partRole}}
+                                <text wx:if="{{item.stale}}" class="bookmark-warning">{{item.warning}}</text>
+                            </button>
+                            <button class="seg-btn" data-id="{{item.id}}" bindtap="handleRemoveBookmark">{{workbench.removeBookmark}}</button>
+                        </view>
+                    </view>
                 </view>
             </view>
             <view class="drawer-panel" wx:else>
-                <view class="rights-box" wx:if="{{rightsStatusText}}">
-                    <text class="rights-title">{{ui.rightsSectionTitle}}</text>
-                    <text class="rights-status">{{rightsStatusText}}</text>
-                    <view class="rights-actions" wx:if="{{needsRightsConfirm}}">
-                        <button size="mini" class="btn-primary rights-btn" bindtap="handleConfirmExportRights">{{ui.rightsConfirmAction}}</button>
-                        <button size="mini" class="seg-btn rights-btn" bindtap="handleMarkPrivateRehearsal">{{ui.rightsPrivateAction}}</button>
+                <view class="drawer-section">
+                    <view class="rights-box" wx:if="{{rightsStatusText}}">
+                        <text class="rights-title">{{ui.rightsSectionTitle}}</text>
+                        <text class="rights-status">{{rightsStatusText}}</text>
+                        <view class="rights-actions" wx:if="{{needsRightsConfirm}}">
+                            <button size="mini" class="btn-primary rights-btn" bindtap="handleConfirmExportRights">{{ui.rightsConfirmAction}}</button>
+                            <button size="mini" class="seg-btn rights-btn" bindtap="handleMarkPrivateRehearsal">{{ui.rightsPrivateAction}}</button>
+                        </view>
                     </view>
-                </view>
-                <button class="btn-secondary" bindtap="handleExportPdf" disabled="{{isDraft || exporting || !measureCount || settingsLocked}}">
-                    {{exporting ? ui.exportingPdf : ui.exportPdf}}
-                </button>
-                <view class="export-bar" wx:if="{{exportNotice || exportedPdfPath}}">
-                    <text class="export-notice">{{exportNotice}}</text>
-                    <text class="rights-recall-note" wx:if="{{exportedPdfPath}}">{{ui.exportRecallNotice}}</text>
-                    <view class="export-ops" wx:if="{{exportedPdfPath}}">
-                        <button class="seg-btn" bindtap="handleOpenPdf" disabled="{{isDraft || !exportRightsAllowed}}">{{ui.openPdf}}</button>
-                        <button class="seg-btn" bindtap="handleSharePdf" disabled="{{isDraft || !exportRightsAllowed}}">{{ui.sharePdf}}</button>
-                    </view>
-                </view>
-                <view class="errata-ops">
-                    <button class="seg-btn" bindtap="handleOpenSourceErrata" disabled="{{!measureCount}}">{{ui.errataAction}}</button>
-                    <button class="seg-btn" wx:if="{{canReportAbuse}}" bindtap="handleOpenAbuseReport">{{ui.reportAbuseAction}}</button>
-                </view>
-                <view class="notice" wx:if="{{errataNotice}}">{{errataNotice}}</view>
-                <view class="report-sheet" wx:if="{{reportSheetOpen}}">
-                    <text class="rights-title">{{ui.reportTitle}}</text>
-                    <picker mode="selector" range="{{reportReasonOptions}}" range-key="label"
-                        value="{{reportReasonIndex}}" bindchange="handleReportReasonChange">
-                        <view class="report-picker">{{ui.reportReasonLabel}}：{{reportReasonOptions[reportReasonIndex].label}} ▾</view>
-                    </picker>
-                    <textarea class="report-input" value="{{reportDetail}}" maxlength="200"
-                        placeholder="{{ui.reportDetailPlaceholder}}" bindinput="handleReportDetailInput" />
-                    <view class="errata-ops">
-                        <button size="mini" class="btn-primary" bindtap="handleSubmitAbuseReport" disabled="{{reportSubmitting}}">{{ui.reportSubmit}}</button>
-                        <button size="mini" class="seg-btn" bindtap="handleCloseReportSheet" disabled="{{reportSubmitting}}">{{ui.reportCancel}}</button>
+                    <button class="btn-secondary export-pdf-btn" bindtap="handleExportPdf" disabled="{{isDraft || exporting || !measureCount || settingsLocked}}">
+                        {{exporting ? ui.exportingPdf : ui.exportPdf}}
+                    </button>
+                    <view class="export-bar" wx:if="{{exportNotice || exportedPdfPath}}">
+                        <text class="export-notice">{{exportNotice}}</text>
+                        <text class="rights-recall-note" wx:if="{{exportedPdfPath}}">{{ui.exportRecallNotice}}</text>
+                        <view class="export-ops" wx:if="{{exportedPdfPath}}">
+                            <button class="seg-btn" bindtap="handleOpenPdf" disabled="{{isDraft || !exportRightsAllowed}}">{{ui.openPdf}}</button>
+                            <button class="seg-btn" bindtap="handleSharePdf" disabled="{{isDraft || !exportRightsAllowed}}">{{ui.sharePdf}}</button>
+                        </view>
                     </view>
                 </view>
 
@@ -424,6 +433,27 @@
                     </view>
                 </view>
                 <view wx:if="{{microNotice && !activeMicroEdit}}" class="notice">{{microNotice}}</view>
+
+                <view class="drawer-section">
+                    <view class="errata-ops">
+                        <button class="seg-btn" bindtap="handleOpenSourceErrata" disabled="{{!measureCount}}">{{ui.errataAction}}</button>
+                        <button class="seg-btn" wx:if="{{canReportAbuse}}" bindtap="handleOpenAbuseReport">{{ui.reportAbuseAction}}</button>
+                    </view>
+                    <view class="notice errata-notice" wx:if="{{errataNotice}}">{{errataNotice}}</view>
+                    <view class="report-sheet" wx:if="{{reportSheetOpen}}">
+                        <text class="rights-title">{{ui.reportTitle}}</text>
+                        <picker mode="selector" range="{{reportReasonOptions}}" range-key="label"
+                            value="{{reportReasonIndex}}" bindchange="handleReportReasonChange">
+                            <view class="report-picker">{{ui.reportReasonLabel}}：{{reportReasonOptions[reportReasonIndex].label}} ▾</view>
+                        </picker>
+                        <textarea class="report-input" value="{{reportDetail}}" maxlength="200"
+                            placeholder="{{ui.reportDetailPlaceholder}}" bindinput="handleReportDetailInput" />
+                        <view class="errata-ops">
+                            <button size="mini" class="btn-primary" bindtap="handleSubmitAbuseReport" disabled="{{reportSubmitting}}">{{ui.reportSubmit}}</button>
+                            <button size="mini" class="seg-btn" bindtap="handleCloseReportSheet" disabled="{{reportSubmitting}}">{{ui.reportCancel}}</button>
+                        </view>
+                    </view>
+                </view>
             </view>
         </scroll-view>
     </view>
