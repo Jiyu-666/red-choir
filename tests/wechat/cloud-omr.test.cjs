@@ -359,3 +359,282 @@ test('import stores a cloud draft and redirects into score preview', async () =>
     host.cleanup();
   }
 });
+
+test('decodeResult bounds unzlibSync output and rejects decompression bombs and invalid UTF-8', async () => {
+  const { decodeResult, MAX_CLOUD_JSON_BYTES } = require('../../miniprogram/subpackages/omr/utils/cloud-omr.js');
+  assert.equal(MAX_CLOUD_JSON_BYTES, 16 * 1024 * 1024);
+
+  const bombBytes = Buffer.alloc(64 * 1024, 0x41);
+  const bombEncoded = deflateSync(bombBytes).toString('base64');
+  assert.throws(() => decodeResult(bombEncoded, 4096), { code: 'OMR_RESULT_INVALID' });
+
+  // 17 MiB real decompression bomb against default 16 MiB cap
+  const fullBomb = deflateSync(Buffer.alloc(17 * 1024 * 1024, 0x41)).toString('base64');
+  await assert.rejects(unpackCloudResult({ resultZlibBase64: fullBomb }), { code: 'OMR_RESULT_INVALID' });
+
+  const badUtf8 = deflateSync(Buffer.from([0xff, 0xfe, 0xfd])).toString('base64');
+  await assert.rejects(unpackCloudResult({ resultZlibBase64: badUtf8 }), { code: 'OMR_RESULT_INVALID' });
+});
+
+test('10-page PDF persists checkpoint on interruption, resumes via getJob skipping completed pages, and preserves cross-page carry', async () => {
+  const host = createWxHost();
+  try {
+    host.bootApp();
+    const { CLOUD_OMR_CHECKPOINT_KEY, getCloudOmrCheckpoint } = require('../../miniprogram/subpackages/omr/utils/cloud-omr.js');
+
+    let failPage5 = true;
+    const scannedOnRun1 = [];
+    const scannedOnRun2 = [];
+    const serverPages = new Map();
+    const deletedFiles = [];
+    let activeJobId = '';
+    let inputFileID = '';
+
+    const cloud = {
+      init() {},
+      async uploadFile({ cloudPath }) {
+        inputFileID = FILE_ROOT + cloudPath;
+        return { fileID: inputFileID };
+      },
+      async callFunction({ data }) {
+        if (data.action === 'initJob') {
+          activeJobId = data.jobId;
+          return { result: { ok: true, jobId: data.jobId, openid: 'singer', uploadPath: 'omr-tmp/singer/' + data.jobId + '/input.pdf' } };
+        }
+        if (data.action === 'inspect') {
+          return { result: { ok: true, mode: 'scanned', pageCount: 10, manifestFileID: FILE_ROOT + 'omr-tmp/singer/' + activeJobId + '/manifest.json' } };
+        }
+        if (data.action === 'getJob') {
+          return {
+            result: {
+              ok: true,
+              jobId: activeJobId,
+              status: 'running',
+              mode: 'scanned',
+              pageCount: 10,
+              inputFileID,
+              manifestFileID: FILE_ROOT + 'omr-tmp/singer/' + activeJobId + '/manifest.json',
+              completedPages: [...serverPages.values()],
+              expired: false,
+            },
+          };
+        }
+        if (data.action === 'scanPage') {
+          if (failPage5 && data.pageIndex >= 5) {
+            return { result: { ok: false, code: 'OMR_CLOUD_FAILED', message: 'network drop' } };
+          }
+          if (failPage5) scannedOnRun1.push(data.pageIndex);
+          else scannedOnRun2.push(data.pageIndex);
+          // Page 2 changes carry to carry1 (cross-page tie/meter), triggering rescan on pages 3..9
+          const outCarry = data.pageIndex >= 2 ? carry1 : carry0;
+          const resp = pageResponse(data.pageIndex, outCarry, data.pageIndex === 2, !failPage5 && data.pageIndex < 5);
+          serverPages.set(data.pageIndex, resp);
+          return { result: { ok: true, ...resp } };
+        }
+        if (data.action === 'merge') {
+          assert.equal(data.pageFileIDs.length, 10);
+          for (let i = 3; i < 10; i++) {
+            assert.ok(data.pageFileIDs[i].includes('-replacement') || scannedOnRun2.includes(i), 'page ' + i + ' must reflect carry1');
+          }
+          return { result: { ok: true, resultZlibBase64: encoded } };
+        }
+        if (data.action === 'cleanup') {
+          deletedFiles.push(...(data.fileIDs || []));
+          return { result: { ok: true } };
+        }
+        return { result: { ok: false, code: 'UNKNOWN' } };
+      },
+    };
+
+    await assert.rejects(
+      runCloudPdfOmr({ filePath: '/tmp/ten-pages.pdf', fileSize: 12345, title: '十页合唱', cloudApi: cloud, retryDelayMs: 0 }),
+      { code: 'OMR_CLOUD_FAILED' },
+    );
+
+    // Checkpoint must persist in storage, and input/pages 0..4 must NOT be deleted
+    const cp = getCloudOmrCheckpoint();
+    assert.ok(cp, 'checkpoint must exist in storage');
+    assert.equal(host.storage.get(CLOUD_OMR_CHECKPOINT_KEY).jobId, activeJobId);
+    assert.equal(cp.pageCount, 10);
+    assert.ok(cp.scannedPages['0'] && cp.scannedPages['2'] && cp.scannedPages['4']);
+    assert.equal(deletedFiles.includes(inputFileID), false, 'input.pdf must be preserved for resume');
+
+    // Resume after simulated app restart
+    failPage5 = false;
+    const model = await runCloudPdfOmr({
+      filePath: '/tmp/ten-pages.pdf',
+      title: '十页合唱',
+      resumeCheckpoint: cp,
+      cloudApi: cloud,
+      retryDelayMs: 0,
+    });
+    assert.equal(model.xml, demo.xml);
+    // Pages 0, 1, 2 were already completed and skipped; pages 5..9 scanned + pages 3..9 rescanned due to page 2 carry1
+    assert.equal(scannedOnRun2.includes(0), false);
+    assert.equal(scannedOnRun2.includes(1), false);
+    assert.equal(scannedOnRun2.includes(2), false);
+    assert.ok([3, 4, 5, 6, 7, 8, 9].every((idx) => scannedOnRun2.includes(idx)));
+    assert.equal(getCloudOmrCheckpoint(), null, 'checkpoint must be cleared after successful delivery');
+  } finally {
+    host.cleanup();
+  }
+});
+
+test('idempotent per-page retry retries transient failures up to 2 times and never retries terminal codes', async () => {
+  let page1Attempts = 0;
+  const { cloud } = fakeCloud((data) => {
+    if (data.action === 'inspect') return { mode: 'scanned', pageCount: 2 };
+    if (data.action === 'merge') return { resultZlibBase64: encoded };
+    if (data.pageIndex === 1) {
+      page1Attempts += 1;
+      if (page1Attempts <= 2) return { ok: false, code: 'OMR_CLOUD_FAILED', message: 'transient' };
+    }
+    return pageResponse(data.pageIndex, carry0);
+  });
+  const model = await runCloudPdfOmr({ filePath: '/tmp/retry.pdf', cloudApi: cloud, retryDelayMs: 0 });
+  assert.equal(page1Attempts, 3);
+  assert.equal(model.xml, demo.xml);
+
+  for (const terminalCode of ['OMR_JOB_CANCELLED', 'OMR_ABORTED', 'OMR_QUOTA_EXCEEDED']) {
+    let attempts = 0;
+    const { cloud: c2 } = fakeCloud((data) => {
+      if (data.action === 'inspect') return { mode: 'scanned', pageCount: 2 };
+      if (data.pageIndex === 0) {
+        attempts += 1;
+        return { ok: false, code: terminalCode, message: terminalCode };
+      }
+      return pageResponse(data.pageIndex, carry0);
+    });
+    await assert.rejects(runCloudPdfOmr({ filePath: '/tmp/no-retry.pdf', cloudApi: c2, retryDelayMs: 0 }), { code: terminalCode });
+    assert.equal(attempts, 1, terminalCode + ' must never be retried');
+  }
+});
+
+test('resume clears stale checkpoint cleanly when server getJob reports cancelled or expired', async () => {
+  const host = createWxHost();
+  try {
+    host.bootApp();
+    const { setCloudOmrCheckpoint, getCloudOmrCheckpoint } = require('../../miniprogram/subpackages/omr/utils/cloud-omr.js');
+    for (const status of ['cancelled', 'expired']) {
+      const cp = setCloudOmrCheckpoint({
+        jobId: 'job-' + status,
+        filePath: '/tmp/stale.pdf',
+        fileID: FILE_ROOT + 'omr-tmp/singer/job/input.pdf',
+        mode: 'scanned',
+        pageCount: 10,
+        scannedPages: { '0': pageResponse(0, carry0) },
+      });
+      const cloud = {
+        init() {},
+        async callFunction({ data }) {
+          assert.equal(data.action, 'getJob');
+          return {
+            result: {
+              ok: true,
+              jobId: cp.jobId,
+              status: status === 'cancelled' ? 'cancelled' : 'running',
+              expired: status === 'expired',
+              inputFileID: cp.fileID,
+            },
+          };
+        },
+      };
+      await assert.rejects(
+        runCloudPdfOmr({ filePath: '/tmp/stale.pdf', resumeCheckpoint: cp, cloudApi: cloud }),
+        { code: status === 'cancelled' ? 'OMR_JOB_CANCELLED' : 'OMR_JOB_EXPIRED' },
+      );
+      assert.equal(getCloudOmrCheckpoint(), null);
+    }
+  } finally {
+    host.cleanup();
+  }
+});
+
+test('import page shows resume card on load, resumes checkpoint, and handleCancelCloud calls server cancelJob', async () => {
+  const host = createWxHost();
+  try {
+    const cancelCalls = [];
+    const { setCloudOmrCheckpoint, getCloudOmrCheckpoint } = require('../../miniprogram/subpackages/omr/utils/cloud-omr.js');
+    const cp = setCloudOmrCheckpoint({
+      jobId: 'resume-job-1',
+      filePath: '/tmp/resumable.pdf',
+      title: '断点测试曲',
+      fileID: FILE_ROOT + 'omr-tmp/singer/resume-job-1/input.pdf',
+      mode: 'scanned',
+      pageCount: 3,
+      scannedPages: { '0': pageResponse(0, carry0) },
+    });
+    const cloud = {
+      init() {},
+      async uploadFile() { return { fileID: FILE_ROOT + 'unused' }; },
+      async downloadFile() { return { fileContent: new Uint8Array(0) }; },
+      async callFunction({ data }) {
+        if (data.action === 'cancelJob') {
+          cancelCalls.push(data.jobId);
+          return { result: { ok: true, status: 'cancelled' } };
+        }
+        if (data.action === 'getJob') {
+          return { result: { ok: true, jobId: cp.jobId, status: 'running', mode: 'scanned', pageCount: 3, inputFileID: cp.fileID, completedPages: [cp.scannedPages['0']] } };
+        }
+        if (data.action === 'scanPage') return { result: { ok: true, ...pageResponse(data.pageIndex, carry0) } };
+        if (data.action === 'merge') return { result: { ok: true, resultZlibBase64: encoded } };
+        if (data.action === 'cleanup') return { result: { ok: true } };
+        return { result: { ok: false, code: 'UNKNOWN' } };
+      },
+    };
+    host.stub.cloud = cloud;
+    host.bootApp();
+    const page = host.loadPage('pages/import/import.js', { autoLoad: true });
+    assert.equal(page.data.resumeCheckpoint.jobId, 'resume-job-1');
+    assert.equal(page.data.resumeCheckpoint.doneCount, 1);
+
+    await page.handleResumeCloud();
+    assert.equal(page.data.resumeCheckpoint, null);
+    assert.match(host.lastNav().url, /^\/subpackages\/score\/workbench\/workbench\?/);
+
+    // Also test handleCancelCloud calls server cancelJob and clears checkpoint
+    page.cloudJob = { jobId: 'cancel-job-9', signal: { aborted: false }, file: { path: '/tmp/a.pdf' } };
+    setCloudOmrCheckpoint({ jobId: 'cancel-job-9', filePath: '/tmp/a.pdf', fileID: cp.fileID, mode: 'scanned', pageCount: 2, scannedPages: {} });
+    page.handleCancelCloud();
+    await new Promise(setImmediate);
+    assert.ok(cancelCalls.includes('cancel-job-9'));
+    assert.equal(getCloudOmrCheckpoint(), null);
+  } finally {
+    host.cleanup();
+  }
+});
+
+test('W2-FIX-2: import page hides technical toggles & raw page list by default and provides single-line PDF flow', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const wxml = fs.readFileSync(path.join(__dirname, '../../miniprogram/pages/import/import.wxml'), 'utf8');
+  assert.ok(wxml.includes('wx:if="{{showAdvancedImport}}"'));
+  const advIdx = wxml.indexOf('wx:if="{{showAdvancedImport}}"');
+  assert.ok(advIdx > 0);
+  assert.ok(wxml.indexOf('wx:if="{{cloudErrorDetail}}"', advIdx) > advIdx);
+  assert.ok(wxml.includes('wx:if="{{showSinglePages || !pdfKey}}"'));
+  assert.match(wxml, /handleToggleAdvancedImport/);
+  assert.match(wxml, /handleToggleSinglePages/);
+
+  const host = createWxHost();
+  try {
+    host.bootApp();
+    const page = host.loadPage('pages/import/import.js', { autoLoad: true });
+    assert.equal(page.data.showAdvancedImport, false);
+    assert.equal(page.data.showSinglePages, false);
+    assert.equal(page.data.branding.importPage.chooseButton, '上传合唱 PDF 或乐谱文件');
+    assert.match(page.data.branding.importPage.hint, /无需工程文件/);
+
+    page.handleToggleAdvancedImport();
+    assert.equal(page.data.showAdvancedImport, true);
+    page.handleToggleAdvancedImport();
+    assert.equal(page.data.showAdvancedImport, false);
+
+    page.handleToggleSinglePages();
+    assert.equal(page.data.showSinglePages, true);
+    page.handleToggleSinglePages();
+    assert.equal(page.data.showSinglePages, false);
+  } finally {
+    host.cleanup();
+  }
+});

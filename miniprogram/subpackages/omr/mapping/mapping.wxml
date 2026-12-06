@@ -6,14 +6,36 @@
 
     <view class="notice info" wx:if="{{excludedInfo}}">{{excludedInfo}}</view>
     <view class="notice warn" wx:if="{{errorText}}">{{errorText}}</view>
+    <view class="card quick-confirm-card" wx:if="{{canPracticeDraft}}">
+        <view class="quick-confirm-hint">{{i18n.practiceDraftHint || '已识别出四声部，存在部分多音和弦或待核对记号。可先按高声部直接试听练唱，导出定稿前再核对。'}}</view>
+        <button class="btn-primary quick-confirm-btn" bindtap="handlePracticeDraftAsIs">
+            {{i18n.practiceDraftButton || '先按默认高声部试唱（跳过逐条确认）'}}
+        </button>
+    </view>
+
     <view class="notice" wx:if="{{cloudDraft && omrBlocked}}">
-        <view wx:for="{{cloudReviewItems}}" wx:key="id">{{item.message}}</view>
-        <button size="mini" class="btn-secondary" bindtap="handleCloudReimport">{{i18n.cloudReimport}}</button>
+        <view>{{i18n.cloudReviewSummaryPrefix || '共有 '}}{{cloudReviewItems.length}}{{i18n.cloudReviewSummarySuffix || ' 处待核对细节（总谱中已标黄，可随时点击对照原图微调）'}}</view>
+        <view class="poly-choices">
+            <button size="mini" class="btn-secondary" wx:if="{{cloudReviewItems.length}}" bindtap="handleToggleCloudReviewList">
+                {{showCloudReviewList ? (i18n.hideReviewList || '收起详情') : (i18n.showReviewList || '查看详情')}}
+            </button>
+            <button size="mini" class="btn-secondary" bindtap="handleCloudReimport">{{i18n.cloudReimport}}</button>
+        </view>
+        <block wx:if="{{showCloudReviewList}}">
+            <view wx:for="{{cloudReviewItems}}" wx:key="id">{{item.message}}</view>
+        </block>
     </view>
     <label class="unison" wx:if="{{cloudDraft && !omrBlocked}}">
         <switch checked="{{cloudProofed}}" bindchange="handleCloudProofed" />
         <text>{{i18n.cloudProofed}}</text>
     </label>
+
+    <view class="card quick-confirm-card" wx:if="{{canQuickConfirm}}">
+        <view class="quick-confirm-hint">{{i18n.quickConfirmHint || '四声部自动匹配明确且无分部和弦冲突，可直接一键确认进入练唱。'}}</view>
+        <button class="btn-primary quick-confirm-btn" bindtap="handleQuickConfirm">
+            {{i18n.quickConfirmButton || '一键确认建议声部配置'}}
+        </button>
+    </view>
 
     <view class="rows card">
         <view class="row" wx:for="{{rows}}" wx:key="role" data-role="{{item.role}}" bindtap="handleRowTap">

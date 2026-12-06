@@ -35,18 +35,32 @@ function isMissingStorageFile(error) {
     error?.code === "STORAGE_FILE_NONEXIST" || error?.errCode === "STORAGE_FILE_NONEXIST";
 }
 
+function isDeletedItem(item) {
+  const status = item?.status;
+  return Number(status) === 0 || Number(status) === MISSING_STORAGE_FILE ||
+    status === "STORAGE_FILE_NONEXIST" || item?.errMsg === "STORAGE_FILE_NONEXIST" ||
+    item?.code === "STORAGE_FILE_NONEXIST" || item?.errCode === "STORAGE_FILE_NONEXIST";
+}
+
 async function pendingDeletes(cloud, fileIDs) {
   const pending = [];
   for (let offset = 0; offset < fileIDs.length; offset += 50) {
     const batch = fileIDs.slice(offset, offset + 50);
     try {
       const { fileList } = await cloud.deleteFile({ fileList: batch });
-      const deleted = new Set(fileList.filter(({ status }) => Number(status) === 0 ||
-        Number(status) === MISSING_STORAGE_FILE || status === "STORAGE_FILE_NONEXIST").map(({ fileID }) => fileID));
+      const deleted = new Set((fileList || []).filter(isDeletedItem).map(({ fileID }) => fileID));
       pending.push(...batch.filter((fileID) => !deleted.has(fileID)));
     } catch (error) {
-      // A whole-batch error doesn't identify which files still exist.
-      if (batch.length !== 1 || !isMissingStorageFile(error)) pending.push(...batch);
+      if (batch.length === 1) {
+        if (!isMissingStorageFile(error)) pending.push(...batch);
+      } else if (isMissingStorageFile(error)) {
+        for (const fileID of batch) {
+          pending.push(...await pendingDeletes(cloud, [fileID]));
+        }
+      } else {
+        // A whole-batch error doesn't identify which files still exist.
+        pending.push(...batch);
+      }
     }
   }
   return pending;
@@ -167,9 +181,12 @@ function createMemoryBackend() {
     },
     async update(job, data, { activeAt, sweepStartedAt, fileIDs = [] } = {}) {
       const current = jobs.get(job._id);
+      const sameSweep = sweepStartedAt === undefined ||
+        (current?.sweepStartedAt == null && sweepStartedAt == null) ||
+        (current?.sweepStartedAt != null && sweepStartedAt != null && +current.sweepStartedAt === +sweepStartedAt);
       if (!current || +current.createdAt !== +job.createdAt ||
           (activeAt && (current.status !== "running" || +current.expiresAt <= +activeAt)) ||
-          (sweepStartedAt !== undefined && Number(current.sweepStartedAt) !== Number(sweepStartedAt))) return false;
+          !sameSweep) return false;
       const next = { ...current, completedPages: { ...current.completedPages } };
       for (const [key, value] of Object.entries(data)) {
         if (key.startsWith("completedPages.")) next.completedPages[key.split(".")[1]] = value;
@@ -250,10 +267,12 @@ function createJobStore({ cloud, db = cloud.database?.(), now = Date.now, allowM
         fail("OMR_QUOTA_EXCEEDED", "已达到同时运行或每日识谱任务上限");
       }
       const expiresAt = new Date(+date + JOB_TTL_MS);
+      // Set MongoDB TTL 24h after expiresAt so sweepExpired deletes Storage blobs first.
+      const expireAt = new Date(+expiresAt + JOB_TTL_MS);
       await set(jobId, {
         _openid: openid, jobId, mode: null, pageCount: null, inputFileID: null, manifestFileID: null,
         resultFileID: null, completedPages: {}, status: "running", fileIDs: current ? jobFiles(current) : [],
-        createdAt: date, updatedAt: date, expiresAt, sweepStartedAt: null,
+        createdAt: date, updatedAt: date, expiresAt, expireAt, sweepStartedAt: null,
       });
       return { jobId, openid, uploadPath, activeCount: activeCount + 1, expiresAt: expiresAt.toISOString() };
     });
@@ -293,7 +312,9 @@ function createJobStore({ cloud, db = cloud.database?.(), now = Date.now, allowM
     }
     const files = [...new Set([...jobFiles(current || job), ...extraFileIDs])];
     const cleanupPendingFileIDs = await pendingDeletes(cloud, files);
-    if (cleanupPendingFileIDs.length) await backend.update(job, { pendingDeletes: cleanupPendingFileIDs });
+    if (cleanupPendingFileIDs.length || current?.pendingDeletes?.length) {
+      await backend.update(job, { pendingDeletes: cleanupPendingFileIDs });
+    }
     return { jobId, status: "cancelled", deletedFileCount: files.length - cleanupPendingFileIDs.length, cleanupPendingFileIDs };
   }
 
@@ -368,7 +389,15 @@ function createJobStore({ cloud, db = cloud.database?.(), now = Date.now, allowM
     return { sweptJobs, deletedFiles, failedJobs, pendingDeletes: [...new Set(pending)] };
   }
 
-  return { initJob, assertOwnedActive, updateActive, cancelJob, getJob, getResult, sweepExpired };
+  async function recordPendingDeletes(job, fileIDs = []) {
+    if (!fileIDs.length) return;
+    const current = await backend.get(job.jobId);
+    if (!current || +current.createdAt !== +job.createdAt) return;
+    const merged = [...new Set([...(current.pendingDeletes || []), ...fileIDs])];
+    await backend.update(current, { pendingDeletes: merged }, { fileIDs });
+  }
+
+  return { initJob, assertOwnedActive, updateActive, recordPendingDeletes, cancelJob, getJob, getResult, sweepExpired };
 }
 
 module.exports = {

@@ -20,6 +20,19 @@ const { sha256Text } = require('./sha256.js');
 
 const DEFAULT_ASSUMED_BPM = 90; // 与网页端 playTempo 的缺省假定一致（assumedInitialTempo）
 
+function scoreModelError(code, message) {
+  return Object.assign(new Error(message), { code });
+}
+
+function assertSafeMusicXmlSource(xmlText) {
+  if (typeof xmlText !== 'string' || !xmlText.trim()) {
+    throw scoreModelError('XML_INVALID', '谱面为空：请提供有效的 MusicXML 文本');
+  }
+  if (/<!\s*ENTITY\b/i.test(xmlText)) {
+    throw scoreModelError('XML_XXE_FORBIDDEN', '不安全的 XML：禁止使用 <!ENTITY 声明');
+  }
+}
+
 /** 从 ScoreDoc 提取标题（work-title 在 song.work.title）。 */
 function titleOfDoc(doc, fallback) {
   const song = doc.songs[0];
@@ -39,21 +52,91 @@ function initialBpm(doc) {
   return atStart ? { bpm: atStart.bpm, assumed: false } : { bpm: DEFAULT_ASSUMED_BPM, assumed: true };
 }
 
+function buildReviewItemsFromDoc(doc, song, opts, tempoConflicts) {
+  const items = [];
+  const seen = new Set();
+  const push = (item) => {
+    if (!item || typeof item.id !== 'string' || !item.id || seen.has(item.id)) return;
+    seen.add(item.id);
+    items.push({ ...item, resolved: item.resolved === true });
+  };
+
+  for (const list of [opts.reviewItems, opts.ambiguities]) {
+    if (Array.isArray(list)) list.forEach(push);
+  }
+
+  if (opts.allowTempoReview && tempoConflicts.length) {
+    tempoConflicts.forEach((group, idx) => {
+      const first = group[0];
+      if (!first) return;
+      push({
+        id: 'tempo:conflict:' + idx,
+        kind: 'tempo-conflict',
+        measure: first.measure,
+        beat: first.beat,
+        bpm: first.bpm,
+        resolved: false,
+      });
+    });
+  }
+
+  if (Array.isArray(doc.diagnostics)) {
+    doc.diagnostics.forEach((diag, idx) => {
+      if (!diag) return;
+      push({
+        id: 'diag:' + (diag.code || 'unknown') + ':' + idx,
+        kind: 'unknown-symbol',
+        message: diag.message || String(diag.code || ''),
+        resolved: false,
+      });
+    });
+  }
+
+  return items;
+}
+
 /**
  * 解析 MusicXML 文本为内部歌曲模型（mapping 待确认）。
  * 解析失败原样抛出 loadScoreDoc 的错误（含具体阶段信息），由页面展示。
  */
 function songFromMusicXml(xmlText, options) {
   const opts = options || {};
+  assertSafeMusicXmlSource(xmlText);
   const doc = loadScoreDoc(xmlText);
   const song = doc.songs[0];
   if (!song) throw new Error('谱面为空：没有找到任何声部');
   const revision = sha256Text(xmlText);
   const lanes = enumerateLanes(doc);
   const time = song.time || { beats: 4, beatType: 4 };
-  const { bpm, assumed } = opts.allowTempoReview && tempoConflictsOfDoc(song).length
+  const tempoConflicts = tempoConflictsOfDoc(song);
+  const { bpm, assumed } = opts.allowTempoReview && tempoConflicts.length
     ? { bpm: DEFAULT_ASSUMED_BPM, assumed: true } : initialBpm(doc);
   const measureCount = Math.max(0, ...song.parts.map((p) => p.measures.length));
+
+  const reviewItems = buildReviewItemsFromDoc(doc, song, opts, tempoConflicts);
+  const unresolvedCount = reviewItems.filter((item) => item.resolved !== true).length;
+  const hasAmbiguity = Boolean(
+    opts.hasAmbiguity ||
+    unresolvedCount > 0 ||
+    (typeof opts.lowConfidenceCount === 'number' && opts.lowConfidenceCount > 0)
+  );
+  const lowConfidenceCount = typeof opts.lowConfidenceCount === 'number'
+    ? Math.max(opts.lowConfidenceCount, unresolvedCount)
+    : unresolvedCount;
+  const reviewStatus = opts.reviewStatus || (hasAmbiguity ? 'draft' : undefined);
+
+  const meta = {
+    measureCount,
+    beats: time.beats,
+    beatType: time.beatType,
+    bpmDefault: bpm,
+    bpmAssumed: assumed,
+    partCount: song.parts.length,
+    ...(reviewItems.length ? { reviewItems } : {}),
+    ...(hasAmbiguity || typeof opts.lowConfidenceCount === 'number' ? { hasAmbiguity, lowConfidenceCount } : {}),
+    ...(reviewStatus ? { reviewStatus } : {}),
+  };
+
   return {
     id: 'imp-' + revision.slice(0, 12),
     title: titleOfDoc(doc, opts.fallbackTitle),
@@ -63,14 +146,8 @@ function songFromMusicXml(xmlText, options) {
     revision,
     lanes,
     mapping: null,
-    meta: {
-      measureCount,
-      beats: time.beats,
-      beatType: time.beatType,
-      bpmDefault: bpm,
-      bpmAssumed: assumed,
-      partCount: song.parts.length,
-    },
+    ...(hasAmbiguity ? { hasAmbiguity: true } : {}),
+    meta,
   };
 }
 
@@ -93,10 +170,6 @@ function confirmMapping(model, bindings) {
   return { ...model, mapping };
 }
 
-function scoreModelError(code, message) {
-  return Object.assign(new Error(message), { code });
-}
-
 function assertConfirmedScoreModel(model) {
   if (model.hasAmbiguity || model.meta?.hasAmbiguity) {
     throw scoreModelError('SCORE_AMBIGUITY_REQUIRED', '这首导入曲仍存在未解决的声部/记谱歧义，请先完成校对确认');
@@ -115,4 +188,12 @@ function assertConfirmedScoreModel(model) {
   }
 }
 
-module.exports = { assertConfirmedScoreModel, songFromMusicXml, confirmMapping, titleOfDoc, initialBpm, DEFAULT_ASSUMED_BPM };
+module.exports = {
+  assertConfirmedScoreModel,
+  assertSafeMusicXmlSource,
+  songFromMusicXml,
+  confirmMapping,
+  titleOfDoc,
+  initialBpm,
+  DEFAULT_ASSUMED_BPM,
+};

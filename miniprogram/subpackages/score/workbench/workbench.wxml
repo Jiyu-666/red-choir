@@ -387,9 +387,11 @@
                 </view>
 
                 <view class="notice draft-banner" wx:if="{{isDraft && !settingsLocked}}">
-                    <text>{{ui.draftPrefix}}{{draftCount}}{{ui.draftSuffix}}</text>
+                    <text wx:if="{{uncertainMeasures.length}}">{{ui.draftPrefix}}{{uncertainMeasures.length}}{{ui.draftSuffix}}</text>
+                    <text wx:elif="{{draftCount > 0}}">{{ui.draftItemPrefix}}{{draftCount}}{{ui.draftItemSuffix}}</text>
+                    <text wx:else>{{ui.draftReadyText}}</text>
                     <view class="micro-actions">
-                        <button wx:if="{{draftCount > 0}}" size="mini" class="btn-primary" bindtap="handleOpenNextMicroEdit">{{ui.microEdit}} ({{draftCount}})</button>
+                        <button wx:if="{{draftCount > 0}}" size="mini" class="btn-primary" bindtap="handleOpenNextMicroEdit">{{ui.microEdit}} ({{uncertainMeasures.length || draftCount}})</button>
                         <button wx:elif="{{canQuickConfirm}}" size="mini" class="btn-primary" bindtap="handleQuickConfirmDraft">{{ui.quickConfirm}}</button>
                         <button size="mini" class="btn-secondary" bindtap="handleReviewDraft">{{ui.reviewDraft}}</button>
                     </view>

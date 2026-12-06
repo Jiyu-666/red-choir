@@ -1129,3 +1129,142 @@ test('T3-13: Large SongRecord (> 900 KB STORAGE_LIMIT) uses file-backed songstor
     host.cleanup();
   }
 });
+
+test('W2-M3 E2E: 10-page cloud PDF checkpoint/resume across app kill + cancel guard rejects late writebacks', async () => {
+  const { createHandler } = require(path.join(path.resolve(MP, '..'), 'cloudfunctions', 'omr-pdf', 'index.js'));
+  const { CLOUD_OMR_CHECKPOINT_KEY, getCloudOmrCheckpoint } = require(path.join(MP, 'utils', 'omrstore.js'));
+  const { CLOUD_ENV_ID } = require(path.join(MP, 'utils', 'cloud-config.js'));
+  const xmlText = loadSatbMusicXml();
+
+  const bucket = new Map();
+  const ROOT_URL = `cloud://${CLOUD_ENV_ID}.bucket/`;
+  const pdfBytes = Buffer.from('%PDF-1.4\n%synthetic-10-page-pdf\n%%EOF');
+  const carryA = { carryTime: { beats: 4, beatType: 4 }, wantHeader: false, openWedges: [] };
+  const carryB = { carryTime: { beats: 3, beatType: 4 }, wantHeader: false, openWedges: [] };
+
+  let failAfter4 = true;
+  const scanLog = [];
+  const fakeCore = {
+    async inspectAndRoutePdf() {
+      return { mode: 'scanned', pageCount: 10 };
+    },
+    async scannedPdfPageCount() {
+      return 10;
+    },
+    async recognizeScannedPage(_bytes, pageIndex, opts) {
+      scanLog.push({ pageIndex, hint: opts?.carryHint });
+      const outCarry = pageIndex >= 2 ? carryB : carryA;
+      return {
+        pageIndex,
+        pageBuffer: Buffer.from(JSON.stringify({ pageIndex, carryOut: outCarry })),
+        carryOut: outCarry,
+        wantHeaderNext: false,
+        carryChanged: pageIndex === 2,
+        stats: { notes: 4 },
+      };
+    },
+    mergeScannedPages(pages, { title, pageCount }) {
+      assert.equal(pages.length, 10);
+      return {
+        mode: 'scanned',
+        pageCount,
+        xml: xmlText,
+        stats: { notes: 40 },
+        reviewMeta: { status: 'draft', engine: 'staffomr', lowConfidenceCount: 0, items: [] },
+      };
+    },
+  };
+
+  const serverCloud = {
+    getWXContext: () => ({ OPENID: 'singer1', APPID: 'wx9142fc0ff112bdba', ENV: CLOUD_ENV_ID }),
+    async uploadFile({ cloudPath, fileContent }) {
+      const fileID = ROOT_URL + cloudPath;
+      bucket.set(fileID, Buffer.from(fileContent));
+      return { fileID };
+    },
+    async downloadFile({ fileID }) {
+      const hit = bucket.get(fileID);
+      if (!hit) {
+        const err = new Error('STORAGE_FILE_NONEXIST');
+        err.errCode = -503003;
+        throw err;
+      }
+      return { fileContent: new Uint8Array(hit) };
+    },
+    async deleteFile({ fileList }) {
+      return {
+        fileList: (fileList || []).map((id) => {
+          bucket.delete(id);
+          return { fileID: id, status: 0 };
+        }),
+      };
+    },
+  };
+
+  const handler = createHandler({ cloud: serverCloud, core: fakeCore, allowMemoryJobStore: true });
+
+  const clientCloud = {
+    init() {},
+    async downloadFile() { return { fileContent: new Uint8Array(0) }; },
+    async uploadFile({ cloudPath, filePath }) {
+      const fileID = ROOT_URL + cloudPath;
+      const bytes = host.files.get(filePath) || pdfBytes;
+      bucket.set(fileID, Buffer.from(bytes));
+      return { fileID };
+    },
+    async callFunction({ data }) {
+      if (failAfter4 && data.action === 'scanPage' && data.pageIndex >= 5) {
+        return { result: { ok: false, code: 'OMR_CLOUD_FAILED', message: 'simulated drop' } };
+      }
+      return { result: await handler(data) };
+    },
+  };
+
+  const host = createWxHost();
+  try {
+    host.stub.cloud = clientCloud;
+    host.files.set('/wx-user/ten.pdf', Uint8Array.from(pdfBytes).buffer);
+    host.bootApp();
+
+    // Run 1: fails partway through 10-page PDF, leaving checkpoint on disk
+    const imp1 = host.loadPage('pages/import/import');
+    imp1.onLoad();
+    const { runCloudPdfOmr } = require(path.join(MP, 'subpackages', 'omr', 'utils', 'cloud-omr.js'));
+    await assert.rejects(
+      runCloudPdfOmr({ filePath: '/wx-user/ten.pdf', fileSize: pdfBytes.length, title: '十页测试', cloudApi: clientCloud, retryDelayMs: 0 }),
+      { code: 'OMR_CLOUD_FAILED' },
+    );
+
+    const savedCp = host.storage.get(CLOUD_OMR_CHECKPOINT_KEY);
+    assert.ok(savedCp && savedCp.jobId && savedCp.pageCount === 10);
+    assert.ok(savedCp.scannedPages['0'] && savedCp.scannedPages['4']);
+
+    // Simulated app kill & fresh import page boot
+    failAfter4 = false;
+    scanLog.length = 0;
+    const imp2 = host.loadPage('pages/import/import');
+    imp2.onLoad();
+    assert.equal(imp2.data.resumeCheckpoint.jobId, savedCp.jobId);
+
+    await imp2.handleResumeCloud();
+    assert.equal(getCloudOmrCheckpoint(), null);
+    assert.ok(host.lastNav() && host.lastNav().url.startsWith('/subpackages/score/workbench/workbench'));
+    // Verify pages 0..2 were NOT re-scanned on resume, while 3..9 were rescanned/scanned with carryB propagation
+    assert.equal(scanLog.some((s) => s.pageIndex <= 2), false);
+    assert.ok(scanLog.some((s) => s.pageIndex === 3 && s.hint?.carryTime?.beats === 3));
+
+    // Verify cancel guard rejects late in-flight writebacks on server
+    const initRes = await handler({ action: 'initJob', jobId: 'cancel-late-1' });
+    assert.equal(initRes.ok, true);
+    const inputId = ROOT_URL + initRes.uploadPath;
+    bucket.set(inputId, pdfBytes);
+    const cancelRes = await handler({ action: 'cancelJob', jobId: 'cancel-late-1' });
+    assert.equal(cancelRes.ok, true);
+    assert.equal(cancelRes.status, 'cancelled');
+    const lateRes = await handler({ action: 'scanPage', jobId: 'cancel-late-1', fileID: inputId, pageIndex: 0 });
+    assert.equal(lateRes.ok, false);
+    assert.equal(lateRes.code, 'OMR_JOB_CANCELLED');
+  } finally {
+    host.cleanup();
+  }
+});

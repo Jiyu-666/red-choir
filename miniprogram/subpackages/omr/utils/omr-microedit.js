@@ -4,20 +4,10 @@ const { chordSignature, midiPitch, projectChoir } = require('../../../vendor/per
 const { initialBpm, DEFAULT_ASSUMED_BPM } = require('../../../utils/songmodel.js');
 const { sha256Text } = require('../../../utils/sha256.js');
 
-const { reviewItemsOf, unresolvedItemsOf } = require('../../../utils/omrstore.js');
-
-function measureIndexOf(item, part) {
-  if (Number.isInteger(item.measureIndex)) return item.measureIndex;
-  const number = item.measureNumber ?? item.measure;
-  if (typeof number === 'string') return part
-    ? part.measures.findIndex((measure) => measure.number === number)
-    : /^[1-9][0-9]*$/.test(number) ? Number(number) - 1 : -1;
-  if (!Number.isInteger(number)) return -1;
-  // Older recognizer records used zero-based indices, identified by their generated IDs.
-  const nativeId = /^(?:bar:(?:\d+:\d+:\d+|edited:[^:]+:\d+)|poly:[^:]+:\d+:\d+|mark:\d+|tempo:(?:initial|conflict(?::\d+)?))$/;
-  if (number === 0 || nativeId.test(item.id)) return number;
-  return number - 1;
-}
+const {
+  reviewItemsOf, unresolvedItemsOf, measureIndexOf, severityOfItem,
+  summarizeReviewItems, dismissSoftReminders, applyTopVoiceDraftChoices,
+} = require('../../../utils/omrstore.js');
 
 function uncertainMeasureIndicesOf(items, scoreDoc) {
   const parts = scoreDoc?.songs?.[0]?.parts || [];
@@ -580,4 +570,5 @@ function canQuickConfirmMapping(model, sidecar) {
 module.exports = {
   reviewItemsOf, measureIndexOf, unresolvedItemsOf, uncertainMeasureIndicesOf, describeMicroEditItem, computeCropRegion, renderCropSnippet,
   applyMicroEdit, canQuickConfirmMapping, applyQuickConfirmMapping,
+  severityOfItem, summarizeReviewItems, dismissSoftReminders, applyTopVoiceDraftChoices,
 };

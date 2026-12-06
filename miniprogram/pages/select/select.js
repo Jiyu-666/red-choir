@@ -54,6 +54,14 @@ const DEFAULT_SELECT_EN = {
     ],
 };
 
+function isUnconfirmedUnisonDraft(model) {
+    const bindings = model && model.mapping && model.mapping.bindings;
+    if (!Array.isArray(bindings) || !bindings.some((b) => b && b.allowUnison === true)
+        || bindings.every((b) => b && b.confirmed === true)) return false;
+    const lanes = new Set(bindings.filter(Boolean).map((b) => JSON.stringify([b.partId, b.staff, b.voice])));
+    return lanes.size < 4;
+}
+
 function isEnglishLocale() {
     try {
         const info = typeof wx.getAppBaseInfo === 'function' ? wx.getAppBaseInfo() : null;
@@ -158,7 +166,13 @@ Page({
                 );
                 const pending = !m.mapping || stale || unconfirmed;
                 const cloudDraft = meta.reviewStatus === 'draft';
-                const isDraft = cloudDraft && !stale;
+                const hasDraftBindings = Boolean(
+                    !stale && Array.isArray(bindings) && bindings.length === 4 && bindings.every(Boolean),
+                );
+                const unisonDraft = isUnconfirmedUnisonDraft(m);
+                const omrDraft = Boolean(m.source === 'omr' && hasDraftBindings && unconfirmed);
+                const isDraft = (cloudDraft || omrDraft) && !stale;
+                const hasPlayableNotes = typeof m.xml !== 'string' || /<pitch\b/i.test(m.xml);
                 const bpmText = meta.bpmDefault !== undefined ? meta.bpmDefault : 90;
                 return {
                     id: m.id,
@@ -168,6 +182,9 @@ Page({
                     pending,
                     ambiguous,
                     cloudDraft,
+                    hasDraftBindings,
+                    unisonDraft,
+                    hasPlayableNotes,
                     isDraft,
                 };
             }),
@@ -271,12 +288,12 @@ Page({
         wx.navigateTo({ url: '/subpackages/omr/mapping/mapping?id=' + encodeURIComponent(event.currentTarget.dataset.id) });
     },
 
-    /** 混排总谱需要四声部齐备；存在歧义禁止放行；未确认声部先去映射页。 */
+    /** 混排总谱与试听练唱：已有可用声部绑定的 OMR 草稿可直接进工作台试听/练唱；缺映射或零音符才拦截。 */
     handleScore() {
         const { selectedSongId, importedSongs } = this.data;
         if (!selectedSongId) return;
         const imported = importedSongs.find((s) => s.id === selectedSongId);
-        if (imported && imported.ambiguous && !imported.cloudDraft) {
+        if (imported && imported.ambiguous && (!imported.isDraft || !imported.hasPlayableNotes)) {
             const selectText = (this.data.branding && this.data.branding.select) || DEFAULT_SELECT_ZH;
             this.setData({ notice: selectText.ambiguityBlocked });
             return;
@@ -292,13 +309,14 @@ Page({
         const { selectedSongId, selectedPartId, importedSongs } = this.data;
         if (!selectedSongId || !selectedPartId) return;
         const imported = importedSongs.find((s) => s.id === selectedSongId);
-        if (imported && imported.ambiguous && !imported.cloudDraft) {
+        if (imported && imported.ambiguous && (!imported.isDraft || !imported.hasPlayableNotes)) {
             const selectText = (this.data.branding && this.data.branding.select) || DEFAULT_SELECT_ZH;
             this.setData({ notice: selectText.ambiguityBlocked });
             return;
         }
-        if (imported && ((imported.pending || imported.cloudDraft) && !imported.isDraft || imported.isDraft && !getSong(imported.id)?.mapping)) {
-            // 未确认声部：先去映射页
+        if (imported && ((imported.pending || imported.cloudDraft) && !imported.isDraft
+            || imported.isDraft && (!imported.hasDraftBindings || imported.unisonDraft || !getSong(imported.id)?.mapping))) {
+            // 未确认声部或未成四声部：先去映射页
             wx.navigateTo({ url: '/subpackages/omr/mapping/mapping?id=' + selectedSongId });
             return;
         }

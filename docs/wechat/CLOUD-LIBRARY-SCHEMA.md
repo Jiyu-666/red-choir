@@ -28,6 +28,26 @@
 2. `syncUpsertUserScore` 核对环境、OPENID、localId、修订和预留记录。下载并校验原始 UTF-8 字节、大小、SHA-256、MusicXML 和音频内容。校验完成后，无论是否通过，都先删除暂存对象，确认删除成功或对象不存在后再消费预留。存储暂时故障时保留预留以便重试。通过校验的字节由云函数写到 `user-scores-verified/<openid>/<localId>/<revision>.xml`，随后保存数据库记录。小程序无权修改已验证对象。
 3. 替换和删除时按 `_openid` 与 `xmlFileID` 检查是否有其他记录引用，引用为零才清理。为 `user-scores/` 设置短期存储生命周期清理断网、取消或函数未收到请求的暂存文件。该生命周期规则只覆盖暂存前缀。
 
-在 CloudBase 控制台将 [cloudbase-security-rules.json](cloudbase-security-rules.json) 的 `database` 下各规则对象应用到对应集合，并把 `storage` 对象应用到存储桶。`user_scores` 的直接读取按 `doc._openid == auth.openid` 限制，直接写入关闭。客户端上传的 `user-scores/` 和 `omr-tmp/` 对象要求 `resource.openid == auth.openid`。已验证谱和精选文件由服务端读取。`omr-pdf` 通过管理员 SDK 写入 `omr-results/<openid>/<jobId>/result.json`，对象没有 `resource.openid`。此规则允许持有文件 ID 的已登录用户读取，客户端写入关闭。云函数向任务调用者返回文件 ID，并在清理时核对调用者和任务路径。
+在 CloudBase 控制台将 [cloudbase-security-rules.json](cloudbase-security-rules.json) 的 `database` 下各规则对象应用到对应集合，并把 `storage` 对象应用到存储桶。`user_scores` 的直接读取按 `doc._openid == auth.openid` 限制，直接写入关闭；`omr_jobs` 设为 `{ "read": false, "write": false }`，全部读写均由 `omr-pdf` 校验 `ctx.OPENID` 后代为执行。客户端对 `user-scores/` 与 `omr-tmp/` 的读写均要求 `auth != null && resource.openid == auth.openid`。已验证谱和精选文件仅由服务端读取。`omr-results/` 全面禁止客户端直接读写（`omr-pdf` 通过管理员 SDK 写入 `omr-results/<openid>/<jobId>/result.json`，客户端只能通过 `omr-pdf` 的 `getResult` 动作在校验 `_openid == ctx.OPENID` 且任务未取消后分片获取）。
+
+## 云端 PDF 识谱任务 `omr_jobs` 与存储清理
+
+| 字段 | 含义 |
+| --- | --- |
+| `_id`, `_openid`, `jobId` | 任务文档 ID、调用者 OPENID、任务 ID |
+| `status`, `mode`, `pageCount` | 状态（`running` / `completed` / `cancelled`）、路由模式、总页数 |
+| `inputFileID`, `manifestFileID`, `resultFileID` | 输入 PDF、任务清单、超大结果文件 ID |
+| `completedPages`, `fileIDs`, `pendingDeletes` | 已完成页检查点、关联云存储文件集合、待重试删除文件集合 |
+| `createdAt`, `updatedAt`, `expiresAt`, `expireAt`, `sweepStartedAt` | 创建时间、更新时间、任务有效期（`+24h`）、MongoDB TTL 截止时间（`expiresAt + 24h`）、清理租约时间戳 |
+
+建议在 `omr_jobs` 建立以下索引（与 `cloudfunctions/omr-pdf/lib/job-store.js` 查询对齐）：
+- `{ _openid: 1, status: 1, expiresAt: 1 }`（并发运行配额 `MAX_ACTIVE_JOBS = 3` 查询）
+- `{ _openid: 1, createdAt: 1 }`（24 小时每日配额 `MAX_DAILY_JOBS = 20` 查询）
+- `{ expiresAt: 1 }`（`sweepExpired` 过期扫描查询）
+- **MongoDB TTL 索引**：在 `expireAt` 字段建立单字段升序索引 `{ expireAt: 1 }`，并设置 `expireAfterSeconds: 0`。`expireAt` 设为 `expiresAt + 24h`（即创建后 48 小时），确保每小时触发一次的 `sweepExpired` 定时任务在 TTL 自动删库前有充足窗口先行删除对应的 `omr-tmp/` 与 `omr-results/` 云存储对象，TTL 仅作数据库兜底清理。
+
+存储清理与生命周期双保险：
+1. **定时清理（`sweepExpired`）**：`cloudfunctions/omr-pdf/config.json` 配置每小时定时触发器（`0 0 * * * * *`），批量扫描 `expiresAt <= now` 的任务（带 2 分钟 `sweepStartedAt` 租约防止并发重复清理），统一删除 `omr-tmp/` 暂存文件与 `omr-results/` 结果文件（对 `-503003` / `STORAGE_FILE_NONEXIST` 按已删除幂等处理），全部清理完成后删除 `omr_jobs` 记录。
+2. **CloudBase 存储桶生命周期规则（控制台配置）**：为存储桶配置三条前缀自动清理规则——`omr-tmp/`（对象创建/修改后 **1 天 / 24 小时**自动删除，兜底清理未入库或客户端中断的孤儿上传）、`omr-results/`（对象创建/修改后 **1 天 / 24 小时**自动删除，作为超大结果文件兜底回收）、`user-scores/`（短期如 **1 天**自动删除暂存上传；严禁作用于 `user-scores-verified/` 与 `curated-scores/`）。
 
 控制台语法参见 [CloudBase 数据库安全规则](https://docs.cloudbase.net/database/security-rules) 和 [CloudBase 存储安全规则](https://docs.cloudbase.net/storage/security-rules)。

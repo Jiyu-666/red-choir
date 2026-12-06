@@ -4,6 +4,7 @@ const { songFromMusicXml } = require('../../../utils/songmodel.js');
 const { getSong, putSong, removeSong } = require('../../../utils/songstore.js');
 const omrstore = require('../../../utils/omrstore.js');
 const omrStaff = require('../utils/omr-staff.js');
+const { computeCropRegion, renderCropSnippet } = require('../utils/omr-microedit.js');
 
 const MAX_WIDTH = 1200; // 控制真机 getImageData 内存
 const STEPS = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
@@ -49,6 +50,8 @@ Page({
     pageNoteBoxes: [],
     pageMarkBoxes: [],
     selectedOmrId: '',
+    advancedOpen: false,
+    quickFixItem: null,
     activeTab: 'notes', // 'systems' | 'notes' | 'meta' | 'lyrics' | 'ambiguities'
     staffParts: [],
     staffSystems: [],
@@ -420,6 +423,7 @@ Page({
     const unresolvedCount = state.ambiguities.filter((a) => !a.resolved).length;
     const activePage = Math.max(0, Math.min(Math.max(0, state.pages.length - 1), this.data.activePageIndex || 0));
 
+    const quickFixItem = this.buildQuickFixItem(state, activePage, this.data.selectedOmrId);
     this.setData({
       staffPages: state.pages,
       activePageIndex: activePage,
@@ -435,8 +439,144 @@ Page({
       hasAmbiguity: state.hasAmbiguity,
       canConfirm: !state.hasAmbiguity,
       partNameInput: activePartObj ? activePartObj.name : '',
+      quickFixItem,
     });
     this.refreshPageBoxes(activePage, state);
+    if (quickFixItem && quickFixItem.cropRegion) {
+      this.drawCropCanvas(quickFixItem.cropRegion);
+    }
+  },
+
+  findEntryByOmrId(state, omrId) {
+    if (!omrId || !this.staffSession || typeof this.staffSession.getMeasureDetail !== 'function') return null;
+    for (const p of (state.parts || [])) {
+      for (let mi = 0; mi < (p.measureCount || 0); mi++) {
+        const md = this.staffSession.getMeasureDetail(p.partId, mi);
+        if (!md || !Array.isArray(md.entries)) continue;
+        for (const entry of md.entries) {
+          if (entry && entry.omrId === omrId) {
+            return { part: p, measureIndex: mi, measureNumber: md.measureNumber || String(mi + 1), entry };
+          }
+        }
+      }
+    }
+    return null;
+  },
+
+  buildQuickFixItem(state, pageIndex, selectedId) {
+    if (!this.staffSession || !state) return null;
+    const ambs = Array.isArray(state.ambiguities) ? state.ambiguities : [];
+    const targetAmb = this.selectedAmbiguityId
+      ? ambs.find((a) => a.id === this.selectedAmbiguityId)
+      : (!selectedId ? ambs.find((a) => !a.resolved && (a.page === undefined || a.page === pageIndex)) || ambs.find((a) => !a.resolved) : null);
+
+    let loc = selectedId ? this.findEntryByOmrId(state, selectedId) : null;
+    let effectiveOmrId = selectedId || '';
+
+    if (!loc && !selectedId && targetAmb) {
+      if (targetAmb.noteId) {
+        loc = this.findEntryByOmrId(state, targetAmb.noteId);
+        if (loc) effectiveOmrId = targetAmb.noteId;
+      }
+      if (!loc && targetAmb.partId && Number.isInteger(targetAmb.measure)) {
+        const md = typeof this.staffSession.getMeasureDetail === 'function'
+          ? this.staffSession.getMeasureDetail(targetAmb.partId, targetAmb.measure)
+          : null;
+        const firstChord = md && Array.isArray(md.entries) ? md.entries.find((e) => e.kind === 'chord') : null;
+        if (firstChord) {
+          const partObj = (state.parts || []).find((p) => p.partId === targetAmb.partId);
+          loc = {
+            part: partObj || { partId: targetAmb.partId, name: targetAmb.partId },
+            measureIndex: targetAmb.measure,
+            measureNumber: md.measureNumber || String(targetAmb.measure + 1),
+            entry: firstChord,
+          };
+          if (firstChord.omrId) effectiveOmrId = firstChord.omrId;
+        }
+      }
+    }
+
+    const boxInfo = effectiveOmrId && state.noteBoxes ? state.noteBoxes[effectiveOmrId] : null;
+    if (!loc && !boxInfo && !targetAmb) return null;
+
+    const partId = loc ? loc.part.partId : (targetAmb?.partId || this.data.activePartId);
+    const partName = loc ? (loc.part.name || loc.part.partId) : partId;
+    const measureIndex = loc ? loc.measureIndex : (Number.isInteger(targetAmb?.measure) ? targetAmb.measure : this.data.activeMeasureIndex);
+    const measureNumber = loc ? loc.measureNumber : String(measureIndex + 1);
+    const entry = loc ? loc.entry : null;
+    const note0 = entry && entry.notes && entry.notes[0];
+    const label = entry
+      ? (entry.rest ? '休止' : (note0?.label || '?'))
+      : (boxInfo ? (boxInfo.rest ? '休止' : `${boxInfo.step || '?'}${boxInfo.octave || ''}`) : '待核对项');
+
+    const matchingAmb = targetAmb || ambs.find((a) => !a.resolved && (
+      (effectiveOmrId && (a.noteId === effectiveOmrId || (Array.isArray(a.noteIds) && a.noteIds.includes(effectiveOmrId))))
+      || (a.partId === partId && a.measure === measureIndex)
+    )) || null;
+
+    const cropRegion = computeCropRegion(
+      {
+        id: effectiveOmrId || matchingAmb?.id || 'crop',
+        noteId: effectiveOmrId || undefined,
+        markIndex: matchingAmb?.markIndex,
+        page: boxInfo?.page ?? matchingAmb?.page ?? pageIndex,
+        partId,
+        measureIndex,
+        entry: entry ? entry.entryIndex : undefined,
+      },
+      {
+        pageMetas: state.pages || [],
+        noteBoxes: state.noteBoxes || {},
+        markBoxes: state.markBoxes || {},
+      },
+    );
+
+    return {
+      omrId: effectiveOmrId,
+      partId,
+      partName,
+      measureIndex,
+      measureNumber,
+      entryIndex: entry ? entry.entryIndex : null,
+      noteIndex: 0,
+      editable: Boolean(entry && entry.kind === 'chord'),
+      rest: Boolean(entry ? entry.rest : boxInfo?.rest),
+      pitch: note0?.pitch || (boxInfo ? { step: boxInfo.step, octave: boxInfo.octave, alter: boxInfo.alter || 0 } : null),
+      label,
+      pageIndex: cropRegion.pageIndex,
+      cropRegion,
+      ambiguityId: matchingAmb ? matchingAmb.id : '',
+      ambiguityMessage: matchingAmb ? matchingAmb.message : '',
+      ambiguityResolved: Boolean(matchingAmb && matchingAmb.resolved),
+    };
+  },
+
+  drawCropCanvas(cropRegion) {
+    if (!cropRegion || typeof wx === 'undefined' || typeof wx.createSelectorQuery !== 'function') return;
+    try {
+      wx.createSelectorQuery().in(this).select('#staff-crop-canvas').fields({ node: true, size: true }).exec((res) => {
+        const item = res && res[0];
+        if (!item || !item.node || typeof item.node.getContext !== 'function') return;
+        const canvas = item.node;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        const cw = Math.max(120, Math.round(item.width || 160));
+        const ch = Math.max(72, Math.round(item.height || 96));
+        canvas.width = cw;
+        canvas.height = ch;
+        const src = this.data.sourcePageImage;
+        if (src && typeof canvas.createImage === 'function') {
+          const img = canvas.createImage();
+          img.onload = () => {
+            try { renderCropSnippet(ctx, cw, ch, cropRegion, img); } catch (_) { renderCropSnippet(ctx, cw, ch, cropRegion, null); }
+          };
+          img.onerror = () => renderCropSnippet(ctx, cw, ch, cropRegion, null);
+          img.src = src;
+          return;
+        }
+        renderCropSnippet(ctx, cw, ch, cropRegion, null);
+      });
+    } catch (_) { /* ignore crop canvas error */ }
   },
 
   refreshPageBoxes(pageIndex, cachedState) {
@@ -547,15 +687,85 @@ Page({
     }
   },
 
+  handleToggleAdvanced() {
+    this.setData({ advancedOpen: !this.data.advancedOpen });
+  },
+
   handleBoxTap(e) {
     const id = e.currentTarget.dataset.id;
+    this.selectedAmbiguityId = '';
     this.setData({ selectedOmrId: id });
-    this.refreshPageBoxes(this.data.activePageIndex);
+    const state = this.staffSession ? this.staffSession.getState() : null;
+    if (state) {
+      const quickFixItem = this.buildQuickFixItem(state, this.data.activePageIndex, id);
+      this.setData({ quickFixItem });
+      this.refreshPageBoxes(this.data.activePageIndex, state);
+      if (quickFixItem && quickFixItem.cropRegion) this.drawCropCanvas(quickFixItem.cropRegion);
+    } else {
+      this.refreshPageBoxes(this.data.activePageIndex);
+    }
+  },
+
+  handleQuickStepPitch(e) {
+    const q = this.data.quickFixItem;
+    if (!this.staffSession || !q || !q.editable || !q.pitch || q.rest) return;
+    const delta = Number(e.currentTarget.dataset.delta || 0);
+    const idx = STEPS.indexOf(q.pitch.step);
+    if (idx < 0) return;
+    let nextIdx = idx + delta;
+    let octave = q.pitch.octave;
+    if (nextIdx >= STEPS.length) { nextIdx = 0; octave++; }
+    if (nextIdx < 0) { nextIdx = STEPS.length - 1; octave--; }
+    this.staffSession.updateNote(
+      { partId: q.partId, measureIndex: q.measureIndex, entryIndex: q.entryIndex, noteIndex: q.noteIndex || 0 },
+      { step: STEPS[nextIdx], octave },
+    );
+    this.syncStaffView();
+  },
+
+  handleQuickOctavePitch(e) {
+    const q = this.data.quickFixItem;
+    if (!this.staffSession || !q || !q.editable || !q.pitch || q.rest) return;
+    const delta = Number(e.currentTarget.dataset.delta || 0);
+    const nextOct = Math.max(1, Math.min(8, q.pitch.octave + delta));
+    this.staffSession.updateNote(
+      { partId: q.partId, measureIndex: q.measureIndex, entryIndex: q.entryIndex, noteIndex: q.noteIndex || 0 },
+      { octave: nextOct },
+    );
+    this.syncStaffView();
+  },
+
+  handleQuickAlterPitch(e) {
+    const q = this.data.quickFixItem;
+    if (!this.staffSession || !q || !q.editable || !q.pitch || q.rest) return;
+    const explicit = e.currentTarget.dataset.alter;
+    const delta = Number(e.currentTarget.dataset.delta || 0);
+    const nextAlter = explicit !== undefined && explicit !== ''
+      ? Math.max(-2, Math.min(2, Number(explicit)))
+      : Math.max(-2, Math.min(2, (q.pitch.alter || 0) + delta));
+    const accMap = { '-2': 'double-flat', '-1': 'flat', '0': 'natural', '1': 'sharp', '2': 'double-sharp' };
+    this.staffSession.updateNote(
+      { partId: q.partId, measureIndex: q.measureIndex, entryIndex: q.entryIndex, noteIndex: q.noteIndex || 0 },
+      { alter: nextAlter, accidental: accMap[String(nextAlter)] },
+    );
+    this.syncStaffView();
+  },
+
+  handleQuickToggleRest() {
+    const q = this.data.quickFixItem;
+    if (!this.staffSession || !q || !q.editable) return;
+    this.staffSession.updateNote(
+      { partId: q.partId, measureIndex: q.measureIndex, entryIndex: q.entryIndex },
+      { rest: !q.rest },
+    );
+    this.syncStaffView();
   },
 
   handleTabChange(e) {
     const tab = e.currentTarget.dataset.tab;
-    if (tab) this.setData({ activeTab: tab });
+    if (tab) {
+      this.setData({ activeTab: tab, ...(tab !== 'ambiguities' ? { advancedOpen: true } : {}) });
+    }
   },
 
   handleSelectPart(e) {
@@ -877,8 +1087,10 @@ Page({
   },
 
   handleJumpAmbiguity(e) {
-    const { page, partId, measure } = e.currentTarget.dataset;
+    const { page, partId, measure, id, noteId } = e.currentTarget.dataset;
     const patch = { activeTab: 'notes' };
+    this.selectedAmbiguityId = id || '';
+    if (noteId) patch.selectedOmrId = noteId;
     if (partId) patch.activePartId = partId;
     if (measure !== undefined && measure !== '') patch.activeMeasureIndex = Math.max(0, Number(measure));
     if (partId || (measure !== undefined && measure !== '')) patch.lyricDrafts = {};

@@ -102,3 +102,30 @@
     font-size: 26rpx;
     color: #c0392b;
 }
+
+.single-page-toggle {
+    margin-top: 12rpx;
+}
+
+.advanced-wrap {
+    margin-top: 32rpx;
+}
+
+.advanced-toggle {
+    font-size: 26rpx;
+}
+
+.advanced-panel {
+    margin-top: 16rpx;
+    display: flex;
+    flex-direction: column;
+    gap: 12rpx;
+}
+
+.offline-row {
+    display: flex;
+    align-items: center;
+    gap: 12rpx;
+    font-size: 26rpx;
+    color: #2b2420;
+}

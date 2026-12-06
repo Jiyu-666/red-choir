@@ -192,3 +192,20 @@
 .confirm-btn {
     margin-top: 40rpx;
 }
+
+.quick-confirm-card {
+    background: #fdf6f2;
+    border: 2rpx solid #e6b0aa;
+    margin-bottom: 20rpx;
+}
+
+.quick-confirm-hint {
+    font-size: 24rpx;
+    color: #5d4a3f;
+    line-height: 1.5;
+    margin-bottom: 14rpx;
+}
+
+.quick-confirm-btn {
+    width: 100%;
+}

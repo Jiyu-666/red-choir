@@ -14,6 +14,18 @@
  */
 const { unzlibSync } = require('../../../vendor/inflate.js');
 
+const MAX_PDF_IMAGE_BYTES = 20 * 1024 * 1024;
+const MAX_PDF_STREAM_BYTES = 4 * 1024 * 1024;
+
+function boundedUnzlib(slice, maxBytes, overflowError) {
+  const cap = Math.max(1, Math.min(MAX_PDF_IMAGE_BYTES, Math.floor(maxBytes)));
+  const raw = unzlibSync(slice, { out: new Uint8Array(cap + 1) });
+  if (raw.length > cap) {
+    throw typeof overflowError === 'function' ? overflowError(raw.length, cap) : pdfError('PDF_NO_IMAGE', '解压数据超出安全上限');
+  }
+  return raw;
+}
+
 /* ---------------- 字节与 latin1 工具 ---------------- */
 
 function toLatin1(bytes) {
@@ -234,7 +246,7 @@ function unpackObjStreams(bytes, objMap) {
     try {
       if (filter === '/FlateDecode') {
         if (hasPredictor(objMap, entry.dict)) continue;
-        decoded = unzlibSync(slice);
+        decoded = boundedUnzlib(slice, MAX_PDF_STREAM_BYTES);
       } else if (!filter) {
         decoded = slice;
       } else {
@@ -530,7 +542,7 @@ function readContentStreamText(bytes, objMap, entry) {
   const slice = bytes.subarray(entry.streamStart, end);
   const filter = filterOf(entry.dict);
   try {
-    if (filter === '/FlateDecode') return toLatin1(unzlibSync(slice));
+    if (filter === '/FlateDecode') return toLatin1(boundedUnzlib(slice, MAX_PDF_STREAM_BYTES));
     if (!filter) return toLatin1(slice);
   } catch (err) {
     return '';
@@ -1074,13 +1086,22 @@ function decodePagePixels(bytes, pageOrIndex) {
     };
   }
 
-  let raw;
-  try {
-    raw = unzlibSync(slice);
-  } catch (err) {
-    throw pdfError('PDF_NO_IMAGE', '数据解压失败');
+  if (!Number.isInteger(desc.width) || desc.width <= 0 || !Number.isInteger(desc.height) || desc.height <= 0) {
+    throw pdfError('PDF_NO_IMAGE', '页图尺寸无效');
   }
   const rowBytes = Math.ceil((desc.width * desc.comps * desc.bpc) / 8);
+  const expectedBytes = desc.height * rowBytes;
+  if (!Number.isSafeInteger(expectedBytes) || expectedBytes <= 0 || expectedBytes > MAX_PDF_IMAGE_BYTES) {
+    throw pdfError('PDF_IMAGE_TOO_LARGE', '选中的页图过大（超过 20MB），请裁剪后再试');
+  }
+  const maxAllowed = Math.min(MAX_PDF_IMAGE_BYTES, expectedBytes + 1024);
+  let raw;
+  try {
+    raw = boundedUnzlib(slice, maxAllowed, () => pdfError('PDF_NO_IMAGE', '解压数据超出页图尺寸上限'));
+  } catch (err) {
+    if (err && err.code) throw err;
+    throw pdfError('PDF_NO_IMAGE', '数据解压失败');
+  }
   if (raw.length < desc.height * rowBytes) {
     throw pdfError('PDF_NO_IMAGE', '解压后数据长度不符');
   }
@@ -1222,4 +1243,6 @@ module.exports = {
   extractPageImage,
   extractVerifiedCropPage,
   encodePagePng,
+  MAX_PDF_IMAGE_BYTES,
+  MAX_PDF_STREAM_BYTES,
 };

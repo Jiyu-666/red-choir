@@ -217,14 +217,68 @@ test('未确认声部的导入曲：选曲/练唱/总谱都先去映射页，且
   assert.equal(score.data.fallbackSystems.length, 0);
 });
 
-test('导入 .mxl 明确拒绝，不落库、不跳转', () => {
-  const host = createHost({ fileName: 'score.mxl' });
+function makeMinimalMxlBuffer(xmlContent) {
+  const crcTable = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    crcTable[i] = c >>> 0;
+  }
+  const crc32 = (buf) => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const zlib = require('node:zlib');
+  const container = '<?xml version="1.0" encoding="UTF-8"?><container><rootfiles><rootfile full-path="score.musicxml" media-type="application/vnd.recordare.musicxml+xml"/></rootfiles></container>';
+  const entries = [
+    { name: 'META-INF/container.xml', data: Buffer.from(container, 'utf8') },
+    { name: 'score.musicxml', data: Buffer.from(xmlContent, 'utf8') },
+  ];
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const e of entries) {
+    const name = Buffer.from(e.name, 'utf8');
+    const comp = zlib.deflateRawSync(e.data);
+    const crc = crc32(e.data);
+    const local = Buffer.alloc(30 + name.length);
+    local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(8, 8);
+    local.writeUInt32LE(crc, 14); local.writeUInt32LE(comp.length, 18); local.writeUInt32LE(e.data.length, 22);
+    local.writeUInt16LE(name.length, 26); name.copy(local, 30);
+    locals.push(local, comp);
+    const central = Buffer.alloc(46 + name.length);
+    central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE(20, 4); central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(8, 10); central.writeUInt32LE(crc, 16); central.writeUInt32LE(comp.length, 20);
+    central.writeUInt32LE(e.data.length, 24); central.writeUInt16LE(name.length, 28); central.writeUInt32LE(offset, 42);
+    name.copy(central, 46);
+    centrals.push(central);
+    offset += local.length + comp.length;
+  }
+  const cBuf = Buffer.concat(centrals);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0); eocd.writeUInt16LE(entries.length, 8); eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cBuf.length, 12); eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, cBuf, eocd]);
+}
+
+test('导入合法 .mxl 压缩乐谱可安全解压入库并跳转声部映射，损坏 .mxl 明确拒绝', () => {
+  const mxlBuf = makeMinimalMxlBuffer(XML);
+  const host = createHost({ fileName: 'score.mxl', xml: Uint8Array.from(mxlBuf).buffer });
   const imp = loadPage('import');
   imp.onLoad();
   imp.handleChoose();
-  assert.ok(imp.data.errorText.indexOf(branding.importPage.mxlBlocked) >= 0);
-  assert.equal(host.nav.length, 0);
-  assert.equal([...host.storage.keys()].filter((k) => k.indexOf('song:') === 0).length, 0);
+  assert.equal(imp.data.errorText, '');
+  assert.ok(lastUrl(host.nav, 'redirect', '/subpackages/omr/mapping/mapping'));
+  assert.equal([...host.storage.keys()].filter((k) => k.indexOf('song:') === 0).length, 1);
+
+  const badHost = createHost({ fileName: 'corrupt.mxl', xml: Buffer.from('not-a-zip').buffer });
+  const badImp = loadPage('import');
+  badImp.onLoad();
+  badImp.handleChoose();
+  assert.ok(badImp.data.errorText.length > 0);
+  assert.equal(badHost.nav.length, 0);
+  assert.equal([...badHost.storage.keys()].filter((k) => k.indexOf('song:') === 0).length, 0);
 });
 
 test('识谱产物（三声部整小节休止）也能走完映射、练唱与总谱', () => {
@@ -511,4 +565,56 @@ test('app.js 在 wx.getAppBaseInfo 返回 undefined / null 时不崩溃并回退
     global.wx = prevWx;
     global.App = prevApp;
   }
+});
+
+test('W2-FIX-2 联调：含 52 处多音待核对的云端草稿在映射页按默认高声部试唱 → 直进工作台看谱/练唱，选曲页也可直接复开且导出仍严禁', async () => {
+  const host = createHost();
+  const { songFromMusicXml } = require(path.join(MP, 'utils', 'songmodel.js'));
+  const { putSong, getSong } = require(path.join(MP, 'utils', 'songstore.js'));
+  const polyXml = XML.replace(
+    '<note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><type>whole</type></note>',
+    '<note><pitch><step>G</step><octave>4</octave></pitch><duration>4</duration><type>whole</type></note><note><chord/><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><type>whole</type></note>',
+  );
+  const base = songFromMusicXml(polyXml, { source: 'omr', fallbackTitle: '大合唱草稿' });
+  const reviewItems = Array.from({ length: 52 }, (_, i) => ({
+    id: 'poly:S:0:' + i,
+    kind: 'chord-polyphony',
+    partId: 'S',
+    measure: 0,
+    message: '和弦分部待确认 #' + (i + 1),
+    resolved: false,
+  }));
+  putSong({
+    ...base,
+    hasAmbiguity: true,
+    meta: { ...base.meta, reviewStatus: 'draft', hasAmbiguity: true, lowConfidenceCount: 52, reviewItems },
+  });
+
+  const mapping = loadPage('subpackages/omr/mapping/mapping');
+  mapping.onLoad({ id: base.id });
+  assert.equal(mapping.data.canPracticeDraft, true);
+  assert.equal(mapping.data.canConfirm, false);
+  mapping.handlePracticeDraftAsIs();
+  const nav = lastUrl(host.nav, 'redirect', '/subpackages/score/workbench/workbench');
+  assert.ok(nav && queryOf(nav).get('draft') === '1');
+  assert.equal(getSong(base.id).meta.reviewStatus, 'draft');
+
+  const view = loadPage('subpackages/score/workbench/workbench');
+  view.onLoad({ mode: 'view', songId: base.id, draft: '1' });
+  assert.equal(view.data.isDraft, true);
+  assert.equal(view.data.choirReady, true);
+  assert.equal(await view.handleExportPdf(), null);
+
+  const select = loadPage('select');
+  select.onLoad();
+  select.onShow();
+  select.handleSongTap({ currentTarget: { dataset: { id: base.id } } });
+  select.handleStart();
+  const navPractice = lastUrl(host.nav, 'navigate', '/subpackages/score/workbench/workbench?mode=practice');
+  assert.ok(navPractice && queryOf(navPractice).get('draft') === '1');
+
+  const practice = loadPage('subpackages/score/workbench/workbench');
+  practice.onLoad({ mode: 'practice', songId: base.id, role: 'S', draft: '1' });
+  assert.equal(practice.data.phase, 'ready');
+  assert.equal(practice.plan.notes[0].pitch, 72, '默认高声部试唱应取 C5 (MIDI 72)');
 });

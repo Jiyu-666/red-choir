@@ -26,7 +26,7 @@ export type PdfMode = VectorMode | "scanned";
 type NodePdf = Awaited<ReturnType<typeof openNodePdf>>;
 type JpegDecoder = (bytes: Uint8Array) => Promise<RgbaImage>;
 type ReviewResult = Parameters<typeof createOmrReviewSession>[0];
-type LocatedAmbiguity = OmrAmbiguity & { measureIndex?: number; measureNumber?: string; noteIds?: string[]; markIds?: string[] };
+type LocatedAmbiguity = OmrAmbiguity & { measureIndex?: number; measureNumber?: string; noteIds?: string[]; markIds?: string[]; severity: "review" | "soft" };
 
 export interface OmrCoreDependencies {
   openPdf?: typeof openNodePdf;
@@ -167,13 +167,21 @@ function reviewOutput<Mode extends PdfMode>(result: ReviewResult, mode: Mode, pa
   const revision = opts.revision ?? createHash("sha256").update(state.xml).digest("hex");
   const draftMapping = draftMappingOf(state.doc, revision);
   const { pianoPartIds } = draftMapping;
+  const pianoPartSet = new Set(pianoPartIds);
   const sourcePage = (page: number): number => (result.pages[page]?.pn ?? page + 1) - 1;
   const song = state.doc.songs[0]!;
+  let pianoIgnoredCount = 0;
   const ambiguities = state.ambiguities.flatMap<LocatedAmbiguity>((item) => {
+    if ((item.kind === "bar-duration" || item.kind === "mark-conflict") && item.partId && pianoPartSet.has(item.partId)) {
+      pianoIgnoredCount++;
+      return [];
+    }
+    const severity = (item.kind === "chord-polyphony" || item.kind === "tempo-conflict") ? "review" as const : "soft" as const;
     if (item.kind === "tempo-conflict") {
       return tempoConflictsOfDoc(song).map(([first], index) => ({
         ...item, id: index ? item.id + ":" + index : item.id,
         measure: first!.measure, measureIndex: first!.measure, beat: first!.beat, partId: first!.partId,
+        severity,
         message: `第 ${first!.measure + 1} 小节第 ${first!.beat + 1} 拍存在冲突速度标记`,
       }));
     }
@@ -185,9 +193,14 @@ function reviewOutput<Mode extends PdfMode>(result: ReviewResult, mode: Mode, pa
     const noteIds = measure?.elements.flatMap((element, index) =>
       element.kind === "chord" && (item.entry === undefined || index === item.entry)
         ? element.notes.map((note) => surfaceOf(note)?.getAttribute("id")).filter((id): id is string => !!id) : []) ?? [];
+    const measureLabel = measure?.number || (item.measure !== undefined ? String(item.measure + 1) : "");
+    const message = item.kind === "bar-duration"
+      ? (measureLabel ? `第 ${measureLabel} 小节拍值略有出入，不影响先试听跟唱` : "小节拍值略有出入，不影响先试听跟唱")
+      : item.message;
     return [{
       ...item, page: item.page === undefined ? undefined : sourcePage(item.page),
       measureIndex: item.measure, measureNumber: measure?.number,
+      severity, message,
       ...(noteIds.length ? { noteIds } : {}), ...(markIds.length ? { markIds } : {}),
     }];
   });
@@ -218,7 +231,7 @@ function reviewOutput<Mode extends PdfMode>(result: ReviewResult, mode: Mode, pa
     }),
     ambiguities, noteBoxes: state.noteBoxes, markBoxes: state.markBoxes, pageMetas,
     reviewMeta: {
-      status: "draft" as const, engine, items: ambiguities, pianoPartIds,
+      status: "draft" as const, engine, items: ambiguities, pianoPartIds, pianoIgnoredCount,
       lowConfidenceCount: ambiguities.filter((item) => !item.resolved).length,
     },
   };

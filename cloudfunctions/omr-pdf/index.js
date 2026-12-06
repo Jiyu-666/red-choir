@@ -163,7 +163,10 @@ function createHandler(deps = {}) {
         let pingCtx = {};
         try { pingCtx = (deps.cloud ?? getCloud()).getWXContext() || {}; } catch { /* 可在无 SDK 的部署包中探测。 */ }
         if (pingCtx.APPID && pingCtx.APPID !== EXPECTED_APPID) fail("OMR_FORBIDDEN_APP", "微信小程序 AppID 不匹配");
-        if (deps.expectedEnv && pingCtx.ENV !== deps.expectedEnv) fail("OMR_FORBIDDEN_ENV", "云开发环境不匹配");
+        if ((!deps.cloud && pingCtx.ENV && pingCtx.ENV !== EXPECTED_ENV) ||
+            (deps.expectedEnv && pingCtx.ENV !== deps.expectedEnv)) {
+          fail("OMR_FORBIDDEN_ENV", "云开发环境不匹配");
+        }
         return ok(ping(deps.cloud));
       }
 
@@ -244,7 +247,10 @@ function createHandler(deps = {}) {
           await jobStore.updateActive(job, data, fileIDs);
         } catch (error) {
           if (uploadedFileID && ["OMR_JOB_CANCELLED", "OMR_JOB_EXPIRED", "OMR_JOB_NOT_FOUND"].includes(error.code)) {
-            await pendingDeletes(cloud, [uploadedFileID]);
+            const remaining = await pendingDeletes(cloud, [uploadedFileID]);
+            if (remaining.length && error.code !== "OMR_JOB_NOT_FOUND" && typeof jobStore.recordPendingDeletes === "function") {
+              await jobStore.recordPendingDeletes(job, remaining).catch(() => undefined);
+            }
           }
           throw error;
         }
@@ -298,7 +304,10 @@ function createHandler(deps = {}) {
         if (!input) fail("OMR_BAD_REQUEST", "缺少原始 PDF 文件 ID");
         if (pageFileIDs.some((id) => storageOrigin(id) !== origin)) fail("OMR_UNSAFE_FILE_ID", "扫描页存储桶不匹配");
         await trackInput(input);
-        const bytes = await downloadPdf(cloud, input);
+        const bytes = await downloadPdf(cloud, input).catch(async (error) => {
+          if (isMissingStorageFile(error)) await jobStore.assertOwnedActive(jobId, openid, job);
+          throw error;
+        });
         const inputSha256 = inputHash(bytes);
         if (manifest && inputSha256 !== manifest.inputSha256) fail("PDF_INPUT_MISMATCH", "原始 PDF 已改变");
         const expectedHash = manifest?.inputSha256 ?? inputSha256;
@@ -312,11 +321,15 @@ function createHandler(deps = {}) {
         if (manifest && manifest.pageCount !== pageCount) fail("PDF_INVALID_MANIFEST", "PDF 任务清单页数与原件不匹配");
         if (indices.size !== pageIndices.length) fail("PDF_DUPLICATE_PAGE", "扫描页索引重复");
         if (pageIndices.length !== pageCount) fail("PDF_PAGE_OUT_OF_RANGE", "扫描页索引超出原件范围");
+        await jobStore.assertOwnedActive(jobId, openid, job);
         const pages = await Promise.all(pageFileIDs.map(async (id, i) => {
           try {
             return { pageIndex: pageIndices[i], pageBuffer: await download(cloud, id) };
           } catch (error) {
-            if (isMissingStorageFile(error)) fail("PDF_INCOMPLETE_PAGES", "云存储缺少扫描页文件");
+            if (isMissingStorageFile(error)) {
+              await jobStore.assertOwnedActive(jobId, openid, job);
+              fail("PDF_INCOMPLETE_PAGES", "云存储缺少扫描页文件");
+            }
             throw error;
           }
         }));
@@ -329,7 +342,10 @@ function createHandler(deps = {}) {
 
       tempFilePath(fileID, jobPrefix, env);
       await trackInput(fileID);
-      const bytes = await downloadPdf(cloud, fileID);
+      const bytes = await downloadPdf(cloud, fileID).catch(async (error) => {
+        if (isMissingStorageFile(error)) await jobStore.assertOwnedActive(jobId, openid, job);
+        throw error;
+      });
       const deleteInput = keepInput === true ? [] : [fileID];
       const manifestPath = jobPrefix + "manifest.json";
       const manifestFileID = storageOrigin(fileID) + manifestPath;

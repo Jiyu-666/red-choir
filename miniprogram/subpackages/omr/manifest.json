@@ -1,10 +1,10 @@
 {
-  "builtAt": "2026-12-06T07:17:02.133Z",
-  "commit": "221f101e",
+  "builtAt": "2026-12-06T08:56:02.401Z",
+  "commit": "6464fc52",
   "entry": "src/wechat/entries/rasteromr.ts",
   "bundle": "miniprogram/subpackages/omr/rasteromr.js",
-  "bytes": 796424,
-  "sha256": "f82eb6ba86055f2297bee214a96642cfbf15221341e11425239a4b206b73c23b",
+  "bytes": 797266,
+  "sha256": "8fdd51de2b91b1a0f247c49dddb325d889a565dcf84d215c15cd4508486fdac5",
   "pruning": {
     "rasterglyphs": "c.smufl !== null",
     "glyphmap": "c.smufl && c.family === 'Maestro'"

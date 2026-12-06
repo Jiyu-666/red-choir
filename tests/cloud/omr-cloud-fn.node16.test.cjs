@@ -614,6 +614,14 @@ async function testConfiguration() {
   const rules = JSON.parse(await readFile(join(ROOT, "docs/wechat/cloudbase-security-rules.json"), "utf8"));
   assert.deepEqual(rules.database.omr_jobs, { read: false, write: false });
   assert.equal(rules.storage.read, String.raw`auth != null && (/^user-scores\//.test(resource.path) || /^omr-tmp\//.test(resource.path)) && resource.openid == auth.openid`);
+  const canRead = new Function("auth", "resource", "return " + rules.storage.read);
+  const canWrite = new Function("auth", "resource", "return " + rules.storage.write);
+  assert.equal(canRead({ openid: "u1" }, { path: "omr-results/u1/j1/result.json", openid: "u1" }), false);
+  assert.equal(canWrite({ openid: "u1" }, { path: "omr-results/u1/j1/result.json", openid: "u1" }), false);
+  assert.equal(canRead({ openid: "u1" }, { path: "omr-tmp/u1/j1/input.pdf", openid: "u1" }), true);
+  assert.equal(canRead({ openid: "u1" }, { path: "omr-tmp/u1/j1/input.pdf", openid: "u2" }), false);
+  assert.equal(canWrite({ openid: "u1" }, { path: "omr-tmp/u1/j1/input.pdf", openid: "u1" }), true);
+  assert.equal(canWrite({ openid: "u1" }, { path: "omr-tmp/u1/j1/input.pdf", openid: "u2" }), false);
   const config = JSON.parse(await readFile(join(ROOT, "cloudfunctions/omr-pdf/config.json"), "utf8"));
   assert.deepEqual(config, {
     permissions: { openapi: ["security.msgSecCheck"] }, runtime: "Nodejs16.13", memorySize: 3072, timeout: 60,
@@ -645,6 +653,8 @@ async function testJobLifecycle() {
     assert.equal(start.uploadPath, `omr-tmp/${OPENID}/context/input.pdf`);
     assert.equal(createCalls(), 1);
     assert.ok(jobs.get("context").createdAt instanceof Date);
+    assert.ok(jobs.get("context").expireAt instanceof Date);
+    assert.equal(+jobs.get("context").expireAt, +jobs.get("context").expiresAt + DAY);
     assert.equal(start.expiresAt, jobs.get("context").expiresAt.toISOString());
     const reused = await init(handler, "context");
     assert.equal(reused.expiresAt, start.expiresAt);
@@ -720,6 +730,8 @@ async function testJobLifecycle() {
     for (const action of ["initJob", "inspect", "recognizeVector", "scanPage", "merge", "getJob", "getResult", "cancelJob"]) {
       await call(handler, { action, jobId, fileID, pageIndex: 1, pageFileIDs: [page.pageFileID] }, "OMR_FORBIDDEN_JOB");
     }
+    await call(handler, { action: "cleanup", fileIDs: [fileID] }, "OMR_UNSAFE_FILE_ID");
+    await call(handler, { action: "cleanup", jobId, fileIDs: [], resultFileID: `${CLOUD_ROOT}omr-results/${OPENID}/${jobId}/result.json` }, "OMR_UNSAFE_FILE_ID");
     assert.equal(downloadCalls.length, downloadsBefore);
     context.OPENID = OPENID;
     const extra = `${CLOUD_ROOT}omr-tmp/${OPENID}/${jobId}/manual.tmp`;
@@ -821,9 +833,75 @@ async function testJobLifecycle() {
     assert.equal(files.size, 0);
   }
   {
-    let now = Date.UTC(2026, 0, 1);
-    const { handler, context, putInput, files, jobs, blockedDeletes } = setup({
+    // Late merge writeback (both inline and oversized omr-results upload) must be rejected after cancelJob.
+    const merging = gate();
+    let pauseOnMerge = true;
+    const core = {
       inspectAndRoutePdf: async () => ({ mode: "scanned", pageCount: 1 }),
+      scannedPdfPageCount: async () => {
+        if (pauseOnMerge) {
+          merging.enter();
+          await merging.released;
+        }
+        return 1;
+      },
+      recognizeScannedPage: async (_input, pageIndex) => ({
+        pageIndex, pageBuffer: Buffer.from("page"), carryOut: {}, carryChanged: false, wantHeaderNext: false,
+      }),
+      mergeScannedPages: (_pages, { title }) => ({
+        mode: "scanned", pageCount: 1, title, payload: "ok",
+      }),
+    };
+    const { handler, files, jobs, hooks, putInput, blockedDeletes } = setup(core);
+    const inlineJob = "late-merge-inline";
+    await init(handler, inlineJob);
+    const inlineInput = putInput(inlineJob, "input");
+    await call(handler, { action: "inspect", jobId: inlineJob, fileID: inlineInput });
+    const p0 = await call(handler, { action: "scanPage", jobId: inlineJob, fileID: inlineInput, pageIndex: 0 });
+    const lateInlineMerge = call(handler, { action: "merge", jobId: inlineJob, inputFileID: inlineInput, pageFileIDs: [p0.pageFileID], title: "inline" }, "OMR_JOB_CANCELLED");
+    await merging.entered;
+    await cancel(handler, inlineJob);
+    const inlineCancelled = clone(jobs.get(inlineJob));
+    merging.release();
+    await lateInlineMerge;
+    assert.deepEqual(jobs.get(inlineJob), inlineCancelled);
+    assert.equal(files.size, 0);
+
+    // Oversized merge upload race: cancelJob during result.json upload cleans up uploaded blob.
+    pauseOnMerge = false;
+    const mergingLarge = gate();
+    core.mergeScannedPages = () => ({ mode: "scanned", pageCount: 1, payload: randomBytes(560_000).toString("base64") });
+    hooks.beforeUpload = async (id) => {
+      if (id.includes("/omr-results/")) {
+        mergingLarge.enter();
+        await mergingLarge.released;
+      }
+    };
+    const largeMergeJob = "late-merge-result";
+    await init(handler, largeMergeJob);
+    const largeInput = putInput(largeMergeJob, "input");
+    await call(handler, { action: "inspect", jobId: largeMergeJob, fileID: largeInput });
+    const pLarge = await call(handler, { action: "scanPage", jobId: largeMergeJob, fileID: largeInput, pageIndex: 0 });
+    const lateLargeMerge = call(handler, { action: "merge", jobId: largeMergeJob, inputFileID: largeInput, pageFileIDs: [pLarge.pageFileID] }, "OMR_JOB_CANCELLED");
+    await mergingLarge.entered;
+    const expectedResultID = `${CLOUD_ROOT}omr-results/${OPENID}/${largeMergeJob}/result.json`;
+    blockedDeletes.add(expectedResultID);
+    await cancel(handler, largeMergeJob);
+    mergingLarge.release();
+    await lateLargeMerge;
+    assert.equal(jobs.get(largeMergeJob).status, "cancelled");
+    assert.ok(jobs.get(largeMergeJob).pendingDeletes.includes(expectedResultID));
+    assert.ok(files.has(expectedResultID));
+    blockedDeletes.clear();
+    await cancel(handler, largeMergeJob);
+    assert.equal(files.has(expectedResultID), false);
+    assert.deepEqual(jobs.get(largeMergeJob).pendingDeletes, []);
+  }
+  {
+    let now = Date.UTC(2026, 0, 1);
+    const { cloud, handler, context, putInput, files, jobs, blockedDeletes } = setup({
+      inspectAndRoutePdf: async () => ({ mode: "scanned", pageCount: 1 }),
+      recognizeVectorPdf: async () => ({ mode: "vector", pageCount: 1, payload: randomBytes(560_000).toString("base64") }),
     }, () => now);
     const add = async (jobId, openid) => {
       context.OPENID = openid;
@@ -862,6 +940,35 @@ async function testJobLifecycle() {
     assert.equal(timer.deletedFiles, 2);
     assert.ok(!jobs.has("timer") && jobs.has("active"));
     assert.deepEqual([...files.keys()], active);
+
+    // Completed job with both omr-tmp/ (some already missing) and omr-results/ blobs swept idempotently.
+    context.OPENID = OPENID;
+    context.APPID = APPID;
+    await init(handler, "completed-result");
+    const completedInput = putInput("completed-result", "input");
+    const { resultFileID } = await call(handler, { action: "recognizeVector", jobId: "completed-result", fileID: completedInput });
+    assert.ok(resultFileID && resultFileID.includes("/omr-results/"));
+    assert.ok(files.has(resultFileID));
+    const orphanTmp = `${CLOUD_ROOT}omr-tmp/${OPENID}/completed-result/orphan.tmp`;
+    files.set(orphanTmp, Buffer.from("orphan"));
+    jobs.get("completed-result").fileIDs.push(orphanTmp);
+    // Simulate missing inputFileID and non-existent STORAGE_FILE_NONEXIST response.
+    const origDelete = cloud.deleteFile;
+    cloud.deleteFile = async ({ fileList }) => {
+      const res = await origDelete({ fileList });
+      return {
+        fileList: res.fileList.map((entry) => entry.fileID === completedInput
+          ? { fileID: entry.fileID, status: -1, errMsg: "STORAGE_FILE_NONEXIST" }
+          : entry),
+      };
+    };
+    now += DAY;
+    const sweptCompleted = await call(handler, { action: "sweepExpired" });
+    assert.equal(sweptCompleted.sweptJobs, 2); // "active" + "completed-result"
+    assert.equal(sweptCompleted.failedJobs, 0);
+    assert.equal(files.has(resultFileID), false);
+    assert.equal(files.has(orphanTmp), false);
+    assert.equal(jobs.has("completed-result"), false);
   }
   {
     const { handler, moderationCalls } = setup({});

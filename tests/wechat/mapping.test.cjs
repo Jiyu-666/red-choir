@@ -212,3 +212,111 @@ test('source === omr 且无 id="omrK" 属性时，缺 omrstore 记录在 onLoad 
   assert.equal(mp.data.canConfirm, false);
   assert.equal(host.nav.length, 0);
 });
+
+test('W2-M3: 一键确认建议声部配置（canQuickConfirm / handleQuickConfirm）在无分部与歧义时一步确认，有分部或歧义时严格阻断', () => {
+  const host = createHost();
+  const cleanXml = `<?xml version="1.0" encoding="UTF-8"?><score-partwise version="4.0">
+<part-list>
+  <score-part id="S"><part-name>S</part-name></score-part>
+  <score-part id="A"><part-name>A</part-name></score-part>
+  <score-part id="T"><part-name>T</part-name></score-part>
+  <score-part id="B"><part-name>B</part-name></score-part>
+</part-list>
+<part id="S"><measure number="1">${ATTRS}${NOTE('C', 5, 1)}</measure></part>
+<part id="A"><measure number="1">${ATTRS}${NOTE('A', 4, 1)}</measure></part>
+<part id="T"><measure number="1">${ATTRS}${NOTE('E', 4, 1)}</measure></part>
+<part id="B"><measure number="1">${ATTRS}${NOTE('C', 3, 1)}</measure></part>
+</score-partwise>`;
+  const cleanModel = songFromMusicXml(cleanXml, { source: 'musicxml', fallbackTitle: '清晰四声部' });
+  putSong(cleanModel);
+
+  const mp1 = loadMappingPage();
+  mp1.onLoad({ id: cleanModel.id });
+  assert.equal(mp1.data.canQuickConfirm, true);
+  mp1.handleQuickConfirm();
+  assert.equal(host.nav.length, 1);
+  assert.deepEqual(host.nav[0], { type: 'switchTab', url: '/pages/select/select' });
+
+  // Divisi / polyphony blocks quick confirm
+  const host2 = createHost();
+  const polyModel = songFromMusicXml(divisi13LaneXml(), { source: 'musicxml', fallbackTitle: '分部阻塞' });
+  putSong(polyModel);
+  const mp2 = loadMappingPage();
+  mp2.onLoad({ id: polyModel.id });
+  assert.equal(mp2.data.canQuickConfirm, false);
+  mp2.handleQuickConfirm();
+  assert.equal(host2.nav.length, 0);
+});
+
+test('W2-FIX-2: cloudDraft && omrBlocked with 4-part rows offers handlePracticeDraftAsIs (top-voice draft) while keeping handleConfirm strictly gated', () => {
+  const { getSong } = require(path.join(MP, 'utils', 'songstore.js'));
+  const { assertConfirmedScoreModel } = require(path.join(MP, 'utils', 'songmodel.js'));
+  const host = createHost();
+  const wxml = readFileSync(path.join(MP, 'subpackages', 'omr', 'mapping', 'mapping.wxml'), 'utf8');
+  assert.match(wxml, /wx:if="\{\{canPracticeDraft\}\}"/);
+  assert.match(wxml, /bindtap="handlePracticeDraftAsIs"/);
+  assert.match(wxml, /wx:if="\{\{showCloudReviewList\}\}"/);
+
+  const choirPolyXml = `<?xml version="1.0" encoding="UTF-8"?><score-partwise version="4.0">
+<part-list>
+  <score-part id="S"><part-name>S</part-name></score-part>
+  <score-part id="A"><part-name>A</part-name></score-part>
+  <score-part id="T"><part-name>T</part-name></score-part>
+  <score-part id="B"><part-name>B</part-name></score-part>
+</part-list>
+<part id="S"><measure number="1">${ATTRS}
+  <note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type></note>
+  <note><chord/><pitch><step>E</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type></note>
+</measure></part>
+<part id="A"><measure number="1">${ATTRS}${NOTE('A', 4, 1)}</measure></part>
+<part id="T"><measure number="1">${ATTRS}${NOTE('E', 4, 1)}</measure></part>
+<part id="B"><measure number="1">${ATTRS}${NOTE('C', 3, 1)}</measure></part>
+</score-partwise>`;
+
+  const base = songFromMusicXml(choirPolyXml, { source: 'omr', fallbackTitle: '多音合唱草稿' });
+  const reviewItems = Array.from({ length: 52 }, (_, i) => ({
+    id: 'poly:S:0:' + i,
+    kind: 'chord-polyphony',
+    partId: 'S',
+    measure: 0,
+    message: '待核对和弦 #' + (i + 1),
+    resolved: false,
+  }));
+  const draftModel = {
+    ...base,
+    hasAmbiguity: true,
+    meta: {
+      ...base.meta,
+      reviewStatus: 'draft',
+      lowConfidenceCount: 52,
+      reviewItems,
+    },
+  };
+  putSong(draftModel);
+
+  const mp = loadMappingPage();
+  mp.onLoad({ id: draftModel.id });
+  assert.equal(mp.data.cloudDraft, true);
+  assert.equal(mp.data.omrBlocked, true);
+  assert.equal(mp.data.canConfirm, false);
+  assert.equal(mp.data.canPracticeDraft, true);
+  assert.equal(mp.data.showCloudReviewList, false);
+
+  mp.handleConfirm();
+  assert.equal(host.nav.length, 0, 'handleConfirm must stay blocked while omrBlocked is true');
+
+  mp.handlePracticeDraftAsIs();
+  assert.equal(host.nav.length, 1);
+  assert.equal(
+    host.nav[0].url,
+    '/subpackages/score/workbench/workbench?mode=view&songId=' + encodeURIComponent(draftModel.id) + '&draft=1',
+  );
+
+  const saved = getSong(draftModel.id);
+  assert.equal(saved.meta.reviewStatus, 'draft', 'draft trial must never fake reviewStatus confirmed');
+  assert.equal(saved.mapping.bindings.length, 4);
+  assert.ok(saved.mapping.bindings.every((b) => b.confirmed === false), 'draft bindings must stay confirmed: false');
+  const sBinding = saved.mapping.bindings.find((b) => b.role === 'S');
+  assert.equal(sBinding.notes[0].noteIndex, 1, 'must pick top-voice E5 (index 1) over C4 (index 0)');
+  assert.throws(() => assertConfirmedScoreModel(saved), (err) => err && (err.code === 'SCORE_AMBIGUITY_REQUIRED' || err.code === 'SCORE_MAPPING_REQUIRED'));
+});

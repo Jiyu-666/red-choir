@@ -9,6 +9,8 @@ const { isCloudOmrAvailable } = require('../../utils/cloud-config.js');
 
 const PDF_MODULE = ['subpackages/omr/utils/pdfimage.js'];
 const CLOUD_OMR_MODULE = ['subpackages/omr/utils/cloud-omr.js'];
+const MXL_MODULE = ['subpackages/omr/import-mxl.js'];
+const MXL_MAX_FILE_BYTES = 10 * 1024 * 1024;
 
 /** PDF 提取的护栏：避免大文件在手机上把内存打爆（超出只取前 N 张并提示）。 */
 const PDF_MAX_FILE_BYTES = 50 * 1024 * 1024;
@@ -27,12 +29,15 @@ Page({
         cloudBusy: false,
         cloudNotice: '',
         cloudErrorDetail: '',
+        showAdvancedImport: false,
+        showSinglePages: false,
         unsupported: false,
         // 扫描版 PDF 索引出的页元信息（多页时按需单页解码，或整本进五线谱识别）
         pdfPages: [],
         pdfTotalCount: 0,
         pdfKey: '',
         pdfTruncated: false,
+        resumeCheckpoint: null,
     },
 
     onLoad(options) {
@@ -46,11 +51,45 @@ Page({
                 || typeof wx.getFileSystemManager !== 'function',
         });
         this.applyPendingImportOptions();
+        this.refreshResumeCheckpoint();
         try { wx.setNavigationBarTitle({ title: (branding.importPage || {}).title || '导入谱子' }); } catch (err) { /* 忽略 */ }
     },
 
     onShow() {
         this.applyPendingImportOptions();
+        this.refreshResumeCheckpoint();
+    },
+
+    refreshResumeCheckpoint() {
+        const cp = omrstore.getCloudOmrCheckpoint ? omrstore.getCloudOmrCheckpoint() : null;
+        if (!cp) {
+            if (this.data.resumeCheckpoint) this.setData({ resumeCheckpoint: null });
+            return null;
+        }
+        const summary = {
+            jobId: cp.jobId,
+            title: cp.title || '未命名 PDF',
+            filePath: cp.filePath,
+            fileSize: cp.fileSize || 0,
+            fileID: cp.fileID,
+            mode: cp.mode || null,
+            pageCount: cp.pageCount || 0,
+            doneCount: Object.keys(cp.scannedPages || {}).length,
+            updatedAt: cp.updatedAt,
+        };
+        this.setData({ resumeCheckpoint: summary });
+        return summary;
+    },
+
+    cancelRemoteCloudJob(jobId) {
+        if (!jobId || !this.data.cloudAvailable) return Promise.resolve();
+        const mod = getSync('cloud-omr', CLOUD_OMR_MODULE);
+        const loader = mod
+            ? Promise.resolve(mod)
+            : loadAsync('cloud-omr', () => require.async('../../subpackages/omr/utils/cloud-omr.js'), CLOUD_OMR_MODULE);
+        return loader
+            .then((cloudOmr) => (typeof cloudOmr?.cancelOmrJob === 'function' ? cloudOmr.cancelOmrJob({ jobId }) : null))
+            .catch(() => {});
     },
 
     applyPendingImportOptions() {
@@ -66,6 +105,14 @@ Page({
         this.cloudJob = null;
     },
 
+    handleToggleAdvancedImport() {
+        this.setData({ showAdvancedImport: !this.data.showAdvancedImport });
+    },
+
+    handleToggleSinglePages() {
+        this.setData({ showSinglePages: !this.data.showSinglePages });
+    },
+
     handleOfflineChange(event) {
         const offline = !!event.detail.value;
         const pending = this.cloudJob;
@@ -77,13 +124,98 @@ Page({
     },
 
     handleCancelCloud() {
-        if (!this.cloudJob) {
+        const job = this.cloudJob;
+        if (!job) {
             this.setData({ cloudErrorDetail: '' });
             return;
         }
-        this.cloudJob.signal.aborted = true;
+        job.signal.aborted = true;
         this.cloudJob = null;
-        this.setData({ cloudBusy: false, busy: false, stageText: '', cloudNotice: this.data.i18n.cloudCancelled, cloudErrorDetail: '' });
+        if (job.jobId) {
+            if (omrstore.clearCloudOmrCheckpoint) omrstore.clearCloudOmrCheckpoint(job.jobId);
+            this.cancelRemoteCloudJob(job.jobId);
+        }
+        this.setData({
+            cloudBusy: false,
+            busy: false,
+            stageText: '',
+            resumeCheckpoint: null,
+            cloudNotice: (this.data.i18n && this.data.i18n.cloudCancelled) || '已取消云端识谱',
+            cloudErrorDetail: '',
+        });
+    },
+
+    handleDiscardCheckpoint() {
+        if (this.data.cloudBusy) return this.handleCancelCloud();
+        const cp = omrstore.getCloudOmrCheckpoint ? omrstore.getCloudOmrCheckpoint() : this.data.resumeCheckpoint;
+        if (omrstore.clearCloudOmrCheckpoint) omrstore.clearCloudOmrCheckpoint(cp?.jobId);
+        if (cp?.jobId) this.cancelRemoteCloudJob(cp.jobId);
+        this.setData({
+            resumeCheckpoint: null,
+            cloudNotice: (this.data.i18n && this.data.i18n.cloudCancelled) || '已取消云端识谱',
+            cloudErrorDetail: '',
+            errorText: '',
+        });
+    },
+
+    async handleResumeCloud() {
+        const text = this.data.i18n || (this.data.branding && this.data.branding.importPage) || {};
+        if (this.data.busy) return;
+        const cp = omrstore.getCloudOmrCheckpoint ? omrstore.getCloudOmrCheckpoint() : null;
+        if (!cp) {
+            this.setData({ resumeCheckpoint: null, cloudNotice: text.resumeStaleNotice || '' });
+            return;
+        }
+        const job = {
+            file: { path: cp.filePath, name: (cp.title || 'score') + '.pdf', size: cp.fileSize || 0 },
+            jobId: cp.jobId,
+            signal: { aborted: false },
+        };
+        this.cloudJob = job;
+        this.setData({
+            busy: true,
+            cloudBusy: true,
+            errorText: '',
+            cloudNotice: '',
+            cloudErrorDetail: '',
+            stageText: (text.cloudStages && text.cloudStages.resume) || '正在恢复识谱进度…',
+        });
+        try {
+            const { runCloudPdfOmr } = await loadAsync('cloud-omr',
+                () => require.async('../../subpackages/omr/utils/cloud-omr.js'), CLOUD_OMR_MODULE);
+            if (this.cloudJob !== job) return;
+            const outcome = await runCloudPdfOmr({
+                filePath: cp.filePath,
+                fileSize: cp.fileSize || 0,
+                title: cp.title || '',
+                resumeCheckpoint: cp,
+                signal: job.signal,
+                onJobStart: ({ jobId }) => { job.jobId = jobId; },
+                onProgress: ({ stage, done, total }) => {
+                    if (this.cloudJob !== job) return;
+                    const label = (text.cloudStages && text.cloudStages[stage]) || '正在识别…';
+                    this.setData({ stageText: total > 0 ? label + ' ' + done + '/' + total : label });
+                },
+            });
+            if (this.cloudJob !== job) return;
+            this.finishCloudOmrSuccess(job.file, outcome);
+        } catch (err) {
+            if (this.cloudJob !== job) return;
+            const message = err?.message || err?.errMsg || String(err || '');
+            const cloudErrorDetail = [err?.code, message].filter(Boolean).join(': ').trim().slice(0, 160);
+            const stale = ['OMR_JOB_CANCELLED', 'OMR_JOB_EXPIRED', 'OMR_JOB_NOT_FOUND', 'PDF_INPUT_MISMATCH'].includes(err?.code);
+            this.refreshResumeCheckpoint();
+            this.setData({
+                busy: false,
+                cloudBusy: false,
+                stageText: '',
+                errorText: stale ? (text.resumeStaleNotice || message) : '',
+                cloudNotice: stale ? '' : (text.resumeFailedNotice || '恢复云端识谱失败，已完成页进度已保留，可稍后继续。'),
+                cloudErrorDetail,
+            });
+        } finally {
+            if (this.cloudJob === job) this.cloudJob = null;
+        }
     },
 
     handleChoose() {
@@ -105,7 +237,7 @@ Page({
                     return;
                 }
                 if (/\.mxl$/i.test(file.name || '')) {
-                    this.setData({ busy: false, stageText: '', errorText: text.mxlBlocked || '' });
+                    this.readAndImportMxl(file);
                     return;
                 }
                 if (/\.pdf$/i.test(file.name || '')) {
@@ -133,60 +265,34 @@ Page({
         if (this.data.pdfKey) omrstore.clearPendingPdf(this.data.pdfKey);
         this.pdfBytes = null;
         this.pdfPageDescs = null;
-        const job = { file, signal: { aborted: false } };
+        const job = { file, jobId: '', signal: { aborted: false } };
         this.cloudJob = job;
         this.setData({
-            busy: true, cloudBusy: true, errorText: '', cloudNotice: '',
-            pdfPages: [], pdfKey: '', pdfTotalCount: 0, pdfTruncated: false,
+            busy: true, cloudBusy: true, errorText: '', cloudNotice: '', showSinglePages: false,
+            pdfPages: [], pdfKey: '', pdfTotalCount: 0, pdfTruncated: false, resumeCheckpoint: null,
         });
         try {
             const { runCloudPdfOmr } = await loadAsync('cloud-omr',
                 () => require.async('../../subpackages/omr/utils/cloud-omr.js'), CLOUD_OMR_MODULE);
             if (this.cloudJob !== job) return;
-            const { model, mode, omrSidecar } = await runCloudPdfOmr({
+            const outcome = await runCloudPdfOmr({
                 filePath: file.path,
+                fileSize: file.size || 0,
                 title: (file.name || '').replace(/\.pdf$/i, ''),
                 signal: job.signal,
+                onJobStart: ({ jobId }) => { job.jobId = jobId; },
                 onProgress: ({ stage, done, total }) => {
                     if (this.cloudJob !== job) return;
-                    const label = text.cloudStages[stage];
+                    const label = (text.cloudStages && text.cloudStages[stage]) || '正在识别…';
                     this.setData({ stageText: total > 0 ? label + ' ' + done + '/' + total : label });
                 },
             });
             if (this.cloudJob !== job) return;
-            const previous = getSong(model.id);
-            const alreadyConfirmed = previous?.revision === model.revision
-                && !previous.hasAmbiguity && !previous.meta?.hasAmbiguity && previous.meta?.reviewStatus !== 'draft'
-                && (previous.meta?.lowConfidenceCount ?? 0) === 0
-                && previous.mapping?.revision === model.revision && previous.mapping?.bindings?.length === 4
-                && previous.mapping.bindings.every((binding) => binding.confirmed === true);
-            const previousOmr = omrstore.getOmr(model.id).data;
-            const cachedPath = omrstore.cacheSourcePdf(file, model.id);
-            const changedPdf = cachedPath !== (previousOmr?.sourcePdfPath || '');
-            const previouslyEdited = previous && previous.revision !== model.revision && (!cachedPath || !changedPdf);
-            if (previouslyEdited) {
-                if (!cachedPath && previousOmr?.revision === previous.revision && previousOmr.sourcePdfPath) {
-                    putSong(previous, { ...previousOmr, sourcePdfPath: '' });
-                }
-            } else {
-                try {
-                    const sidecar = { ...omrSidecar, mode, sourcePdfPath: cachedPath };
-                    if (alreadyConfirmed) {
-                        putSong(previous, { ...sidecar, confirmed: true, mappingConfirmed: true,
-                            hasAmbiguity: false, ambiguities: previous.meta?.reviewItems || [] });
-                    } else putSong(model, sidecar);
-                } catch (error) {
-                    if (changedPdf && cachedPath) omrstore.removeSourcePdf(cachedPath);
-                    throw error;
-                }
-            }
-            this.setData({ busy: false, cloudBusy: false, stageText: '' });
-            const id = encodeURIComponent(model.id);
-            const isDraft = previouslyEdited ? previous.meta?.reviewStatus === 'draft' : !alreadyConfirmed;
-            wx.redirectTo({ url: '/subpackages/score/workbench/workbench?mode=view&songId=' + id + (isDraft ? '&draft=1' : '') });
+            this.finishCloudOmrSuccess(file, outcome);
         } catch (err) {
-            if (this.cloudJob !== job) return;
+            if (this.cloudJob !== job || job.signal.aborted) return;
             if (typeof console !== 'undefined' && typeof console.warn === 'function') console.warn('[cloud-omr]', err);
+            this.refreshResumeCheckpoint();
             const message = err?.message || err?.errMsg || String(err || '');
             const cloudErrorDetail = [err?.code, message].filter(Boolean).join(': ').trim().slice(0, 160);
             this.setData({ cloudBusy: false, cloudNotice: text.cloudFallback, cloudErrorDetail });
@@ -194,6 +300,39 @@ Page({
         } finally {
             if (this.cloudJob === job) this.cloudJob = null;
         }
+    },
+
+    finishCloudOmrSuccess(file, { model, mode, omrSidecar }) {
+        const previous = getSong(model.id);
+        const alreadyConfirmed = previous?.revision === model.revision
+            && !previous.hasAmbiguity && !previous.meta?.hasAmbiguity && previous.meta?.reviewStatus !== 'draft'
+            && (previous.meta?.lowConfidenceCount ?? 0) === 0
+            && previous.mapping?.revision === model.revision && previous.mapping?.bindings?.length === 4
+            && previous.mapping.bindings.every((binding) => binding.confirmed === true);
+        const previousOmr = omrstore.getOmr(model.id).data;
+        const cachedPath = omrstore.cacheSourcePdf(file, model.id);
+        const changedPdf = cachedPath !== (previousOmr?.sourcePdfPath || '');
+        const previouslyEdited = previous && previous.revision !== model.revision && (!cachedPath || !changedPdf);
+        if (previouslyEdited) {
+            if (!cachedPath && previousOmr?.revision === previous.revision && previousOmr.sourcePdfPath) {
+                putSong(previous, { ...previousOmr, sourcePdfPath: '' });
+            }
+        } else {
+            try {
+                const sidecar = { ...omrSidecar, mode, sourcePdfPath: cachedPath };
+                if (alreadyConfirmed) {
+                    putSong(previous, { ...sidecar, confirmed: true, mappingConfirmed: true,
+                        hasAmbiguity: false, ambiguities: previous.meta?.reviewItems || [] });
+                } else putSong(model, sidecar);
+            } catch (error) {
+                if (changedPdf && cachedPath) omrstore.removeSourcePdf(cachedPath);
+                throw error;
+            }
+        }
+        this.setData({ busy: false, cloudBusy: false, stageText: '', resumeCheckpoint: null });
+        const id = encodeURIComponent(model.id);
+        const isDraft = previouslyEdited ? previous.meta?.reviewStatus === 'draft' : !alreadyConfirmed;
+        wx.redirectTo({ url: '/subpackages/score/workbench/workbench?mode=view&songId=' + id + (isDraft ? '&draft=1' : '') });
     },
 
     readAndParse(file) {
@@ -255,7 +394,7 @@ Page({
             return;
         }
         const pdfBytes = new Uint8Array(rawBuf);
-        this.setData({ stageText: text.pdfExtracting || text.pdfParsing || '', errorText: '', pdfPages: [], pdfTotalCount: 0, pdfKey: '' });
+        this.setData({ stageText: text.pdfExtracting || text.pdfParsing || '', errorText: '', showSinglePages: false, pdfPages: [], pdfTotalCount: 0, pdfKey: '' });
         let info;
         try {
             info = inspectPdfPages(pdfBytes);
@@ -323,7 +462,10 @@ Page({
             const { extractPageImage } = getSync('pdfimage', PDF_MODULE);
             img = extractPageImage(this.pdfBytes, desc);
         } catch (err) {
-            this.setData({ busy: false, stageText: '', errorText: (text.pdfUnsupported || '') + '：' + (err.message || err) });
+            const msg = err && err.code === 'PDF_IMAGE_TOO_LARGE'
+                ? (text.pdfImageTooLarge || '')
+                : (text.pdfUnsupported || '') + '：' + (err.message || err);
+            this.setData({ busy: false, stageText: '', errorText: msg });
             return;
         }
         if (img.bytes.length > PDF_MAX_IMAGE_BYTES) {
@@ -342,7 +484,7 @@ Page({
         if (this.data.pdfKey) omrstore.clearPendingPdf(this.data.pdfKey);
         this.pdfBytes = null;
         this.pdfPageDescs = null;
-        this.setData({ busy: false, stageText: '', pdfPages: [], pdfTotalCount: 0, pdfKey: '', pdfTruncated: false });
+        this.setData({ busy: false, stageText: '', showSinglePages: false, pdfPages: [], pdfTotalCount: 0, pdfKey: '', pdfTruncated: false });
         wx.redirectTo({
             url: '/subpackages/omr/omr/omr?imagePath=' + encodeURIComponent(filePath) + '&title=' + title,
         });
@@ -360,14 +502,83 @@ Page({
         const title = encodeURIComponent(this.pdfTitle || '');
         this.pdfBytes = null;
         this.pdfPageDescs = null;
-        this.setData({ busy: false, stageText: '', pdfPages: [], pdfTotalCount: 0, pdfKey: '', pdfTruncated: false });
+        this.setData({ busy: false, stageText: '', showSinglePages: false, pdfPages: [], pdfTotalCount: 0, pdfKey: '', pdfTruncated: false });
         wx.redirectTo({
             url: '/subpackages/omr/omr/omr?mode=staff&pdfKey=' + pdfKey + '&title=' + title,
         });
     },
 
+    readAndImportMxl(file) {
+        const text = this.data.i18n || (this.data.branding && this.data.branding.importPage) || {};
+        if (file.size && file.size > MXL_MAX_FILE_BYTES) {
+            this.setData({ busy: false, stageText: '', errorText: text.mxlTooLarge || text.mxlFailed || '' });
+            return Promise.resolve();
+        }
+        const mxlModule = getSync('import-mxl', MXL_MODULE);
+        if (mxlModule) {
+            this.importMxlWithModule(file, mxlModule);
+            return Promise.resolve();
+        }
+        this.setData({ stageText: text.mxlParsing || text.parsing || '' });
+        return loadAsync('import-mxl', () => require.async('../../subpackages/omr/import-mxl.js'), MXL_MODULE)
+            .then((mod) => {
+                if (!this.unloaded) this.importMxlWithModule(file, mod);
+            }, (err) => {
+                if (!this.unloaded) {
+                    this.setData({ busy: false, stageText: '', errorText: (text.mxlFailed || text.parseFailed || '') + '：' + (err.message || err) });
+                }
+            });
+    },
+
+    importMxlWithModule(file, { importMxlBytes }) {
+        const text = this.data.i18n || (this.data.branding && this.data.branding.importPage) || {};
+        let rawBuf;
+        try {
+            rawBuf = wx.getFileSystemManager().readFileSync(file.path);
+        } catch (err) {
+            this.setData({ busy: false, stageText: '', errorText: (text.fileFailed || '') + '：' + (err.errMsg || err.message || err) });
+            return;
+        }
+        const bytes = new Uint8Array(rawBuf);
+        if (bytes.byteLength > MXL_MAX_FILE_BYTES) {
+            this.setData({ busy: false, stageText: '', errorText: text.mxlTooLarge || text.mxlFailed || '' });
+            return;
+        }
+        this.setData({ stageText: text.mxlParsing || text.parsing || '' });
+        let imported;
+        try {
+            imported = importMxlBytes(bytes, {
+                fallbackTitle: (file.name || '').replace(/\.mxl$/i, ''),
+            });
+        } catch (err) {
+            const prefix = (err && (err.code === 'XML_XXE_FORBIDDEN' || err.code === 'MXL_XXE_FORBIDDEN'))
+                ? (text.parseFailed || '')
+                : (text.mxlFailed || text.parseFailed || '');
+            this.setData({ busy: false, stageText: '', errorText: prefix + '：' + (err.message || err) });
+            return;
+        }
+        const { model } = imported;
+        try {
+            putSong(model);
+        } catch (err) {
+            this.setData({ busy: false, stageText: '', errorText: (text.fileFailed || '') + '：' + (err.message || err) });
+            return;
+        }
+        const isDraft = Boolean(model.hasAmbiguity || model.meta?.hasAmbiguity || model.meta?.reviewStatus === 'draft');
+        this.setData({ busy: false, stageText: text.ok || '' });
+        if (isDraft) {
+            wx.redirectTo({ url: '/subpackages/score/workbench/workbench?mode=view&songId=' + encodeURIComponent(model.id) + '&draft=1' });
+        } else {
+            wx.redirectTo({ url: '/subpackages/omr/mapping/mapping?id=' + encodeURIComponent(model.id) });
+        }
+    },
+
     readAndUnpackProject(file) {
         const text = this.data.i18n || (this.data.branding && this.data.branding.importPage) || {};
+        if (file.size && file.size > 100 * 1024 * 1024) {
+            this.setData({ busy: false, stageText: '', errorText: text.projectFailed || '' });
+            return;
+        }
         const fs = wx.getFileSystemManager();
         let bytes;
         try {
@@ -388,7 +599,8 @@ Page({
                 this.setData({ busy: false, stageText: '', errorText: (text.parseFailed || '') + '：' + (err.message || err) });
                 return;
             }
-            const confirmed = project.mapping && project.mapping.bindings
+            const isDraft = Boolean(model.hasAmbiguity || model.meta?.hasAmbiguity || model.meta?.reviewStatus === 'draft');
+            const confirmed = !isDraft && project.mapping && project.mapping.bindings
                 && project.mapping.bindings.every((b) => b.confirmed);
             let stored = model;
             if (confirmed) {
@@ -409,6 +621,9 @@ Page({
                 this.setData({ busy: false, stageText: text.okConfirmed || text.ok || '' });
                 app.globalData.pendingSelectSongId = stored.id;
                 wx.switchTab({ url: '/pages/select/select' });
+            } else if (isDraft) {
+                this.setData({ busy: false, stageText: text.ok || '' });
+                wx.redirectTo({ url: '/subpackages/score/workbench/workbench?mode=view&songId=' + encodeURIComponent(model.id) + '&draft=1' });
             } else {
                 this.setData({ busy: false, stageText: text.ok || '' });
                 wx.redirectTo({ url: '/subpackages/omr/mapping/mapping?id=' + model.id });

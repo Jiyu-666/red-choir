@@ -8,44 +8,68 @@
     <view class="notice warn" wx:if="{{errorText}}">{{errorText}}</view>
     <view class="notice ok" wx:if="{{stageText && !errorText}}">{{stageText}}</view>
     <view class="notice" wx:if="{{cloudNotice}}">{{cloudNotice}}</view>
-    <view class="notice warn" wx:if="{{cloudErrorDetail}}">{{cloudErrorDetail}}</view>
-    <view class="card" wx:if="{{cloudAvailable}}">
-        <label>
-            <switch checked="{{offline}}" bindchange="handleOfflineChange" disabled="{{busy && !cloudBusy}}" />
-            <text>{{i18n.offlineMode}}</text>
-        </label>
-        <view class="hero-hint" wx:if="{{!offline}}">{{i18n.cloudHint}}</view>
+
+    <view class="card staff-all-card" wx:if="{{resumeCheckpoint && !cloudBusy}}">
+        <view class="staff-all-title">{{i18n.resumeTitle}}</view>
+        <view class="staff-all-hint">{{resumeCheckpoint.title}} · {{i18n.resumeHintPrefix}}{{resumeCheckpoint.doneCount}}/{{resumeCheckpoint.pageCount || '?'}}{{i18n.resumeHintSuffix}}</view>
+        <button class="btn-primary" bindtap="handleResumeCloud" disabled="{{busy}}">{{i18n.resumeButton}}</button>
+        <button class="btn-secondary choose-btn" bindtap="handleDiscardCheckpoint" disabled="{{busy}}">{{i18n.discardCheckpointButton}}</button>
     </view>
 
     <button class="btn-primary choose-btn" bindtap="handleChoose" disabled="{{busy || unsupported}}">
-        {{busy ? stageText : branding.importPage.chooseButton}}
+        {{busy ? (i18n.busyButton || '正在识别处理…') : branding.importPage.chooseButton}}
     </button>
     <button class="btn-secondary choose-btn" wx:if="{{cloudBusy}}" bindtap="handleCancelCloud">{{i18n.cloudCancel}}</button>
 
-    <!-- 多页扫描版 PDF：优先提供全本离线五线谱识别，同时保留单页选择 -->
+    <!-- 多页扫描版 PDF：单主按钮引导整本识别，单页选择默认折叠 -->
     <block wx:if="{{pdfPages.length}}">
         <view class="card staff-all-card" wx:if="{{pdfKey}}">
-            <view class="staff-all-title">{{i18n.pdfAllStaffButton}}（{{i18n.pdfPageCountPrefix}}{{pdfTotalCount}}{{i18n.pdfPageCountSuffix}}）</view>
+            <view class="staff-all-title">{{i18n.pdfAllStaffCtaPrefix || '识别这本 PDF（共 '}}{{pdfTotalCount}}{{i18n.pdfPageCountSuffix || ' 页）'}}</view>
             <view class="staff-all-hint">{{i18n.pdfAllStaffHint}}</view>
             <button class="btn-primary" bindtap="handlePdfFullStaffTap" disabled="{{busy}}">
-                {{i18n.pdfAllStaffButton}}
+                {{i18n.pdfAllStaffCtaPrefix || '识别这本 PDF（共 '}}{{pdfTotalCount}}{{i18n.pdfPageCountSuffix || ' 页）'}}
+            </button>
+            <button class="btn-secondary single-page-toggle" bindtap="handleToggleSinglePages" disabled="{{busy}}">
+                {{showSinglePages ? (i18n.hideSinglePages || '收起单页选择') : (i18n.showSinglePages || '仅拍了一页简谱？点此挑单页')}}
             </button>
         </view>
 
-        <view class="section-label">{{branding.importPage.pdfPickPage}}</view>
-        <view
-            wx:for="{{pdfPages}}"
-            wx:key="index"
-            class="card pdf-page"
-            data-index="{{item.index}}"
-            bindtap="handlePdfPageTap"
-        >
-            <view class="pdf-page-main">
-                <text class="pdf-page-title">{{branding.importPage.pdfPagePrefix}}{{item.index + 1}}{{branding.importPage.pdfPageSuffix}}</text>
-                <text class="pdf-page-meta">{{item.w}}×{{item.h}} · {{item.kind}}</text>
+        <block wx:if="{{showSinglePages || !pdfKey}}">
+            <view class="section-label">{{branding.importPage.pdfPickPage}}</view>
+            <view
+                wx:for="{{pdfPages}}"
+                wx:key="index"
+                class="card pdf-page"
+                data-index="{{item.index}}"
+                bindtap="handlePdfPageTap"
+            >
+                <view class="pdf-page-main">
+                    <text class="pdf-page-title">{{branding.importPage.pdfPagePrefix}}{{item.index + 1}}{{branding.importPage.pdfPageSuffix}}</text>
+                    <text class="pdf-page-meta" wx:if="{{showAdvancedImport}}">{{item.w}}×{{item.h}} · {{item.kind}}</text>
+                </view>
+                <text class="pdf-page-go">{{branding.importPage.pdfGoOmr}}</text>
             </view>
-            <text class="pdf-page-go">{{branding.importPage.pdfGoOmr}}</text>
-        </view>
-        <view class="notice" wx:if="{{pdfTruncated}}">{{branding.importPage.pdfTruncated}}</view>
+            <view class="notice" wx:if="{{pdfTruncated}}">{{branding.importPage.pdfTruncated}}</view>
+        </block>
     </block>
+
+    <view class="advanced-wrap">
+        <button class="btn-secondary advanced-toggle" bindtap="handleToggleAdvancedImport">
+            {{showAdvancedImport ? (i18n.hideAdvancedImport || '收起备用选项') : (i18n.showAdvancedImport || '备用选项 / 查看详情')}}
+        </button>
+        <view class="card advanced-panel" wx:if="{{showAdvancedImport}}">
+            <view class="notice warn" wx:if="{{cloudErrorDetail}}">{{cloudErrorDetail}}</view>
+            <view wx:if="{{cloudAvailable}}">
+                <label class="offline-row">
+                    <switch checked="{{offline}}" bindchange="handleOfflineChange" disabled="{{busy && !cloudBusy}}" />
+                    <text>{{i18n.offlineMode}}</text>
+                </label>
+                <view class="hero-hint" wx:if="{{!offline}}">{{i18n.cloudHint}}</view>
+                <view class="hero-hint">{{offline ? i18n.offlineBoundaryHint : i18n.cloudBoundaryHint}}</view>
+            </view>
+            <view wx:else>
+                <view class="hero-hint">{{i18n.offlineBoundaryHint}}</view>
+            </view>
+        </view>
+    </view>
 </view>

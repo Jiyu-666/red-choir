@@ -362,21 +362,81 @@ test('T2-F02-04: Non-existent fixture path throws ENOENT cleanly without creatin
   assert.equal(fs.existsSync(missing), false);
 });
 
-test('T2-F02-05: Compressed .mxl MusicXML file is rejected cleanly on import', () => {
-  const host = createWxHost({
-    chooseFiles: [{ name: 'score.mxl', path: '/wx-user/score.mxl', size: 2048 }],
+test('T2-F02-05: Valid compressed .mxl MusicXML imports cleanly and corrupt .mxl is rejected', async () => {
+  const zlib = require('node:zlib');
+  const crcTable = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    crcTable[i] = c >>> 0;
+  }
+  const crc32 = (buf) => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const xmlText = loadRainMusicXml();
+  const container = '<?xml version="1.0" encoding="UTF-8"?><container><rootfiles><rootfile full-path="rain.musicxml" media-type="application/vnd.recordare.musicxml+xml"/></rootfiles></container>';
+  const entries = [
+    { name: 'META-INF/container.xml', data: Buffer.from(container, 'utf8') },
+    { name: 'rain.musicxml', data: Buffer.from(xmlText, 'utf8') },
+  ];
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const e of entries) {
+    const name = Buffer.from(e.name, 'utf8');
+    const comp = zlib.deflateRawSync(e.data);
+    const crc = crc32(e.data);
+    const local = Buffer.alloc(30 + name.length);
+    local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(8, 8);
+    local.writeUInt32LE(crc, 14); local.writeUInt32LE(comp.length, 18); local.writeUInt32LE(e.data.length, 22);
+    local.writeUInt16LE(name.length, 26); name.copy(local, 30);
+    locals.push(local, comp);
+    const central = Buffer.alloc(46 + name.length);
+    central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE(20, 4); central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(8, 10); central.writeUInt32LE(crc, 16); central.writeUInt32LE(comp.length, 20);
+    central.writeUInt32LE(e.data.length, 24); central.writeUInt16LE(name.length, 28); central.writeUInt32LE(offset, 42);
+    name.copy(central, 46);
+    centrals.push(central);
+    offset += local.length + comp.length;
+  }
+  const cBuf = Buffer.concat(centrals);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0); eocd.writeUInt16LE(entries.length, 8); eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cBuf.length, 12); eocd.writeUInt32LE(offset, 16);
+  const mxlBytes = Buffer.concat([...locals, cBuf, eocd]);
+
+  const okHost = createWxHost({
+    chooseFiles: [{ name: 'rain.mxl', path: '/wx-user/rain.mxl', size: mxlBytes.byteLength }],
   });
   try {
-    host.bootApp();
-    const imp = host.loadPage('pages/import/import');
+    okHost.stub.getFileSystemManager().writeFileSync('/wx-user/rain.mxl', mxlBytes.slice().buffer);
+    okHost.bootApp();
+    const imp = okHost.loadPage('pages/import/import');
     imp.onLoad();
-    imp.handleChoose();
-    const expectedMsg = host.bootApp().globalData.branding.importPage.mxlBlocked;
-    assert.ok(expectedMsg && imp.data.errorText.includes(expectedMsg), `Expected mxlBlocked error, got: ${imp.data.errorText}`);
-    assert.equal(host.nav.length, 0, '.mxl rejection must perform 0 navigations');
-    assert.equal(host.storage.size, 0, '.mxl rejection must perform 0 storage writes');
+    await imp.handleChoose();
+    assert.equal(imp.data.errorText, '');
+    assert.ok(okHost.nav.some((n) => n.type === 'redirect' && n.url.startsWith('/subpackages/omr/mapping/mapping')));
+    assert.ok(okHost.storage.size > 0);
   } finally {
-    host.cleanup();
+    okHost.cleanup();
+  }
+
+  const badHost = createWxHost({
+    chooseFiles: [{ name: 'score.mxl', path: '/wx-user/score.mxl', size: 16 }],
+  });
+  try {
+    badHost.stub.getFileSystemManager().writeFileSync('/wx-user/score.mxl', Buffer.from('corrupt-mxl').buffer);
+    badHost.bootApp();
+    const imp = badHost.loadPage('pages/import/import');
+    imp.onLoad();
+    await imp.handleChoose();
+    assert.ok(imp.data.errorText.length > 0, `Expected corrupt MXL error, got: ${imp.data.errorText}`);
+    assert.equal(badHost.nav.length, 0, 'corrupt .mxl rejection must perform 0 navigations');
+    assert.equal(badHost.storage.size, 0, 'corrupt .mxl rejection must perform 0 storage writes');
+  } finally {
+    badHost.cleanup();
   }
 });
 

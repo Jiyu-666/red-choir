@@ -1,8 +1,8 @@
 // 自有的 XML 树：MusicXML 读写用，**浏览器与 Node 同一份**（不用浏览器的 `DOMParser`——Node 侧的脚本与测试不必起浏览器，
 // 两边也不会因 DOM 实现不同读出两样）。DOM 风格的接口（`children` / `getAttribute` / `textContent`…）只留读写 MusicXML 用到的。
 //
-// - 认：元素、属性（保原序）、文本、CDATA、注释、处理指令、`<!DOCTYPE>`（内部子集里的一般实体声明 `<!ENTITY x "…">` 也认）；
-//   五个预定义实体与数字实体。**不认命名空间**（MusicXML 不用），`xml:lang` 之类当普通属性名。
+// - 认：元素、属性（保原序）、文本、CDATA、注释、处理指令、无内部子集的安全 MusicXML `<!DOCTYPE>`；
+//   仅认五个预定义实体与非零数字字符引用（禁用 `<!ENTITY>`、外部 DTD 与自定义实体展开，防 XXE / Billion Laughs）。**不认命名空间**（MusicXML 不用），`xml:lang` 之类当普通属性名。
 // - 不合法就抛 `XmlError`：标签不配对、没闭合、多个根、属性没引号或重名、属性值里有 `<`、不认得的实体。
 // - 换行按 XML 规定归一（`\r\n`、`\r` → `\n`；属性值里的空白字符 → 空格）。
 // - 每个读进来的元素记下它在原文里的区间 `start`/`end`（开标签的 `<` 到闭标签的 `>` 之后），`editor/sync.ts` 按它对原文位置；
@@ -192,7 +192,6 @@ const SPACE = /\s*/y;
 /** MusicXML 文本 → 树。不合法抛 `XmlError`。 */
 export function parseXml(text: string): XmlDoc {
   const doc = new XmlDoc();
-  const entities = new Map<string, string>();
   const n = text.length;
   let i = text.charCodeAt(0) === 0xfeff ? 1 : 0;
 
@@ -204,13 +203,17 @@ export function parseXml(text: string): XmlDoc {
     return s.replace(/&([^;&\s]*);?/g, (m, e: string, off: number) => {
       if (!m.endsWith(";")) fail("实体没写分号", at + off);
       if (e[0] === "#") {
-        const code = e[1] === "x" ? parseInt(e.slice(2), 16) : /^\d+$/.test(e.slice(1)) ? Number(e.slice(1)) : NaN;
-        if (!Number.isFinite(code) || code > 0x10ffff) fail(`坏的字符引用 ${m}`, at + off);
+        const hex = e[1] === "x";
+        const digits = hex ? e.slice(2) : e.slice(1);
+        const code = hex
+          ? (/^[0-9a-fA-F]+$/.test(digits) ? parseInt(digits, 16) : NaN)
+          : (/^\d+$/.test(digits) ? Number(digits) : NaN);
+        if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff) fail(`坏的字符引用 ${m}`, at + off);
         return String.fromCodePoint(code);
       }
-      const v = PREDEFINED[e] ?? entities.get(e);
+      const v = PREDEFINED[e];
       if (v === undefined) fail(`不认得的实体 ${m}`, at + off);
-      return v!;
+      return v;
     });
   };
   const newlines = (s: string) => (s.indexOf("\r") < 0 ? s : s.replace(/\r\n?/g, "\n"));
@@ -231,7 +234,7 @@ export function parseXml(text: string): XmlDoc {
     return e;
   };
 
-  /** `<!DOCTYPE …>`：跳过（引号里与内部子集里的 `>` 不算收口），顺手记下一般实体声明 */
+  /** `<!DOCTYPE …>`：严格禁用 `<!ENTITY>`、内部子集 `[...]`、`SYSTEM` 外部 DTD 及非 MusicXML `PUBLIC` DTD（且永不做外部解析）。 */
   const doctype = () => {
     let depth = 0;
     let j = i + 9;
@@ -242,20 +245,32 @@ export function parseXml(text: string): XmlDoc {
         if (e < 0) fail("DOCTYPE 引号没收口", j);
         j = e;
       } else if (c === "[") {
-        depth++;
-        const sub = /<!ENTITY\s+([^\s%]+)\s+("([^"]*)"|'([^']*)')\s*>/y;
-        for (let k = j + 1; k < n && text[k] !== "]"; ) {
-          sub.lastIndex = k;
-          const m = sub.exec(text);
-          if (m) {
-            if (!entities.has(m[1]!)) entities.set(m[1]!, m[3] ?? m[4]!);
-            k = sub.lastIndex;
-          } else k++;
-        }
+        const entityAt = text.slice(j + 1).search(/<!\s*ENTITY\b/i);
+        if (entityAt >= 0) fail("禁止 <!ENTITY 声明", j + 1 + entityAt);
+        fail("禁止 DOCTYPE 内部子集", j);
       } else if (c === "]") depth--;
       else if (c === ">" && depth <= 0) break;
     }
     if (j >= n) fail("DOCTYPE 没收口");
+    const body = text.slice(i + 9, j);
+    if (/<!\s*ENTITY\b/i.test(body)) fail("禁止 <!ENTITY 声明", i);
+    const headerMatch = /^\s+([^\s<>/=!?"'&;]+)(?:\s+([\s\S]*?))?\s*$/.exec(body);
+    if (!headerMatch) return fail("不合法的 DOCTYPE 声明", i);
+    const rootName = headerMatch[1]!;
+    const rest = headerMatch[2] ?? "";
+    if (rest) {
+      if (/^SYSTEM\b/i.test(rest)) fail("禁止外部 DTD (SYSTEM)", i);
+      const pubMatch = /^PUBLIC\s+(?:"([^"]*)"|'([^']*)')\s+(?:"([^"]*)"|'([^']*)')\s*$/i.exec(rest);
+      if (!pubMatch) {
+        if (/^PUBLIC\b/i.test(rest)) return fail("禁止外部 DTD (PUBLIC)", i);
+        return fail("不合法的 DOCTYPE 声明", i);
+      }
+      const pubId = pubMatch[1] ?? pubMatch[2] ?? "";
+      const isSafeMusicXmlDtd =
+        (rootName === "score-partwise" || rootName === "score-timewise") &&
+        /^-\/\/(?:Recordare|MakeMusic)\/\/DTD MusicXML\b/.test(pubId);
+      if (!isSafeMusicXmlDtd) fail("禁止外部 DTD (PUBLIC)", i);
+    }
     i = j + 1;
   };
 
@@ -308,7 +323,10 @@ export function parseXml(text: string): XmlDoc {
       i = e + 2;
       continue;
     }
-    if (text[i + 1] === "!") fail("元素里不能有声明");
+    if (text[i + 1] === "!") {
+      if (/^<!\s*ENTITY\b/i.test(text.slice(i, i + 20))) fail("禁止 <!ENTITY 声明");
+      fail("元素里不能有声明");
+    }
     if (text[i + 1] === "/") {
       const name = nameAt(i + 2);
       const el = stack.pop();
@@ -362,7 +380,10 @@ export function parseXml(text: string): XmlDoc {
   }
   const epilogFrom = i;
   misc(false);
-  if (i < n) fail("根元素后还有内容");
+  if (i < n) {
+    if (/^<!\s*ENTITY\b/i.test(text.slice(i, i + 20))) fail("禁止 <!ENTITY 声明");
+    fail("根元素后还有内容");
+  }
   doc.epilog = text.slice(epilogFrom);
   return doc;
 }

@@ -23,4 +23,4 @@ Each task records input/output commits, changed scope, commands actually run, re
 A build is not functional verification; browser emulation is not a real phone; mocks are not deployed Supabase. Fixes start with a reproducer. Chinese commit subjects; no Co-Authored-By footer.
 
 ## Commands
-Node 22; `npm ci`; `npm test`; `npm run typecheck`; `npm run build`; browser/integration commands must be added with their implementation. `npm run test:upstream` requires the author's unavailable private corpus, and is not a public CI gate.
+Node 22; `npm ci`; `npm test`; `npm run typecheck`; `npm run build`; `npm run build:share` (required whenever shared `src/` or `supabase/functions/choir-api/source.ts` changes, followed by `npm run check:share` and `node scripts/build-share.mjs --check`); browser/integration commands must be added with their implementation. `npm run test:upstream` requires the author's unavailable private corpus, and is not a public CI gate.

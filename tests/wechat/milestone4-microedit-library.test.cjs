@@ -13,7 +13,10 @@ const { midiPitch, chordSignature } = require('../../miniprogram/vendor/performa
 const { songFromMusicXml } = require('../../miniprogram/utils/songmodel.js');
 const { sha256Text } = require('../../miniprogram/utils/sha256.js');
 const { getSong, putSong, removeSong } = require('../../miniprogram/utils/songstore.js');
-const { getOmr, removeOmr } = require('../../miniprogram/utils/omrstore.js');
+const {
+  getOmr, removeOmr, summarizeReviewItems: storeSummarizeReviewItems,
+  dismissSoftReminders: storeDismissSoftReminders, applyTopVoiceDraftChoices: storeApplyTopVoiceDraftChoices,
+} = require('../../miniprogram/utils/omrstore.js');
 const { extractOmrSidecar } = require('../../miniprogram/subpackages/omr/utils/cloud-omr.js');
 const { extractVerifiedCropPage } = require('../../miniprogram/subpackages/omr/utils/pdfimage.js');
 const { mappingToWire, readLibraryXml } = require('../../miniprogram/utils/library-payload.js');
@@ -21,6 +24,7 @@ const library = require('../../miniprogram/utils/cloud-library.js');
 const {
   unresolvedItemsOf, uncertainMeasureIndicesOf, describeMicroEditItem, computeCropRegion, renderCropSnippet,
   applyMicroEdit, applyQuickConfirmMapping, canQuickConfirmMapping,
+  summarizeReviewItems, dismissSoftReminders, applyTopVoiceDraftChoices,
 } = require('../../miniprogram/subpackages/omr/utils/omr-microedit.js');
 
 const seed = BUILTIN_CURATED_SEED.find((item) => item.slug === 'ode-to-joy');
@@ -829,4 +833,86 @@ test('PDF comments and nested literal strings cannot alter the image graphics st
   assert.strictEqual(extractVerifiedCropPage(bytes, 1, 320, 240) === null, true);
   assert.strictEqual(extractVerifiedCropPage(bytes, 2, 320, 240) === null, true);
   assert.equal(extractVerifiedCropPage(bytes, 3, 320, 240).pageNumber, 3);
+});
+
+test('summarizeReviewItems collapses duplicate warnings per measureIndex and separates soft from review', () => {
+  assert.equal(summarizeReviewItems, storeSummarizeReviewItems);
+  const items = [
+    { id: 'bar:0:0:0', kind: 'bar-duration', partId: 'S', measure: 0, message: '第 1 小节拍值略有出入，不影响先试听跟唱', resolved: false },
+    { id: 'bar:0:1:0', kind: 'bar-duration', partId: 'A', measure: 0, message: '第 1 小节拍值略有出入，不影响先试听跟唱', resolved: false },
+    { id: 'mark:0', kind: 'mark-conflict', partId: 'S', measure: 0, message: '连线提示', resolved: false },
+    { id: 'tempo:initial', kind: 'tempo-review', measure: 0, beat: 0, message: '速度提示', resolved: false },
+    { id: 'unknown:summary', kind: 'unknown-symbol', count: 2, message: '未识别符号', resolved: false },
+    { id: 'poly:S:0:0', kind: 'chord-polyphony', partId: 'S', measure: 0, entry: 0, message: 'S 同拍多音', resolved: false },
+    { id: 'poly:A:0:0', kind: 'chord-polyphony', partId: 'A', measure: 0, entry: 0, message: 'A 同拍多音', resolved: false },
+    { id: 'tempo:conflict', kind: 'tempo-conflict', measure: 1, beat: 0, message: '速度冲突', resolved: false },
+    { id: 'bar:0:0:1', kind: 'bar-duration', partId: 'S', measure: 1, message: '已确认', resolved: true },
+  ];
+  const model = draft(items);
+  const summary = summarizeReviewItems(items, model);
+  assert.equal(summary.totalCount, 8);
+  assert.equal(summary.softCount, 5);
+  assert.equal(summary.reviewCount, 3);
+  assert.equal(summary.hasBlockingReview, true);
+  assert.equal(summary.onlySoftReminders, false);
+  // Measure 0 collapses 4 soft reminders into 1 group; unknown-symbol has measureIndex -1.
+  assert.equal(summary.soft.length, 2);
+  assert.equal(summary.soft[0].measureIndex, 0);
+  assert.equal(summary.soft[0].count, 4);
+  assert.deepEqual(summary.soft[0].kinds, ['bar-duration', 'mark-conflict', 'tempo-review']);
+  assert.equal(summary.soft[1].measureIndex, -1);
+  assert.deepEqual(summary.soft[1].kinds, ['unknown-symbol']);
+  // Measure 0 collapses 2 chord-polyphony items into 1 review group; Measure 1 has tempo-conflict.
+  assert.equal(summary.review.length, 2);
+  assert.equal(summary.review[0].measureIndex, 0);
+  assert.equal(summary.review[0].count, 2);
+  assert.deepEqual(summary.review[0].partIds, ['S', 'A']);
+  assert.equal(summary.review[1].measureIndex, 1);
+  assert.deepEqual(summary.review[1].kinds, ['tempo-conflict']);
+});
+
+test('dismissSoftReminders and applyTopVoiceDraftChoices enable draft preview without unlocking confirmation or PDF export', () => {
+  assert.equal(dismissSoftReminders, storeDismissSoftReminders);
+  assert.equal(applyTopVoiceDraftChoices, storeApplyTopVoiceDraftChoices);
+  const { projectChoir } = require('../../miniprogram/vendor/performance.js');
+  const { assertConfirmedScoreModel } = require('../../miniprogram/utils/songmodel.js');
+  const chordXml = seed.xmlInline.replace('</note>', '</note><note><chord/><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration><voice>1</voice><type>quarter</type></note>');
+  const polyItem = { id: 'poly:S:0:0', kind: 'chord-polyphony', partId: 'S', measure: 0, entry: 0, message: '同拍多音', resolved: false };
+  const softBar = { id: 'bar:0:0:0', kind: 'bar-duration', partId: 'S', measure: 0, message: '第 1 小节拍值略有出入，不影响先试听跟唱', resolved: false };
+  const baseModel = { ...draft([softBar, polyItem], chordXml), mapping: null };
+  const sidecar = extractOmrSidecar(sourceGeometry(baseModel), baseModel, '/tmp/mock.pdf');
+
+  const dismissed = dismissSoftReminders(baseModel, sidecar);
+  assert.equal(dismissed.dismissedCount, 1);
+  assert.equal(dismissed.remainingReviewCount, 1);
+  assert.equal(dismissed.model.meta.reviewStatus, 'draft');
+  assert.equal(dismissed.model.meta.softRemindersDismissed, true);
+  assert.equal(dismissed.sidecar.confirmed, false);
+  assert.equal(dismissed.sidecar.softRemindersDismissed, true);
+  assert.equal(canQuickConfirmMapping(dismissed.model, dismissed.sidecar), false);
+  assert.throws(() => assertConfirmedScoreModel(dismissed.model));
+  const afterDismissSummary = summarizeReviewItems(unresolvedItemsOf(dismissed.model, dismissed.sidecar), dismissed.model);
+  assert.equal(afterDismissSummary.softCount, 0);
+  assert.equal(afterDismissSummary.dismissedSoftCount, 1);
+  assert.equal(afterDismissSummary.reviewCount, 1);
+  // Existing bar-duration confirm-as-is microedit still works after soft dismissal.
+  const barConfirmed = applyMicroEdit(dismissed.model, dismissed.sidecar, softBar.id, { type: 'confirm-as-is' });
+  assert.equal(barConfirmed.remainingCount, 1);
+
+  const drafted = applyTopVoiceDraftChoices(dismissed.model, dismissed.sidecar);
+  assert.equal(drafted.appliedCount, 1);
+  assert.equal(drafted.model.meta.reviewStatus, 'draft');
+  assert.equal(drafted.model.meta.topVoiceDraftApplied, true);
+  assert.equal(drafted.model.mapping.bindings.every((b) => b.confirmed === false), true);
+  assert.equal(drafted.model.mapping.bindings[0].notes[0].noteIndex, 0);
+  assert.equal(drafted.sidecar.confirmed, false);
+  assert.equal(drafted.sidecar.mappingConfirmed, false);
+  // chord-polyphony remains unresolved and strict confirmation / PDF export remain blocked.
+  assert.equal(unresolvedItemsOf(drafted.model, drafted.sidecar).some((item) => item.id === polyItem.id), true);
+  assert.equal(canQuickConfirmMapping(drafted.model, drafted.sidecar), false);
+  assert.throws(() => assertConfirmedScoreModel(drafted.model));
+  const doc = loadScoreDoc(drafted.model.xml);
+  assert.equal(projectChoir(doc, drafted.model.mapping, drafted.model.revision, { draftPreview: false }).doc, null);
+  const preview = projectChoir(doc, drafted.model.mapping, drafted.model.revision, { draftPreview: true });
+  assert.ok(preview.doc);
 });

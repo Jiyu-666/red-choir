@@ -289,3 +289,100 @@ test('Finding 1 & 交互稳健性：非谱封面页对齐 pageMeta.pageIndex、�
   assert.match(page.data.error, /SLOT_REBUILD_BOOM/);
   assert.equal(toasts.length, 1);
 });
+
+test('W2-M3: Source-Crop 速修面板、进阶校对折叠切换与拍照/离线边界提示', async () => {
+  const fs = require('node:fs');
+  const omrWxml = fs.readFileSync(path.join(MP, 'subpackages', 'omr', 'omr', 'omr.wxml'), 'utf8');
+  const importWxml = fs.readFileSync(path.join(MP, 'pages', 'import', 'import.wxml'), 'utf8');
+  assert.match(omrWxml, /staff-crop-canvas/);
+  assert.match(omrWxml, /advancedOpen/);
+  assert.match(omrWxml, /jianpuBoundaryHint/);
+  assert.match(omrWxml, /staffBoundaryHint/);
+  assert.match(importWxml, /offlineBoundaryHint/);
+  assert.match(importWxml, /resumeCheckpoint/);
+
+  const stored = {};
+  const files = new Map();
+  const stub = {
+    env: { USER_DATA_PATH: '/fake/user' },
+    setStorageSync: (k, v) => { stored[k] = v; },
+    getStorageSync: (k) => stored[k] || null,
+    removeStorageSync: (k) => { delete stored[k]; },
+    getFileSystemManager: () => ({
+      readFileSync: (p) => files.get(p),
+      writeFileSync: (p, d) => files.set(p, d),
+      mkdirSync: () => {},
+      unlinkSync: (p) => files.delete(p),
+    }),
+  };
+  const { page } = loadOmrPage(stub);
+  const omrstore = require(path.join(MP, 'utils', 'omrstore.js'));
+  const pending = omrstore.setPendingPdf({
+    key: 'test-crop-1',
+    filePath: '/fake/crop.pdf',
+    fileName: 'crop.pdf',
+    title: '切片速修',
+    pageCount: 1,
+  });
+  const imgBytes = Buffer.from('\xff\xd8\xff\xe0FAKE-CROP-JPEG', 'latin1');
+  const realPdfBuf = Buffer.concat([
+    Buffer.from('%PDF-1.7\n', 'latin1'),
+    Buffer.from(`1 0 obj\n<< /Subtype /Image /Width 200 /Height 200 /Filter /DCTDecode /Length ${imgBytes.length} >>\nstream\n`, 'latin1'),
+    imgBytes,
+    Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+  ]);
+  files.set('/fake/crop.pdf', realPdfBuf);
+
+  const sampleXml = `<?xml version="1.0" encoding="UTF-8"?><score-partwise version="4.0">
+<part-list><score-part id="P1"><part-name>P1</part-name></score-part></part-list>
+<part id="P1">
+  <measure number="1"><attributes><divisions>24</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes><note id="omr1"><pitch><step>C</step><octave>5</octave></pitch><duration>96</duration><voice>1</voice><type>whole</type></note></measure>
+</part></score-partwise>`;
+
+  const rasteromr = require(path.join(MP, 'subpackages', 'omr', 'rasteromr.js'));
+  const fakeCore = {
+    scoreDocToMusicXml: rasteromr.scoreDocToMusicXml,
+    async recognizeScannedPages() {
+      return {
+        xml: sampleXml,
+        score: null,
+        stats: { notes: 1, harmonies: 0, lyricLines: 0, lyricStats: { rows: 0, hit: 0, parity: 0 }, bars: 1, full: 1, unknown: 0, staves: 1, pages: 1, halftone: null, kind: 'gray', jianpuFix: { pairs: 0, pitch: 0, duration: 0, removed: 0, inserted: 0 } },
+        pages: [{ source: 0, pn: 1, result: { page: { index: 0, width: 200, height: 200, staves: [] }, bars: [{ staff: { index: 0, bars: [] }, index: 0, sum: 0.5, expect: 1, count: 1, full: false, beat: 0.25 }] } }],
+        noteBoxes: new Map([['omr1', { page: 0, box: { left: 40, right: 60, top: 50, bottom: 70 }, step: 'C', octave: 5, alter: 0, rest: false }]]),
+        markBoxes: new Map(),
+        assignment: () => [[0]],
+        rebuild: () => ({ xml: sampleXml, score: null }),
+        pageMetas: [{ pageIndex: 0, pageNumber: 1, width: 200, height: 200, pageWidth: 595, pageHeight: 842, scale: 1 }],
+      };
+    },
+    createOmrReviewSession: rasteromr.createOmrReviewSession,
+  };
+  const origPdfImage = require(path.join(MP, 'subpackages', 'omr', 'utils', 'pdfimage.js'));
+  const origDecode = origPdfImage.decodePagePixels;
+  origPdfImage.decodePagePixels = () => ({ kind: 'raw', width: 200, height: 200, comps: 1, bpc: 8, data: new Uint8Array(40000) });
+  try {
+    page.onLoad({ mode: 'staff', pdfKey: pending.key });
+    assert.equal(page.data.advancedOpen, false, '进阶校对默认折叠');
+    await page.recognizeStaffPdf(pending.key, { core: fakeCore, yieldBetweenPages: false });
+  } finally {
+    origPdfImage.decodePagePixels = origDecode;
+  }
+
+  assert.equal(page.data.advancedOpen, false);
+  page.handleToggleAdvanced();
+  assert.equal(page.data.advancedOpen, true);
+  page.handleToggleAdvanced();
+  assert.equal(page.data.advancedOpen, false);
+
+  page.handleBoxTap({ currentTarget: { dataset: { id: 'omr1' } } });
+  assert.ok(page.data.quickFixItem);
+  assert.equal(page.data.quickFixItem.cropRegion.hasCrop, true);
+  assert.equal(page.data.quickFixItem.pitch.step, 'C');
+
+  page.handleQuickStepPitch({ currentTarget: { dataset: { delta: 1 } } });
+  assert.equal(page.data.quickFixItem.pitch.step, 'D');
+  page.handleQuickAlterPitch({ currentTarget: { dataset: { alter: 1 } } });
+  assert.equal(page.data.quickFixItem.pitch.alter, 1);
+  page.handleQuickOctavePitch({ currentTarget: { dataset: { delta: -1 } } });
+  assert.equal(page.data.quickFixItem.pitch.octave, 4);
+});

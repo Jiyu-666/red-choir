@@ -21581,6 +21581,7 @@ function jpPitch(digit, jpOctave, fifths) {
 
 // src/model/jianpu.ts
 var STEPS2 = "CDEFGAB";
+var FIXED_DO_KEY = { fifths: 0 };
 function degreeFromPitch(pitch, key, accidental) {
   const idx = STEPS2.indexOf(pitch.step);
   const wr = idx + pitch.octave * 7;
@@ -21654,48 +21655,98 @@ function applyAttrs(r, m, staff) {
   const clef = a.clefs?.find((c) => (c.staff ?? 1) === staff);
   if (clef) r.clef = clef;
 }
-function onsets(m, divisions) {
-  const pos = /* @__PURE__ */ new Map();
-  const out = /* @__PURE__ */ new Map();
-  for (const el of m.elements) {
-    const at = pos.get(el.voice) ?? 0;
-    out.set(el, at);
-    const d = el.kind === "chord" ? el.grace ? 0 : el.duration.divisions : el.duration?.divisions ?? 0;
-    pos.set(el.voice, at + d / divisions);
+function* jianpuMeasures(part, initialKey) {
+  let key = initialKey;
+  let transpose;
+  const clefOctaves = /* @__PURE__ */ new Map();
+  const apply = (attrs) => {
+    if (attrs.key) key = attrs.key;
+    for (const clef of attrs.clefs ?? []) clefOctaves.set(clef.staff ?? 1, clef.octaveChange ?? 0);
+  };
+  for (const measure of part.measures) {
+    if (measure.attrs) {
+      apply(measure.attrs);
+      if (measure.attrs.transpose) transpose = measure.attrs.transpose;
+    }
+    const endAfter = [0];
+    const chords = measure.elements.flatMap((el, index) => {
+      const onset = el.onset ?? endAfter[index];
+      const duration = el.kind === "chord" && el.grace ? 0 : el.duration?.divisions ?? 0;
+      endAfter.push(onset + duration);
+      return el.kind === "chord" ? [{ chord: el, onset, index }] : [];
+    }).sort((a, b) => a.onset - b.onset || a.index - b.index);
+    const changes = (measure.laterAttrs ?? []).map((change) => ({
+      ...change,
+      at: change.onset ?? endAfter[Math.min(change.afterElements, measure.elements.length)]
+    })).sort((a, b) => a.at - b.at || a.afterElements - b.afterElements);
+    const transposes = changes.flatMap(({ at, attrs }) => attrs.transpose ? [{ at, transpose: attrs.transpose }] : []);
+    let next = 0;
+    let nextTranspose = 0;
+    const entries = chords.map(({ chord, onset, index }) => {
+      for (; next < changes.length; next++) {
+        const change = changes[next];
+        if (change.at > onset || change.at === onset && change.afterElements > index) break;
+        apply(change.attrs);
+      }
+      for (; nextTranspose < transposes.length && transposes[nextTranspose].at <= onset; nextTranspose++) {
+        transpose = transposes[nextTranspose].transpose;
+      }
+      return { chord, key, octaveChange: clefOctaves.get(chord.staff) ?? 0, transpose };
+    });
+    for (; next < changes.length; next++) apply(changes[next].attrs);
+    if (transposes.length) transpose = transposes[transposes.length - 1].transpose;
+    yield { measure, entries };
   }
-  return out;
 }
 function continuesMeasure(prev, m) {
   return !!m.implicit && !!prev?.barlines?.some((b) => b.location === "right" && b.style === "none");
 }
-function assignDegrees(part, initialKey) {
-  const r = { divisions: 1, key: initialKey };
-  let lanes = /* @__PURE__ */ new Map();
-  part.measures.forEach((m, mi) => {
-    applyAttrs(r, m, 1);
-    const at = onsets(m, r.divisions);
-    const order = m.elements.map((el, i) => ({ el, i })).sort((a, b) => at.get(a.el) - at.get(b.el) || a.i - b.i);
-    const melodyVoice = /* @__PURE__ */ new Map();
-    for (const el of m.elements) {
-      if (el.kind === "chord" && el.voice < (melodyVoice.get(el.staff) ?? Infinity)) melodyVoice.set(el.staff, el.voice);
+function assignDegrees(part, opts = {}) {
+  const initialKey = "fifths" in opts ? opts : FIXED_DO_KEY;
+  const solfege = "solfege" in opts ? opts.solfege : "movable";
+  assignPartDegrees(part, initialKey, solfege ?? "movable");
+}
+function assignPartDegrees(part, initialKey, solfege) {
+  const lanes = /* @__PURE__ */ new Map();
+  const tieStarts = /* @__PURE__ */ new Set();
+  let previous;
+  let carryKey = initialKey;
+  for (const { measure, entries } of jianpuMeasures(part, initialKey)) {
+    if (!continuesMeasure(previous, measure)) {
+      lanes.clear();
+      tieStarts.clear();
     }
-    if (!continuesMeasure(part.measures[mi - 1], m)) lanes = /* @__PURE__ */ new Map();
-    for (const { el } of order) {
-      if (el.kind !== "chord") continue;
+    previous = measure;
+    const melodyVoice = /* @__PURE__ */ new Map();
+    for (const { chord } of entries) {
+      melodyVoice.set(chord.staff, Math.min(chord.voice, melodyVoice.get(chord.staff) ?? Infinity));
+    }
+    for (const { chord: el, key: writtenKey, octaveChange } of entries) {
+      const key = solfege === "fixed" ? FIXED_DO_KEY : writtenKey;
+      if (key.fifths !== carryKey.fifths) lanes.clear();
+      carryKey = key;
       let lane = lanes.get(el.staff);
       if (!lane) lanes.set(el.staff, lane = { melody: new AccidentalCarry(), all: new AccidentalCarry() });
       const top = el.voice === melodyVoice.get(el.staff) ? topNote(el) : void 0;
       for (const n of el.notes) {
         if (!n.pitch) continue;
-        const d = degreeFromPitch(n.pitch, r.key);
-        d.octaveShift -= r.clef?.octaveChange ?? 0;
-        const byAll = lane.all.mark(n.pitch, r.key);
-        const acc = n === top ? lane.melody.mark(n.pitch, r.key) : byAll;
-        if (acc) d.accidental = acc;
+        const d = degreeFromPitch(n.pitch, key);
+        d.octaveShift -= octaveChange;
+        let crossesBar = false;
+        if (n.tie) {
+          const tie = [el.staff, el.voice, n.pitch.step, n.pitch.alter, n.pitch.octave].join("/");
+          crossesBar = !!n.tie.stop && !tieStarts.delete(tie);
+          if (n.tie.start) tieStarts.add(tie);
+        }
+        if (!crossesBar) {
+          const byAll = lane.all.mark(n.pitch, key);
+          const acc = n === top ? lane.melody.mark(n.pitch, key) : byAll;
+          if (acc) d.accidental = acc;
+        }
         n.degree = d;
       }
     }
-  });
+  }
 }
 var TYPE_QUARTERS = {
   maxima: 32,
@@ -21926,7 +21977,6 @@ var NAME = /[^\s<>/=!?"'&;]+/y;
 var SPACE = /\s*/y;
 function parseXml(text) {
   const doc = new XmlDoc();
-  const entities = /* @__PURE__ */ new Map();
   const n = text.length;
   let i = text.charCodeAt(0) === 65279 ? 1 : 0;
   const fail = (what, at = i) => {
@@ -21937,11 +21987,13 @@ function parseXml(text) {
     return s.replace(/&([^;&\s]*);?/g, (m, e, off) => {
       if (!m.endsWith(";")) fail("\u5B9E\u4F53\u6CA1\u5199\u5206\u53F7", at + off);
       if (e[0] === "#") {
-        const code = e[1] === "x" ? parseInt(e.slice(2), 16) : /^\d+$/.test(e.slice(1)) ? Number(e.slice(1)) : NaN;
-        if (!Number.isFinite(code) || code > 1114111) fail(`\u574F\u7684\u5B57\u7B26\u5F15\u7528 ${m}`, at + off);
+        const hex = e[1] === "x";
+        const digits = hex ? e.slice(2) : e.slice(1);
+        const code = hex ? /^[0-9a-fA-F]+$/.test(digits) ? parseInt(digits, 16) : NaN : /^\d+$/.test(digits) ? Number(digits) : NaN;
+        if (!Number.isFinite(code) || code <= 0 || code > 1114111) fail(`\u574F\u7684\u5B57\u7B26\u5F15\u7528 ${m}`, at + off);
         return String.fromCodePoint(code);
       }
-      const v = PREDEFINED[e] ?? entities.get(e);
+      const v = PREDEFINED[e];
       if (v === void 0) fail(`\u4E0D\u8BA4\u5F97\u7684\u5B9E\u4F53 ${m}`, at + off);
       return v;
     });
@@ -21973,20 +22025,30 @@ function parseXml(text) {
         if (e < 0) fail("DOCTYPE \u5F15\u53F7\u6CA1\u6536\u53E3", j);
         j = e;
       } else if (c === "[") {
-        depth++;
-        const sub = /<!ENTITY\s+([^\s%]+)\s+("([^"]*)"|'([^']*)')\s*>/y;
-        for (let k = j + 1; k < n && text[k] !== "]"; ) {
-          sub.lastIndex = k;
-          const m = sub.exec(text);
-          if (m) {
-            if (!entities.has(m[1])) entities.set(m[1], m[3] ?? m[4]);
-            k = sub.lastIndex;
-          } else k++;
-        }
+        const entityAt = text.slice(j + 1).search(/<!\s*ENTITY\b/i);
+        if (entityAt >= 0) fail("\u7981\u6B62 <!ENTITY \u58F0\u660E", j + 1 + entityAt);
+        fail("\u7981\u6B62 DOCTYPE \u5185\u90E8\u5B50\u96C6", j);
       } else if (c === "]") depth--;
       else if (c === ">" && depth <= 0) break;
     }
     if (j >= n) fail("DOCTYPE \u6CA1\u6536\u53E3");
+    const body = text.slice(i + 9, j);
+    if (/<!\s*ENTITY\b/i.test(body)) fail("\u7981\u6B62 <!ENTITY \u58F0\u660E", i);
+    const headerMatch = /^\s+([^\s<>/=!?"'&;]+)(?:\s+([\s\S]*?))?\s*$/.exec(body);
+    if (!headerMatch) fail("\u4E0D\u5408\u6CD5\u7684 DOCTYPE \u58F0\u660E", i);
+    const rootName = headerMatch[1];
+    const rest = headerMatch[2] ?? "";
+    if (rest) {
+      if (/^SYSTEM\b/i.test(rest)) fail("\u7981\u6B62\u5916\u90E8 DTD (SYSTEM)", i);
+      const pubMatch = /^PUBLIC\s+(?:"([^"]*)"|'([^']*)')\s+(?:"([^"]*)"|'([^']*)')\s*$/i.exec(rest);
+      if (!pubMatch) {
+        if (/^PUBLIC\b/i.test(rest)) fail("\u7981\u6B62\u5916\u90E8 DTD (PUBLIC)", i);
+        fail("\u4E0D\u5408\u6CD5\u7684 DOCTYPE \u58F0\u660E", i);
+      }
+      const pubId = pubMatch[1] ?? pubMatch[2] ?? "";
+      const isSafeMusicXmlDtd = (rootName === "score-partwise" || rootName === "score-timewise") && /^-\/\/(?:Recordare|MakeMusic)\/\/DTD MusicXML\b/.test(pubId);
+      if (!isSafeMusicXmlDtd) fail("\u7981\u6B62\u5916\u90E8 DTD (PUBLIC)", i);
+    }
     i = j + 1;
   };
   const misc = (doctypeOk) => {
@@ -22035,7 +22097,10 @@ function parseXml(text) {
       i = e + 2;
       continue;
     }
-    if (text[i + 1] === "!") fail("\u5143\u7D20\u91CC\u4E0D\u80FD\u6709\u58F0\u660E");
+    if (text[i + 1] === "!") {
+      if (/^<!\s*ENTITY\b/i.test(text.slice(i, i + 20))) fail("\u7981\u6B62 <!ENTITY \u58F0\u660E");
+      fail("\u5143\u7D20\u91CC\u4E0D\u80FD\u6709\u58F0\u660E");
+    }
     if (text[i + 1] === "/") {
       const name = nameAt(i + 2);
       const el2 = stack.pop();
@@ -22089,9 +22154,24 @@ function parseXml(text) {
   }
   const epilogFrom = i;
   misc(false);
-  if (i < n) fail("\u6839\u5143\u7D20\u540E\u8FD8\u6709\u5185\u5BB9");
+  if (i < n) {
+    if (/^<!\s*ENTITY\b/i.test(text.slice(i, i + 20))) fail("\u7981\u6B62 <!ENTITY \u58F0\u660E");
+    fail("\u6839\u5143\u7D20\u540E\u8FD8\u6709\u5185\u5BB9");
+  }
   doc.epilog = text.slice(epilogFrom);
   return doc;
+}
+function h(tag, attrs, ...kids) {
+  const el = new XmlEl(tag);
+  for (const [k, v] of Object.entries(attrs ?? {})) if (v !== void 0 && v !== null && v !== false) el.setAttribute(k, String(v));
+  const add = (k) => {
+    if (k === void 0 || k === null || k === false) return;
+    if (Array.isArray(k)) for (const x of k) add(x);
+    else if (typeof k === "string" || typeof k === "number") el.appendChild(new XmlText("text", String(k)));
+    else el.appendChild(k);
+  };
+  for (const k of kids) add(k);
+  return el;
 }
 
 // src/model/xmlsurface.ts
@@ -22892,6 +22972,52 @@ function loadScoreDoc(xmlText) {
   return doc;
 }
 function scoreDocFromXml(root) {
+  if (root.tagName === "score-timewise") {
+    const partwise = h("score-partwise", Object.fromEntries(root.attributes.map(({ name, value }) => [name, value])));
+    partwise.start = root.start;
+    partwise.end = root.end;
+    const parts = /* @__PURE__ */ new Map();
+    const partList2 = child(root, "part-list");
+    for (const declared of partList2 ? children(partList2, "score-part") : []) {
+      const id = declared.getAttribute("id");
+      if (!id || parts.has(id)) throw new Error("Invalid timewise measure: expected one entry for every declared part.");
+      parts.set(id, h("part", { id }));
+    }
+    const cloneWithOffsets = (element) => {
+      const copy = element.cloneNode();
+      const pending = [{ source: element, target: copy }];
+      while (pending.length) {
+        const { source, target } = pending.pop();
+        target.start = source.start;
+        target.end = source.end;
+        source.children.forEach((node, index) => pending.push({ source: node, target: target.children[index] }));
+      }
+      return copy;
+    };
+    for (const element of root.children) {
+      if (element.tagName !== "measure") {
+        partwise.appendChild(cloneWithOffsets(element));
+        continue;
+      }
+      const invalidMeasure = `Invalid timewise measure ${element.getAttribute("number") ?? ""}: expected one entry for every declared part.`;
+      const seen = /* @__PURE__ */ new Set();
+      for (const timewisePart of children(element, "part")) {
+        const id = timewisePart.getAttribute("id") ?? "";
+        const part = parts.get(id);
+        if (!part || seen.has(id)) throw new Error(invalidMeasure);
+        seen.add(id);
+        const measure = h("measure", Object.fromEntries(element.attributes.map(({ name, value }) => [name, value])));
+        const copy = cloneWithOffsets(timewisePart);
+        measure.start = copy.start;
+        measure.end = copy.end;
+        for (const node of [...copy.childNodes]) measure.appendChild(node);
+        part.appendChild(measure);
+      }
+      if (!parts.size || seen.size !== parts.size) throw new Error(invalidMeasure);
+    }
+    for (const part of parts.values()) partwise.appendChild(part);
+    root = partwise;
+  }
   const doc = emptyDoc("musicxml");
   const song = emptySong();
   bindSurface(song, root);
@@ -23140,8 +23266,9 @@ function record(value, keys) {
 var finite = (v) => typeof v === "number" && Number.isFinite(v);
 var integer = (v) => finite(v) && Number.isSafeInteger(v) && v >= 0;
 function validatePlan(plan, role, ids, pitches) {
-  record(plan, ["version", "revision", "role", "speed", "octave", "durationBeats", "durationSeconds", "tempos", "notes", "anchors", "measures", "clicks", "rests", "assumedInitialTempo"]);
+  record(plan, ["version", "revision", "role", "speed", "octave", "durationBeats", "durationSeconds", "tempos", "notes", "anchors", "measures", "clicks", "rests", "assumedInitialTempo", "semitoneTranspose", "occurrencePrecise"]);
   if (plan.version !== 1 || plan.role !== role || plan.speed !== 1 || plan.octave !== 0 || typeof plan.revision !== "string" || typeof plan.assumedInitialTempo !== "boolean" || !finite(plan.durationBeats) || plan.durationBeats <= 0 || !finite(plan.durationSeconds) || plan.durationSeconds <= 0) throw new Error("Invalid practice plan");
+  if (plan.semitoneTranspose !== void 0 && plan.semitoneTranspose !== 0 || plan.occurrencePrecise !== void 0 && typeof plan.occurrencePrecise !== "boolean") throw new Error("Invalid practice plan");
   const interval = (item) => {
     if (!finite(item.startSeconds) || !finite(item.endSeconds) || item.startSeconds < 0 || item.endSeconds <= item.startSeconds || item.endSeconds > plan.durationSeconds + 1e-6) throw new Error("Invalid practice interval");
   };
@@ -23158,10 +23285,20 @@ function validatePlan(plan, role, ids, pitches) {
   const clock = new TempoClock(plan.tempos);
   if (Math.abs(clock.secondsAt(plan.durationBeats) - plan.durationSeconds) > 1e-5) throw new Error("Practice timing disagrees with tempo map");
   for (const n of plan.notes) {
-    record(n, ["key", "elementId", "pitch", "velocity", "startBeat", "endBeat", "startSeconds", "endSeconds"]);
+    record(n, ["key", "elementId", "pitch", "velocity", "startBeat", "endBeat", "startSeconds", "endSeconds", "revision", "partRole", "sourceMeasureId", "occurrenceIndex", "measureIndex0", "measureNumber", "noteId", "beat", "tieFromPrev", "tieToNext", "tiedSpans"]);
     interval(n);
     id(n.elementId);
     if (typeof n.key !== "string" || n.key.length > 256 || !integer(n.pitch) || n.pitch > 127 || n.pitch !== pitches.get(n.elementId) || !integer(n.velocity) || n.velocity < 1 || n.velocity > 127 || !finite(n.startBeat) || !finite(n.endBeat) || n.startBeat < 0 || n.endBeat <= n.startBeat || n.endBeat > plan.durationBeats + 1e-6 || Math.abs(clock.secondsAt(n.startBeat) - n.startSeconds) > 1e-5 || Math.abs(clock.secondsAt(n.endBeat) - n.endSeconds) > 1e-5) throw new Error("Invalid practice note");
+  }
+  for (const n of plan.notes) {
+    if (n.tiedSpans === void 0) continue;
+    if (!Array.isArray(n.tiedSpans)) throw new Error("Invalid tied note spans");
+    for (const span of n.tiedSpans) {
+      record(span, ["sourceMeasureId", "occurrenceIndex", "measureIndex0", "noteId", "elementId", "startBeat", "endBeat"]);
+      if (typeof span.sourceMeasureId !== "string" || !integer(span.occurrenceIndex) || !integer(span.measureIndex0) || !integer(span.elementId) || typeof span.noteId !== "string" || !finite(span.startBeat) || !finite(span.endBeat) || span.startBeat < 0 || span.endBeat <= span.startBeat || span.endBeat > plan.durationBeats + 1e-6) {
+        throw new Error("Invalid tied note span");
+      }
+    }
   }
   if (plan.notes.some((n, i) => i > 0 && n.startSeconds < plan.notes[i - 1].endSeconds - 1e-6)) throw new Error("Polyphonic practice target");
   for (const a of plan.anchors) {
@@ -23170,7 +23307,7 @@ function validatePlan(plan, role, ids, pitches) {
     if (!finite(a.seconds) || a.seconds < 0 || a.seconds > plan.durationSeconds || !integer(a.pass) || !integer(a.occurrence)) throw new Error("Invalid practice anchor");
   }
   for (const m of plan.measures) {
-    record(m, ["measure", "occurrence", "pass", "startBeat", "endBeat", "time", "startSeconds", "endSeconds", "assumedTempo"]);
+    record(m, ["measure", "occurrence", "pass", "startBeat", "endBeat", "time", "startSeconds", "endSeconds", "assumedTempo", "occurrenceIndex", "sourceMeasureId", "measureIndex0", "measureNumber", "isPickup"]);
     interval(m);
     record(m.time, ["beats", "beatType"]);
     if (!integer(m.measure) || !integer(m.occurrence) || m.occurrence < 1 || !integer(m.pass) || !finite(m.startBeat) || !finite(m.endBeat) || m.startBeat < 0 || m.endBeat <= m.startBeat || m.endBeat > plan.durationBeats + 1e-6 || Math.abs(clock.secondsAt(m.startBeat) - m.startSeconds) > 1e-5 || Math.abs(clock.secondsAt(m.endBeat) - m.endSeconds) > 1e-5 || !integer(m.time.beats) || m.time.beats < 1 || !integer(m.time.beatType) || m.time.beatType < 1 || m.assumedTempo !== void 0 && typeof m.assumedTempo !== "boolean") throw new Error("Invalid practice measure");
@@ -23219,7 +23356,25 @@ async function readPracticePackage(bytes) {
   if ((data.defaults.fromOccurrence ?? 0) >= data.plans.S.measures.length || (data.defaults.toOccurrence ?? 0) >= data.plans.S.measures.length) throw new Error("Invalid default practice range");
   const plans = structuredClone(data.plans);
   for (const plan of Object.values(plans)) {
-    for (const n of plan.notes) n.elementId = ids.get(n.elementId);
+    for (const n of plan.notes) {
+      const oldId = n.elementId;
+      n.elementId = ids.get(oldId);
+      if (typeof n.noteId === "string" && n.noteId.startsWith(`${oldId}:`)) {
+        const previousNoteId = n.noteId;
+        n.noteId = `${n.elementId}:${previousNoteId.slice(String(oldId).length + 1)}`;
+        if (n.key.endsWith(`:${previousNoteId}`)) n.key = n.key.slice(0, -previousNoteId.length) + n.noteId;
+      }
+      for (const [spanIdx, span] of (n.tiedSpans ?? []).entries()) {
+        const oldSpanId = span.elementId;
+        const rebound = ids.get(oldSpanId) ?? (spanIdx === 0 ? n.elementId : void 0);
+        if (rebound !== void 0) {
+          span.elementId = rebound;
+          if (span.noteId.startsWith(`${oldSpanId}:`)) {
+            span.noteId = `${span.elementId}:${span.noteId.slice(String(oldSpanId).length + 1)}`;
+          }
+        }
+      }
+    }
     for (const a of plan.anchors) a.elementId = ids.get(a.elementId);
   }
   return { package: data, doc, plans };

@@ -6,11 +6,16 @@
  * - 提供待识别 PDF 临时句柄与单页预览图临时文件清理。
  */
 
+const { loadScoreDoc } = require('../vendor/score.js');
+const { ROLES, chordSignature, enumerateLanes } = require('../vendor/performance.js');
+const { suggestBindings } = require('./mapping-suggest.js');
 const { sha256Text, sha256Bytes } = require('./sha256.js');
 
 const INDEX_KEY = 'omr:index';
 const OMR_PREFIX = 'omr:';
 const PENDING_PDF_PREFIX = 'omr:pendingPdf:';
+const CLOUD_OMR_CHECKPOINT_KEY = 'dolce_cloud_omr_checkpoint_v1';
+const CLOUD_OMR_CHECKPOINT_TTL_MS = 24 * 60 * 60 * 1000;
 const SPILL_LIMIT = 256 * 1024;
 const trackedTempFiles = new Map(); // sessionId -> Set<path>
 let stageSequence = 0;
@@ -346,6 +351,384 @@ function reviewItemsOf(model, sidecar) {
   return [...items.values()];
 }
 
+function normalizeScannedPages(scannedPages) {
+  const out = {};
+  if (!scannedPages || typeof scannedPages !== 'object') return out;
+  for (const [k, v] of Object.entries(scannedPages)) {
+    const idx = Number(k);
+    if (!Number.isInteger(idx) || idx < 0 || !v || typeof v.pageFileID !== 'string' || !v.pageFileID || !v.carryOut) continue;
+    out[String(idx)] = {
+      pageFileID: v.pageFileID,
+      carryOut: v.carryOut,
+      ...(typeof v.usedCarryKey === 'string' ? { usedCarryKey: v.usedCarryKey } : {}),
+    };
+  }
+  return out;
+}
+
+function getCloudOmrCheckpoint(nowMs = Date.now()) {
+  if (!hasWxStorage()) return null;
+  try {
+    const raw = wx.getStorageSync(CLOUD_OMR_CHECKPOINT_KEY);
+    if (!raw || typeof raw !== 'object' || typeof raw.jobId !== 'string' || !raw.jobId || typeof raw.fileID !== 'string' || !raw.fileID) {
+      return null;
+    }
+    const updatedAtMs = typeof raw.updatedAt === 'number' ? raw.updatedAt : Date.parse(raw.updatedAt || '');
+    if (Number.isFinite(updatedAtMs) && nowMs - updatedAtMs > CLOUD_OMR_CHECKPOINT_TTL_MS) {
+      clearCloudOmrCheckpoint(raw.jobId);
+      return null;
+    }
+    return {
+      jobId: raw.jobId,
+      filePath: typeof raw.filePath === 'string' ? raw.filePath : '',
+      fileSize: Number.isFinite(Number(raw.fileSize)) ? Number(raw.fileSize) : 0,
+      title: typeof raw.title === 'string' ? raw.title : '',
+      fileID: raw.fileID,
+      manifestFileID: typeof raw.manifestFileID === 'string' ? raw.manifestFileID : '',
+      mode: typeof raw.mode === 'string' ? raw.mode : null,
+      pageCount: Number.isInteger(raw.pageCount) && raw.pageCount >= 0 ? raw.pageCount : 0,
+      scannedPages: normalizeScannedPages(raw.scannedPages),
+      updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : new Date(updatedAtMs || nowMs).toISOString(),
+    };
+  } catch (err) {
+    return null;
+  }
+}
+
+function setCloudOmrCheckpoint(checkpoint) {
+  if (!checkpoint || typeof checkpoint.jobId !== 'string' || !checkpoint.jobId || typeof checkpoint.fileID !== 'string' || !checkpoint.fileID) {
+    return null;
+  }
+  const payload = {
+    jobId: checkpoint.jobId,
+    filePath: typeof checkpoint.filePath === 'string' ? checkpoint.filePath : '',
+    fileSize: Number.isFinite(Number(checkpoint.fileSize)) ? Number(checkpoint.fileSize) : 0,
+    title: typeof checkpoint.title === 'string' ? checkpoint.title : '',
+    fileID: checkpoint.fileID,
+    manifestFileID: typeof checkpoint.manifestFileID === 'string' ? checkpoint.manifestFileID : '',
+    mode: typeof checkpoint.mode === 'string' ? checkpoint.mode : null,
+    pageCount: Number.isInteger(checkpoint.pageCount) && checkpoint.pageCount >= 0 ? checkpoint.pageCount : 0,
+    scannedPages: normalizeScannedPages(checkpoint.scannedPages),
+    updatedAt: checkpoint.updatedAt || new Date().toISOString(),
+  };
+  if (hasWxStorage()) {
+    try {
+      wx.setStorageSync(CLOUD_OMR_CHECKPOINT_KEY, payload);
+    } catch (err) { /* 忽略持久化异常 */ }
+  }
+  return payload;
+}
+
+function clearCloudOmrCheckpoint(expectedJobId) {
+  if (!hasWxStorage()) return;
+  try {
+    if (expectedJobId) {
+      const raw = wx.getStorageSync(CLOUD_OMR_CHECKPOINT_KEY);
+      if (raw && raw.jobId && raw.jobId !== expectedJobId) return;
+    }
+    if (typeof wx.removeStorageSync === 'function') wx.removeStorageSync(CLOUD_OMR_CHECKPOINT_KEY);
+    else wx.setStorageSync(CLOUD_OMR_CHECKPOINT_KEY, '');
+  } catch (err) { /* 忽略 */ }
+}
+
+const REVIEW_CHOICE_KINDS = new Set(['chord-polyphony', 'tempo-conflict']);
+const NATIVE_ITEM_ID = /^(?:bar:(?:\d+:\d+:\d+|edited:[^:]+:\d+)|poly:[^:]+:\d+:\d+|mark:\d+|tempo:(?:initial|conflict(?::\d+)?)|edit-dropped:\d+)$/;
+
+function severityOfItem(item) {
+  if (item?.severity === 'review' || item?.severity === 'soft') return item.severity;
+  return REVIEW_CHOICE_KINDS.has(item?.kind) ? 'review' : 'soft';
+}
+
+function measureIndexOf(item, part) {
+  if (!item || typeof item !== 'object') return -1;
+  if (Number.isInteger(item.measureIndex)) return item.measureIndex;
+  const number = item.measureNumber ?? item.measure;
+  if (typeof number === 'string') return part
+    ? part.measures.findIndex((measure) => measure.number === number)
+    : /^[1-9][0-9]*$/.test(number) ? Number(number) - 1 : -1;
+  if (!Number.isInteger(number)) return -1;
+  // Older recognizer records used zero-based indices, identified by their generated IDs.
+  if (number === 0 || NATIVE_ITEM_ID.test(item.id)) return number;
+  return number - 1;
+}
+
+function resolveScoreDoc(model) {
+  if (!model || typeof model !== 'object') return null;
+  if (Array.isArray(model.songs) && model.songs[0]?.parts) return model;
+  if (typeof model.xml === 'string' && model.xml) {
+    try { return loadScoreDoc(model.xml); } catch (_) { return null; }
+  }
+  return null;
+}
+
+function summarizeReviewItems(items, model) {
+  const list = Array.isArray(items)
+    ? items
+    : (items && typeof items === 'object' ? reviewItemsOf(items, model) : []);
+  const scoreDoc = resolveScoreDoc(model);
+  const parts = scoreDoc?.songs?.[0]?.parts || [];
+  const softDismissed = Boolean(model?.meta?.softRemindersDismissed);
+
+  const softItems = [];
+  const reviewItems = [];
+  let dismissedSoftCount = 0;
+
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || !raw.id) continue;
+    if (raw.resolved === true) continue;
+    const severity = severityOfItem(raw);
+    if (severity === 'soft' && (raw.dismissed === true || softDismissed)) {
+      dismissedSoftCount++;
+      continue;
+    }
+    const part = raw.partId ? parts.find((candidate) => candidate.id === raw.partId) : parts[0];
+    const measureIndex = measureIndexOf(raw, part);
+    const measureNumber = raw.measureNumber ?? (
+      typeof raw.measure === 'string' && raw.measure
+        ? raw.measure
+        : (measureIndex >= 0 ? (part?.measures?.[measureIndex]?.number ?? String(measureIndex + 1)) : '')
+    );
+    const entry = {
+      ...raw,
+      severity,
+      measureIndex,
+      ...(measureNumber ? { measureNumber } : {}),
+    };
+    if (severity === 'review') reviewItems.push(entry);
+    else softItems.push(entry);
+  }
+
+  const groupEntries = (entries, severity) => {
+    const groups = new Map();
+    for (const entry of entries) {
+      const key = entry.measureIndex >= 0
+        ? 'm:' + entry.measureIndex
+        : 'g:' + (entry.kind || entry.id);
+      let group = groups.get(key);
+      if (!group) {
+        group = {
+          key,
+          severity,
+          measureIndex: entry.measureIndex,
+          measureNumber: entry.measureNumber || (entry.measureIndex >= 0 ? String(entry.measureIndex + 1) : ''),
+          kinds: [],
+          partIds: [],
+          itemIds: [],
+          items: [],
+          primaryItem: entry,
+          count: 0,
+          message: '',
+        };
+        groups.set(key, group);
+      }
+      group.items.push(entry);
+      group.itemIds.push(entry.id);
+      group.count++;
+      if (entry.kind && !group.kinds.includes(entry.kind)) group.kinds.push(entry.kind);
+      if (entry.partId && !group.partIds.includes(entry.partId)) group.partIds.push(entry.partId);
+    }
+    for (const group of groups.values()) {
+      if (group.count === 1) {
+        group.message = group.primaryItem.message || '';
+      } else if (severity === 'soft') {
+        group.message = group.measureNumber
+          ? `第 ${group.measureNumber} 小节有 ${group.count} 处提示，不影响先试听跟唱`
+          : `有 ${group.count} 处提示，不影响先试听跟唱`;
+      } else {
+        group.message = group.measureNumber
+          ? `第 ${group.measureNumber} 小节有 ${group.count} 处声部或速度待确认`
+          : `有 ${group.count} 处声部或速度待确认`;
+      }
+    }
+    return [...groups.values()].sort((a, b) => {
+      const am = a.measureIndex >= 0 ? a.measureIndex : Number.MAX_SAFE_INTEGER;
+      const bm = b.measureIndex >= 0 ? b.measureIndex : Number.MAX_SAFE_INTEGER;
+      if (am !== bm) return am - bm;
+      return a.key.localeCompare(b.key);
+    });
+  };
+
+  const soft = groupEntries(softItems, 'soft');
+  const review = groupEntries(reviewItems, 'review');
+
+  return {
+    totalCount: softItems.length + reviewItems.length,
+    softCount: softItems.length,
+    reviewCount: reviewItems.length,
+    dismissedSoftCount,
+    soft,
+    review,
+    softItems,
+    reviewItems,
+    hasBlockingReview: reviewItems.length > 0,
+    onlySoftReminders: softItems.length > 0 && reviewItems.length === 0,
+  };
+}
+
+function dismissSoftReminders(model, sidecar) {
+  if (!model || typeof model !== 'object') {
+    throw new Error('Missing score model');
+  }
+  if (sidecar && ((sidecar.revision && sidecar.revision !== model.revision) || (sidecar.songId && sidecar.songId !== model.id))) {
+    throw new Error('Stale review provenance');
+  }
+  const items = reviewItemsOf(model, sidecar);
+  let dismissedCount = 0;
+  let remainingReviewCount = 0;
+  const nextItems = items.map((item) => {
+    const severity = severityOfItem(item);
+    if (severity === 'review') {
+      if (!item.resolved) remainingReviewCount++;
+      return item.severity === 'review' ? item : { ...item, severity: 'review' };
+    }
+    if (!item.resolved && !item.dismissed) dismissedCount++;
+    return item.resolved ? item : { ...item, severity: 'soft', dismissed: true };
+  });
+  // 仅记录草稿忽略标记，绝不把 reviewStatus 标为 confirmed 或消除 chord-polyphony。
+  const nextReviewStatus = model.meta?.reviewStatus === 'confirmed' ? 'draft' : (model.meta?.reviewStatus || 'draft');
+  const nextModel = {
+    ...model,
+    meta: {
+      ...model.meta,
+      reviewStatus: nextReviewStatus,
+      softRemindersDismissed: true,
+      ...(nextItems.length ? { reviewItems: nextItems } : {}),
+    },
+  };
+  const nextSidecar = sidecar
+    ? {
+        ...sidecar,
+        ambiguities: nextItems,
+        softRemindersDismissed: true,
+        confirmed: false,
+      }
+    : sidecar;
+  return {
+    model: nextModel,
+    sidecar: nextSidecar,
+    dismissedCount,
+    remainingReviewCount,
+  };
+}
+
+function buildDraftBindingsFromDoc(doc, existingMapping) {
+  const song = doc?.songs?.[0];
+  if (!song) return [];
+  const existingBindings = Array.isArray(existingMapping?.bindings) ? existingMapping.bindings : [];
+  if (existingBindings.some(Boolean)) {
+    return existingBindings.map((binding) => {
+      if (!binding) return binding;
+      const { notes: _ignored, ...rest } = binding;
+      const part = song.parts.find((candidate) => candidate.id === binding.partId);
+      if (!part) return { ...rest, confirmed: false };
+      const existingByPos = new Map(
+        Array.isArray(binding.notes)
+          ? binding.notes.map((choice) => [`${choice.measure}:${choice.entry}`, choice])
+          : [],
+      );
+      const notes = [];
+      part.measures.forEach((measure, mi) => {
+        measure.elements.forEach((entry, ei) => {
+          if (entry.kind !== 'chord' || entry.rest || entry.staff !== binding.staff ||
+              entry.voice !== binding.voice || entry.notes.length < 2) return;
+          const signature = chordSignature(entry);
+          const prev = existingByPos.get(`${mi}:${ei}`);
+          const validPrev = prev && prev.signature === signature &&
+            Number.isInteger(prev.noteIndex) && entry.notes[prev.noteIndex];
+          notes.push({
+            measure: mi,
+            entry: ei,
+            signature,
+            noteIndex: validPrev ? prev.noteIndex : 0,
+          });
+        });
+      });
+      return {
+        ...rest,
+        confirmed: false,
+        ...(notes.length ? { notes } : {}),
+      };
+    });
+  }
+
+  const { suggestions, pianoPartIds } = suggestBindings(doc);
+  const pianoSet = new Set(pianoPartIds || []);
+  const lanes = enumerateLanes(doc).filter((lane) => !pianoSet.has(lane.partId));
+  const sameLane = (a, b) => a.partId === b.partId && a.staff === b.staff && a.voice === b.voice;
+  const unison = lanes.length > 0 && lanes.length < ROLES.length;
+  const bindings = [];
+  for (const { role, lane: suggested } of suggestions) {
+    const unused = lanes.find((lane) => !bindings.some((binding) => sameLane(binding, lane)));
+    const preferred = suggested && !pianoSet.has(suggested.partId) ? suggested : null;
+    const lane = preferred || unused || (unison ? lanes[lanes.length - 1] : undefined);
+    if (!lane) continue;
+    const { partId, staff, voice } = lane;
+    const part = song.parts.find((candidate) => candidate.id === partId);
+    const notes = [];
+    if (part) {
+      part.measures.forEach((measure, mi) => {
+        measure.elements.forEach((entry, ei) => {
+          if (entry.kind !== 'chord' || entry.rest || entry.staff !== staff ||
+              entry.voice !== voice || entry.notes.length < 2) return;
+          notes.push({ measure: mi, entry: ei, signature: chordSignature(entry), noteIndex: 0 });
+        });
+      });
+    }
+    bindings.push({
+      role,
+      name: role,
+      partId,
+      staff,
+      voice,
+      confirmed: false,
+      ...(unison ? { allowUnison: true } : {}),
+      ...(notes.length ? { notes } : {}),
+    });
+  }
+  return bindings;
+}
+
+function applyTopVoiceDraftChoices(model, sidecar) {
+  if (!model || typeof model !== 'object' || typeof model.xml !== 'string' || !model.revision) {
+    throw new Error('Missing score model');
+  }
+  if (sidecar && ((sidecar.revision && sidecar.revision !== model.revision) || (sidecar.songId && sidecar.songId !== model.id))) {
+    throw new Error('Stale review provenance');
+  }
+  const doc = loadScoreDoc(model.xml);
+  const bindings = buildDraftBindingsFromDoc(doc, model.mapping);
+  const appliedCount = bindings.reduce((sum, binding) => sum + (binding?.notes?.length || 0), 0);
+  const nextMapping = {
+    ...(model.mapping && typeof model.mapping === 'object' ? model.mapping : {}),
+    version: model.mapping?.version || 1,
+    revision: model.revision,
+    bindings,
+  };
+  const nextModel = {
+    ...model,
+    mapping: nextMapping,
+    meta: {
+      ...model.meta,
+      reviewStatus: 'draft',
+      topVoiceDraftApplied: true,
+    },
+  };
+  const nextSidecar = sidecar
+    ? {
+        ...sidecar,
+        topVoiceDraftApplied: true,
+        confirmed: false,
+        mappingConfirmed: false,
+      }
+    : sidecar;
+  return {
+    model: nextModel,
+    sidecar: nextSidecar,
+    mapping: nextMapping,
+    appliedCount,
+  };
+}
+
 function unresolvedItemsOf(model, sidecar) {
   return reviewItemsOf(model, sidecar).filter((item) => !item.resolved);
 }
@@ -353,6 +736,11 @@ function unresolvedItemsOf(model, sidecar) {
 module.exports = {
   reviewItemsOf,
   unresolvedItemsOf,
+  measureIndexOf,
+  severityOfItem,
+  summarizeReviewItems,
+  dismissSoftReminders,
+  applyTopVoiceDraftChoices,
   SPILL_LIMIT,
   cacheSourcePdf,
   removeSourcePdf: (path) => unlinkSafe(localPdfPath(path)),
@@ -369,4 +757,8 @@ module.exports = {
   clearPendingPdf,
   savePageTempImage,
   cleanupPageTempImages,
+  CLOUD_OMR_CHECKPOINT_KEY,
+  getCloudOmrCheckpoint,
+  setCloudOmrCheckpoint,
+  clearCloudOmrCheckpoint,
 };

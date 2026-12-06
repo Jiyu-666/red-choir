@@ -1,6 +1,6 @@
 const app = getApp();
 const { loadScoreDoc } = require('../../../vendor/score.js');
-const { projectChoir, chordSignature, topNote } = require('../../../vendor/performance.js');
+const { projectChoir, chordSignature, topNote, midiPitch } = require('../../../vendor/performance.js');
 const { suggestBindings } = require('../../../utils/mapping-suggest.js');
 const { songFromMusicXml, confirmMapping } = require('../../../utils/songmodel.js');
 const { getSong, putSong, removeSong } = require('../../../utils/songstore.js');
@@ -95,6 +95,9 @@ Page({
         hasUnison: false,
         unisonAllowed: false,
         canConfirm: false,
+        canQuickConfirm: false,
+        canPracticeDraft: false,
+        showCloudReviewList: false,
         omrBlocked: false,
         cloudDraft: false,
         cloudProofed: false,
@@ -180,6 +183,57 @@ Page({
 
     laneKey(lane) {
         return lane.partId + '|' + lane.staff + '|' + lane.voice;
+    },
+
+    buildDraftBindings() {
+        const sharedKeys = new Set();
+        for (let i = 0; i < this.data.rows.length; i++) {
+            for (let j = i + 1; j < this.data.rows.length; j++) {
+                if (sameLane(this.data.rows[i].lane, this.data.rows[j].lane)) {
+                    sharedKeys.add(this.data.rows[i].laneKey);
+                }
+            }
+        }
+        const song = this.doc && this.doc.songs && this.doc.songs[0];
+        return this.data.rows.map((r) => {
+            const choiceMap = new Map(this.noteChoices && this.noteChoices.get(r.role) ? this.noteChoices.get(r.role) : []);
+            const part = song && song.parts && song.parts.find((p) => p.id === r.lane.partId);
+            if (part) {
+                part.measures.forEach((m, mi) => {
+                    m.elements.forEach((e, ei) => {
+                        if (e.kind !== 'chord' || e.staff !== r.lane.staff || e.voice !== r.lane.voice || e.rest || !e.notes || e.notes.length <= 1) return;
+                        if (choiceMap.has(mi + ':' + ei)) return;
+                        let bestIdx = 0;
+                        let bestMidi = -Infinity;
+                        for (let ni = 0; ni < e.notes.length; ni++) {
+                            const p = e.notes[ni] && e.notes[ni].pitch;
+                            const mVal = p ? midiPitch(p) : -Infinity;
+                            if (mVal > bestMidi) {
+                                bestMidi = mVal;
+                                bestIdx = ni;
+                            }
+                        }
+                        choiceMap.set(mi + ':' + ei, {
+                            measure: mi,
+                            entry: ei,
+                            signature: chordSignature(e),
+                            noteIndex: bestIdx,
+                        });
+                    });
+                });
+            }
+            const notes = choiceMap.size ? [...choiceMap.values()] : undefined;
+            return {
+                role: r.role,
+                partId: r.lane.partId,
+                staff: r.lane.staff,
+                voice: r.lane.voice,
+                name: r.roleName,
+                confirmed: false,
+                ...(notes ? { notes } : {}),
+                ...(sharedKeys.has(r.laneKey) ? { allowUnison: true } : {}),
+            };
+        });
     },
 
     buildBindings() {
@@ -300,13 +354,18 @@ Page({
             }
         }
 
+        const canConfirm = Boolean(!this.data.omrBlocked && allSet && (!hasUnison || this.data.unisonAllowed) && projValid
+            && (!this.data.cloudDraft || this.data.cloudProofed));
+        const canQuickConfirm = Boolean(canConfirm && !hasUnison && polyphonyItems.length === 0 && unassignedItems.length === 0);
+        const canPracticeDraft = Boolean(this.data.cloudDraft && allSet && (this.data.omrBlocked || polyphonyItems.length > 0));
         this.setData({
             hasUnison,
             polyphonyItems,
             unassignedItems,
             errorText: blockingMsg,
-            canConfirm: Boolean(!this.data.omrBlocked && allSet && (!hasUnison || this.data.unisonAllowed) && projValid
-                && (!this.data.cloudDraft || this.data.cloudProofed)),
+            canConfirm,
+            canQuickConfirm,
+            canPracticeDraft,
         });
     },
 
@@ -555,6 +614,40 @@ Page({
     handleCloudReimport() {
         app.globalData.pendingImportOptions = { offline: '1' };
         wx.switchTab({ url: '/pages/import/import' });
+    },
+
+    handleToggleCloudReviewList() {
+        this.setData({ showCloudReviewList: !this.data.showCloudReviewList });
+    },
+
+    handlePracticeDraftAsIs() {
+        if (this._splitting || this._confirming || !this.data.canPracticeDraft || !this.model) return;
+        const i18n = this.data.i18n || {};
+        const bindings = this.buildDraftBindings();
+        const draftMapping = { version: 1, revision: this.model.revision, bindings };
+        const draftModel = {
+            ...this.model,
+            mapping: draftMapping,
+            meta: {
+                ...(this.model.meta || {}),
+                reviewStatus: 'draft',
+            },
+        };
+        try {
+            putSong(draftModel);
+        } catch (_) {
+            this.setData({ errorText: i18n.cloudSaveFailed || '无法保存草稿声部配置' });
+            return;
+        }
+        this.model = draftModel;
+        wx.redirectTo({
+            url: '/subpackages/score/workbench/workbench?mode=view&songId=' + encodeURIComponent(draftModel.id) + '&draft=1',
+        });
+    },
+
+    handleQuickConfirm() {
+        if (!this.data.canQuickConfirm) return;
+        this.handleConfirm();
     },
 
     handleConfirm() {

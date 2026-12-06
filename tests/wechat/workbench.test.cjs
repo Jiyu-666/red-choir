@@ -522,3 +522,75 @@ test("P2-1 regression: onShow clears stale audioSessionNotice once calibration i
   }
 });
 
+
+test("W2-FIX-2: OMR draft with confirmed:false & hasAmbiguity opens directly in view and practice, groups banner by unique measures, and keeps PDF export blocked", async (t) => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const omrstore = require("../../miniprogram/utils/omrstore.js");
+  const wxml = fs.readFileSync(path.resolve(__dirname, "../../miniprogram/subpackages/score/workbench/workbench.wxml"), "utf8");
+  assert.match(wxml, /uncertainMeasures\.length/);
+
+  const host = createWxHost();
+  t.after(() => host.cleanup());
+  host.bootApp();
+
+  const base = songFromMusicXml(makeMultiTempoXml(), { source: "omr", fallbackTitle: "草稿直唱曲" });
+  const reviewItems = [
+    { id: "poly:S:0:0", kind: "chord-polyphony", partId: "S", measure: 0, resolved: false },
+    { id: "poly:S:0:1", kind: "chord-polyphony", partId: "S", measure: 0, resolved: false },
+    { id: "poly:S:0:2", kind: "chord-polyphony", partId: "S", measure: 0, resolved: false },
+    { id: "poly:A:1:0", kind: "chord-polyphony", partId: "A", measure: 1, resolved: false },
+  ];
+  const draftModel = {
+    ...base,
+    hasAmbiguity: true,
+    mapping: {
+      version: 1,
+      revision: base.revision,
+      bindings: roles.map((role) => ({
+        ...base.lanes.find((l) => l.partId === role),
+        role,
+        name: role,
+        confirmed: false,
+      })),
+    },
+    meta: {
+      ...base.meta,
+      reviewStatus: "draft",
+      hasAmbiguity: true,
+      lowConfidenceCount: 4,
+      reviewItems,
+    },
+  };
+  putSong(draftModel);
+  omrstore.putOmr({
+    songId: draftModel.id,
+    revision: draftModel.revision,
+    engine: "staffomr",
+    confirmed: false,
+    hasAmbiguity: true,
+    ambiguities: reviewItems,
+  });
+
+  const viewPage = host.loadPage(route, { query: { songId: draftModel.id, mode: "view" } });
+  try {
+    assert.equal(viewPage.data.isDraft, true);
+    assert.equal(viewPage.data.choirReady, true);
+    assert.deepEqual(viewPage.data.uncertainMeasures, [0, 1]);
+    assert.equal(viewPage.data.uncertainMeasureCount, 2);
+    assert.equal(viewPage.data.draftCount, 4);
+    assert.match(viewPage.data.ui.draftPrefix + viewPage.data.uncertainMeasureCount + viewPage.data.ui.draftSuffix, /已可先试听练唱（其中 2 个小节标黄/);
+    assert.equal(await viewPage.handleExportPdf(), null, "PDF export must remain strictly blocked on draft");
+  } finally {
+    viewPage.unload();
+  }
+
+  const practicePage = host.loadPage(route, { query: { songId: draftModel.id, mode: "practice", role: "S" } });
+  try {
+    assert.equal(practicePage.data.isDraft, true);
+    assert.equal(practicePage.data.phase, "ready");
+    assert.ok(practicePage.plan && practicePage.plan.notes.length > 0, "practice must open directly on draft");
+  } finally {
+    practicePage.unload();
+  }
+});

@@ -1,21 +1,21 @@
 {
-  "builtAt": "2026-12-06T07:17:02.051Z",
-  "commit": "221f101e",
+  "builtAt": "2026-12-06T08:56:02.316Z",
+  "commit": "6464fc52",
   "bundles": {
     "score": {
       "entry": "src/wechat/entries/score.ts",
-      "bytes": 37319,
-      "sha256": "a5f5e70ed4b79875d24067255b3e899983205478b179a24a7ad5fdd83dd10d63"
+      "bytes": 38163,
+      "sha256": "585e4b43963a65e0ee0918a9f10f8059e1545d24737d6f635bd5a6c07e1e0341"
     },
     "performance": {
       "entry": "src/wechat/entries/performance.ts",
-      "bytes": 98440,
-      "sha256": "d3f14a2529e76f8f04bba9538d58f57e93f33a24ede2b5527a461290360fab80"
+      "bytes": 99284,
+      "sha256": "676f0419a348d7bfcad7540f12186a97e236aa210ffa9e2480280de31b8f3cab"
     },
     "inflate": {
       "entry": "src/wechat/entries/inflate.ts",
-      "bytes": 4483,
-      "sha256": "232189526bbb6307efdac151fb3ce9fa0431ce7a3e33f76c813bd6b2bde7e7f4"
+      "bytes": 8237,
+      "sha256": "688db0e06eabd8f162b010e79173cc3d7432b7a6c8475b2eb9d1db6d023efcb9"
     }
   },
   "demo": {

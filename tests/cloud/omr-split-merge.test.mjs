@@ -89,6 +89,15 @@ test('真实扫描谱前两页往返无损，MusicXML 逐字一致，校对和�
   assert.equal(merged.reviewMeta.status, 'draft');
   assert.equal(merged.reviewMeta.lowConfidenceCount, merged.ambiguities.filter(({ resolved }) => !resolved).length);
   assert.ok(merged.ambiguities.some(({ kind, resolved }) => kind === 'chord-polyphony' && !resolved));
+  assert.equal(merged.ambiguities.some(({ kind, partId }) => (kind === 'bar-duration' || kind === 'mark-conflict') && merged.reviewMeta.pianoPartIds.includes(partId)), false);
+  assert.ok(Number.isInteger(merged.reviewMeta.pianoIgnoredCount) && merged.reviewMeta.pianoIgnoredCount > 0);
+  for (const item of merged.ambiguities) {
+    assert.equal(item.severity, (item.kind === 'chord-polyphony' || item.kind === 'tempo-conflict') ? 'review' : 'soft');
+    if (item.kind === 'bar-duration') {
+      assert.equal(/\(\d+\.\d+\s*\/\s*\d+\.\d+\)/.test(item.message), false);
+      assert.match(item.message, /小节拍值略有出入，不影响先试听跟唱/);
+    }
+  }
   assert.ok(merged.draftMapping.bindings.some(({ notes }) => notes?.length));
   const doc = omr.loadScoreDoc(merged.xml);
   const mapping = merged.draftMapping;

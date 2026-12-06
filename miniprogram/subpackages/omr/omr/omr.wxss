@@ -310,3 +310,54 @@ button.cell-digit {
 .role-active { background: #c0392b; color: #ffffff; }
 
 .confirm { margin-top: 12rpx; }
+
+.boundary-notice {
+    padding: 12rpx 16rpx;
+    margin: 10rpx 0 14rpx;
+    border-radius: 12rpx;
+    background: #fdf6f2;
+    border: 2rpx solid #ecdbd0;
+    font-size: 22rpx;
+    line-height: 1.5;
+    color: #5d4a3f;
+}
+
+.quick-fix-card {
+    margin: 14rpx 0;
+}
+
+.quick-fix-body {
+    display: flex;
+    gap: 16rpx;
+    align-items: flex-start;
+}
+
+.quick-fix-crop {
+    width: 260rpx;
+    flex-shrink: 0;
+}
+
+.crop-canvas {
+    width: 260rpx;
+    height: 160rpx;
+    border-radius: 12rpx;
+    border: 2rpx solid #e6b0aa;
+    background: #fff8e8;
+}
+
+.crop-badge {
+    font-size: 20rpx;
+    color: #8a7d74;
+    margin-top: 6rpx;
+    text-align: center;
+}
+
+.quick-fix-controls {
+    flex: 1;
+    min-width: 0;
+}
+
+.advanced-toggle {
+    margin: 12rpx 0;
+    width: 100%;
+}

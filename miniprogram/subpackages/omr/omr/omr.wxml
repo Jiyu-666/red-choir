@@ -35,6 +35,7 @@
 
     <!-- 简谱模式原图与编辑区（保持既有功能完全兼容） -->
     <block wx:if="{{mode === 'jianpu'}}">
+        <view class="boundary-notice">{{i18n.jianpuBoundaryHint}}</view>
         <image wx:if="{{imagePath}}" class="source" src="{{imagePath}}" mode="widthFix"></image>
 
         <block wx:if="{{cells.length}}">
@@ -68,7 +69,7 @@
                 </view>
             </scroll-view>
 
-            <view class="section-title">{{branding.omrPage.exportTitle}}</view>
+                <view class="section-title">{{branding.omrPage.exportTitle}}</view>
             <input class="title-input" value="{{title}}" bindblur="handleTitle" placeholder="曲名" />
             <view class="role-row">
                 <text class="role-label">{{branding.omrPage.roleLabel}}</text>
@@ -88,8 +89,9 @@
         </block>
     </block>
 
-    <!-- 五线谱模式：源页图 + 音符框对照 + 分页/分栏校对 -->
+    <!-- 五线谱模式：源页图 + 音符框对照 + 切片速修 + 进阶分栏校对 -->
     <block wx:if="{{mode === 'staff' && staffReady}}">
+        <view class="boundary-notice">{{i18n.staffBoundaryHint}}</view>
         <view class="page-bar">
             <button size="mini" bindtap="handlePrevPage" disabled="{{activePageIndex <= 0}}">‹</button>
             <text class="page-indicator">{{i18n.pageLabel}}{{activePageIndex + 1}} / {{staffPages.length}}{{i18n.pageUnit}}</text>
@@ -109,6 +111,59 @@
             ></view>
         </view>
 
+        <!-- 原谱切片并排速修面板 -->
+        <view class="card quick-fix-card">
+            <view class="quick-fix-head">
+                <text class="section-title">{{i18n.quickFixTitle || '原谱切片对照速修'}}</text>
+            </view>
+            <view class="quick-fix-body" wx:if="{{quickFixItem}}">
+                <view class="quick-fix-crop">
+                    <canvas type="2d" id="staff-crop-canvas" class="crop-canvas"></canvas>
+                    <view class="crop-badge">第 {{quickFixItem.pageIndex + 1}} 页 · 第 {{quickFixItem.measureNumber}} 小节</view>
+                </view>
+                <view class="quick-fix-controls">
+                    <view class="note-title">{{quickFixItem.partName}} · {{quickFixItem.label}}</view>
+                    <view class="amb-msg" wx:if="{{quickFixItem.ambiguityMessage}}">{{quickFixItem.ambiguityMessage}}</view>
+                    <view class="note-btns" wx:if="{{quickFixItem.editable}}">
+                        <button size="mini" data-delta="1" bindtap="handleQuickStepPitch">音+</button>
+                        <button size="mini" data-delta="-1" bindtap="handleQuickStepPitch">音−</button>
+                        <button size="mini" data-delta="1" bindtap="handleQuickOctavePitch">八+</button>
+                        <button size="mini" data-delta="-1" bindtap="handleQuickOctavePitch">八−</button>
+                        <button size="mini" data-alter="1" bindtap="handleQuickAlterPitch">#</button>
+                        <button size="mini" data-alter="-1" bindtap="handleQuickAlterPitch">b</button>
+                        <button size="mini" data-alter="0" bindtap="handleQuickAlterPitch">♮</button>
+                        <button size="mini" bindtap="handleQuickToggleRest">休止</button>
+                    </view>
+                    <button
+                        size="mini"
+                        class="btn-primary"
+                        wx:if="{{quickFixItem.ambiguityId && !quickFixItem.ambiguityResolved}}"
+                        data-id="{{quickFixItem.ambiguityId}}"
+                        bindtap="handleResolveAmbiguity"
+                    >{{i18n.markResolvedButton}}</button>
+                </view>
+            </view>
+            <view class="review-hint" wx:else>{{i18n.quickFixEmpty}}</view>
+        </view>
+
+        <!-- 快捷歧义概览（不展开进阶校对即可逐条定位/确认） -->
+        <view class="card" wx:if="{{!advancedOpen && ambiguities.length}}">
+            <view class="warning" wx:if="{{hasAmbiguity}}">{{i18n.ambiguityBlocked}}</view>
+            <view wx:for="{{ambiguities}}" wx:key="id" class="amb-item {{item.resolved ? 'amb-ok' : 'amb-pending'}}">
+                <view class="amb-msg">{{item.message}}</view>
+                <view class="amb-actions">
+                    <button size="mini" data-id="{{item.id}}" data-note-id="{{item.noteId || ''}}" data-page="{{item.page}}" data-part-id="{{item.partId}}" data-measure="{{item.measure}}" bindtap="handleJumpAmbiguity">定位</button>
+                    <button size="mini" wx:if="{{!item.resolved && item.kind === 'mark-conflict'}}" data-mark-index="{{item.markIndex}}" bindtap="handleFixMarkConflict">移除冲突连线</button>
+                    <button size="mini" wx:if="{{!item.resolved && item.kind !== 'tempo-conflict' && item.kind !== 'mark-conflict'}}" data-id="{{item.id}}" bindtap="handleResolveAmbiguity">{{i18n.markResolvedButton}}</button>
+                </view>
+            </view>
+        </view>
+
+        <button class="btn-secondary advanced-toggle" bindtap="handleToggleAdvanced">
+            {{advancedOpen ? (i18n.advancedToggleClose || '收起进阶校对') : (i18n.advancedToggleOpen || '进阶校对（展开 5 栏详细编辑）')}}
+        </button>
+
+        <block wx:if="{{advancedOpen}}">
         <view class="tabs">
             <view class="tab {{activeTab === 'ambiguities' ? 'tab-active' : ''}}" data-tab="ambiguities" bindtap="handleTabChange">
                 {{i18n.tabAmbiguities}} ({{unresolvedCount}})
@@ -126,7 +181,7 @@
             <view wx:for="{{ambiguities}}" wx:key="id" class="amb-item {{item.resolved ? 'amb-ok' : 'amb-pending'}}">
                 <view class="amb-msg">{{item.message}}</view>
                 <view class="amb-actions">
-                    <button size="mini" data-page="{{item.page}}" data-part-id="{{item.partId}}" data-measure="{{item.measure}}" bindtap="handleJumpAmbiguity">定位</button>
+                    <button size="mini" data-id="{{item.id}}" data-note-id="{{item.noteId || ''}}" data-page="{{item.page}}" data-part-id="{{item.partId}}" data-measure="{{item.measure}}" bindtap="handleJumpAmbiguity">定位</button>
                     <button size="mini" wx:if="{{!item.resolved && item.kind === 'mark-conflict'}}" data-mark-index="{{item.markIndex}}" bindtap="handleFixMarkConflict">移除冲突连线</button>
                     <button size="mini" wx:if="{{!item.resolved && item.kind !== 'tempo-conflict' && item.kind !== 'mark-conflict'}}" data-id="{{item.id}}" bindtap="handleResolveAmbiguity">{{i18n.markResolvedButton}}</button>
                 </view>
@@ -257,6 +312,8 @@
                 </view>
             </view>
         </view>
+
+        </block>
 
         <view class="section-title">{{branding.omrPage.exportTitle}}</view>
         <input class="title-input" value="{{title}}" bindblur="handleTitle" placeholder="曲名" />

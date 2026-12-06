@@ -367,3 +367,27 @@ test('Bug #3：间接 /Length 流内嵌入 endstream（含 endstream endobj）�
   assert.equal(img.bytes.length, payload.length);
   assert.deepEqual([...img.bytes], [...payload]);
 });
+
+test('bounded unzlibSync: rejects oversized pixel dimensions (>20 MiB) and FlateDecode stream bombs cleanly', () => {
+  // 1) Oversized pixel dimensions (>20 MiB) rejected before unzlibSync allocates huge output
+  const tinyPayload = zlib.deflateSync(new Uint8Array(10));
+  const oversizedPdf = buildPdf([
+    rawObj(1, '<< /Type /Catalog /Pages 2 0 R >>'),
+    rawObj(2, '<< /Type /Pages /Count 1 /Kids [3 0 R] >>'),
+    rawObj(3, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /XObject << /Im1 4 0 R >> >> >>'),
+    imageObj(4, '<< /Subtype /Image /Width 4000 /Height 4000 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode >>', tinyPayload),
+  ]);
+  const info = inspectPdfPages(oversizedPdf);
+  assert.throws(() => decodePagePixels(oversizedPdf, info.pages[0]), (err) => err && err.code === 'PDF_IMAGE_TOO_LARGE');
+
+  // 2) FlateDecode bomb inside a small 10x10 grayscale image (claims 100 bytes, expands to 50 KiB)
+  const bombData = zlib.deflateSync(new Uint8Array(50 * 1024));
+  const bombPdf = buildPdf([
+    rawObj(1, '<< /Type /Catalog /Pages 2 0 R >>'),
+    rawObj(2, '<< /Type /Pages /Count 1 /Kids [3 0 R] >>'),
+    rawObj(3, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /XObject << /Im1 4 0 R >> >> >>'),
+    imageObj(4, '<< /Subtype /Image /Width 10 /Height 10 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode >>', bombData),
+  ]);
+  const bombInfo = inspectPdfPages(bombPdf);
+  assert.throws(() => decodePagePixels(bombPdf, bombInfo.pages[0]), (err) => err && err.code === 'PDF_NO_IMAGE');
+});

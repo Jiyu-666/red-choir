@@ -610,7 +610,20 @@ const practice = {
             return;
         }
 
-        const allowDraft = !!model.mapping && (options?.draft === '1' || model.meta?.reviewStatus === 'draft');
+        const stale = Boolean(
+            model.revision && model.mapping && model.mapping.revision && model.mapping.revision !== model.revision,
+        );
+        const bindings = model.mapping && Array.isArray(model.mapping.bindings) ? model.mapping.bindings : null;
+        const validBindings = Boolean(bindings && bindings.length === 4 && bindings.every(Boolean));
+        const unconfirmed = Boolean(
+            model.mapping
+            && (!bindings
+                || (bindings.length > 0 && bindings.some((b) => !b || b.confirmed !== true))
+                || (model.revision && bindings.length !== 4)),
+        );
+        const omrDraftBindings = model.source === 'omr' && !stale && validBindings && unconfirmed;
+        const allowDraft = !!model.mapping && !stale && validBindings
+            && (options?.draft === '1' || model.meta?.reviewStatus === 'draft' || omrDraftBindings);
         const unisonDraft = this.scoreModules.scoredata.isUnconfirmedUnisonDraft(model);
         this.planOptions = { allowDraft, semitoneTranspose: this.data.semitoneTranspose };
         const ambiguous = Boolean(model.hasAmbiguity || (model.meta && model.meta.hasAmbiguity));
@@ -624,17 +637,6 @@ const practice = {
             });
             return;
         }
-
-        const stale = Boolean(
-            model.revision && model.mapping && model.mapping.revision && model.mapping.revision !== model.revision,
-        );
-        const bindings = model.mapping && Array.isArray(model.mapping.bindings) ? model.mapping.bindings : null;
-        const unconfirmed = Boolean(
-            model.mapping
-            && (!bindings
-                || (bindings.length > 0 && bindings.some((b) => !b || b.confirmed !== true))
-                || (model.revision && bindings.length !== 4)),
-        );
         if (!model.mapping || stale || unisonDraft || (unconfirmed && !allowDraft)) {
             wx.redirectTo({ url: '/subpackages/omr/mapping/mapping?id=' + encodeURIComponent(model.id || songId) });
             return;
@@ -2521,6 +2523,7 @@ Page({
     exportNotice: '',
     isDraft: false,
     draftCount: 0,
+    uncertainMeasureCount: 0,
     uncertainMeasures: [],
     canQuickConfirm: false,
     activeMicroEdit: null,
@@ -2619,7 +2622,14 @@ Page({
     try {
       const model = loadScoreRecord(opts.songId);
       this.unisonDraft = isUnconfirmedUnisonDraft(model);
-      const isDraft = opts.draft === '1' || model.meta?.reviewStatus === 'draft' || this.unisonDraft;
+      const stale = Boolean(
+        model.revision && model.mapping && model.mapping.revision && model.mapping.revision !== model.revision,
+      );
+      const bindings = model.mapping && Array.isArray(model.mapping.bindings) ? model.mapping.bindings : null;
+      const validBindings = Boolean(bindings && bindings.length === 4 && bindings.every(Boolean));
+      const omrDraftBindings = model.source === 'omr' && !stale && validBindings
+        && bindings.some((b) => !b || b.confirmed !== true);
+      const isDraft = opts.draft === '1' || model.meta?.reviewStatus === 'draft' || this.unisonDraft || omrDraftBindings;
       this.setData({ isDraft });
       if (isDraft) {
         this.microEdit = getModule('omr-microedit');
@@ -3206,9 +3216,11 @@ Page({
     this.microRevision = model.revision;
     this.microItems = unresolvedItemsOf(model, sidecar);
     this.microSourceDoc = this.data.isDraft ? sourceDocOf(model) : null;
+    const uncertainMeasures = this.microEdit.uncertainMeasureIndicesOf(this.microItems, this.microSourceDoc);
     this.setData({
       draftCount: Math.max(this.microItems.length, model.meta?.lowConfidenceCount || 0),
-      uncertainMeasures: this.microEdit.uncertainMeasureIndicesOf(this.microItems, this.microSourceDoc),
+      uncertainMeasures,
+      uncertainMeasureCount: uncertainMeasures.length,
       canQuickConfirm: this.data.isDraft && !stored.stale && !this.microItems.length && this.microEdit.canQuickConfirmMapping(model, sidecar),
     });
   },
