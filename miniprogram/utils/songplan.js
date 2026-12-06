@@ -30,10 +30,74 @@ const {
   ROLES,
 } = require('../vendor/performance.js');
 
+const MAX_DOC_CACHE = 16;
+const MAX_DERIVED_CACHE = 10;
+const MAX_PLAN_CACHE = 16;
+
 // 只缓存「原谱解析结果」：同一 XML 文本解析结果不变，可跨映射复用。
-// 派生谱绝不缓存——同一份 XML 换声部分配后必须按当前映射重新投影，
-// 否则旧派生谱会让新分配仍唱旧旋律、还会放行对不上号的无效映射（WX-01 缺陷 1）。
+// 派生谱与练唱计划必须同时以完整的 mappingCacheKey（含 revision、bindings、pianoPartIds、
+// reviewStatus、hasAmbiguity）与全部选项为键，确保任意映射或状态变更立即失效（WX-01 缺陷 1）。
 const docCache = new Map(); // revision -> 解析后的原谱 ScoreDoc
+const derivedDocCache = new Map(); // mappingCacheKey|allowDraft -> { source, derived, issues }
+const importedPlanCache = new Map(); // mappingCacheKey|role|speed|opts -> plan
+
+function lruGet(cache, key) {
+  if (!cache.has(key)) return undefined;
+  const val = cache.get(key);
+  cache.delete(key);
+  cache.set(key, val);
+  return val;
+}
+
+function lruSet(cache, key, val, maxSize) {
+  if (cache.has(key)) {
+    cache.delete(key);
+  } else if (cache.size >= maxSize) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, val);
+  return val;
+}
+
+/** 预热原谱解析缓存（例如云端导入后立即注入，避免首开重复解析）。 */
+function seedSourceDocCache(revision, doc) {
+  if (typeof revision !== 'string' || !revision) return false;
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return false;
+  lruSet(docCache, revision, doc, MAX_DOC_CACHE);
+  return true;
+}
+
+/** 计算模型映射与审核状态的确定性缓存键，任一关键字段变更即失效。 */
+function mappingCacheKey(model) {
+  if (!model || typeof model !== 'object') return 'none';
+  const rev = model.revision ?? '';
+  const hasAmb = model.hasAmbiguity ? 1 : 0;
+  const reviewStatus = model.meta?.reviewStatus ?? '';
+  const metaAmb = model.meta?.hasAmbiguity ? 1 : 0;
+  const pianoTop = Array.isArray(model.pianoPartIds) ? model.pianoPartIds.join(',') : '';
+  const pianoMeta = Array.isArray(model.meta?.pianoPartIds) ? model.meta.pianoPartIds.join(',') : '';
+  const pianoMap = Array.isArray(model.mapping?.pianoPartIds) ? model.mapping.pianoPartIds.join(',') : '';
+  const mapping = model.mapping;
+  let mapSig = 'null';
+  if (mapping && typeof mapping === 'object') {
+    const bindings = Array.isArray(mapping.bindings)
+      ? mapping.bindings.map((b) => (b ? [
+          b.role ?? '',
+          b.partId ?? '',
+          b.staff ?? '',
+          b.voice ?? '',
+          b.name ?? '',
+          b.confirmed === true ? 1 : 0,
+          b.allowUnison === true ? 1 : 0,
+          b.notes ?? null,
+          b.resolvedChoices ?? null,
+        ] : null))
+      : null;
+    mapSig = JSON.stringify([mapping.version ?? '', mapping.revision ?? '', bindings]);
+  }
+  return `${rev}|${hasAmb}|${reviewStatus}|${metaAmb}|${pianoTop}|${pianoMeta}|${pianoMap}|${mapSig}`;
+}
 
 /**
  * 保留原谱中被 projectChoir 丢弃的未映射声部（例如 Piano 第 1 轨）上的数字速度标记。
@@ -76,19 +140,27 @@ function preserveSourceTempos(source, derived) {
 }
 
 function sourceDocOf(model) {
-  let source = docCache.get(model.revision);
+  const rev = model && typeof model.revision === 'string' && model.revision ? model.revision : null;
+  let source = rev ? lruGet(docCache, rev) : undefined;
   if (!source) {
     source = loadScoreDoc(model.xml);
-    docCache.set(model.revision, source);
+    if (rev) lruSet(docCache, rev, source, MAX_DOC_CACHE);
   }
   return source;
 }
 
 function derivedDocOf(model, options) {
-  if (!model.mapping) throw new Error('声部映射未确认');
-  const draftPreview = options && options.allowDraft === true;
+  if (!model || !model.mapping) throw new Error('声部映射未确认');
+  const draftPreview = Boolean(options && options.allowDraft === true);
   if (!draftPreview && model.meta && model.meta.reviewStatus === 'draft') {
     throw new Error('草稿谱面尚未完成校对');
+  }
+  const cacheKey = (typeof model.revision === 'string' && model.revision)
+    ? `${mappingCacheKey(model)}|${draftPreview ? 1 : 0}`
+    : null;
+  if (cacheKey) {
+    const hit = lruGet(derivedDocCache, cacheKey);
+    if (hit) return { source: hit.source, derived: hit.derived, issues: hit.issues };
   }
   const source = sourceDocOf(model);
   const proj = projectChoir(source, model.mapping, model.revision, { draftPreview });
@@ -97,7 +169,9 @@ function derivedDocOf(model, options) {
     throw new Error('声部映射无效：' + codes);
   }
   preserveSourceTempos(source, proj.doc);
-  return { source, derived: proj.doc, issues: proj.issues };
+  const res = { source, derived: proj.doc, issues: proj.issues };
+  if (cacheKey) lruSet(derivedDocCache, cacheKey, res, MAX_DERIVED_CACHE);
+  return { source: res.source, derived: res.derived, issues: res.issues };
 }
 
 const suggestedPianoParts = new WeakMap();
@@ -192,15 +266,38 @@ function chordIndex(derived, role) {
  */
 function buildImportedPlan(model, role, speed, options) {
   const opts = options || {};
+  const effSpeed = speed || 1;
+  const allowDraft = opts.allowDraft === true;
+  const solfegeMode = opts.solfegeMode === 'fixed' ? 'fixed' : 'movable';
+  const cacheKey = (model && typeof model.revision === 'string' && model.revision)
+    ? [
+        mappingCacheKey(model),
+        role ?? '',
+        effSpeed,
+        opts.semitoneTranspose ?? 0,
+        opts.octave ?? 0,
+        allowDraft ? 1 : 0,
+        solfegeMode,
+        opts.fromOccurrence ?? '',
+        opts.toOccurrence ?? '',
+        opts.startMeasure ?? '',
+        opts.endMeasure ?? '',
+        model.meta?.measureCount ?? '',
+      ].join('|')
+    : null;
+  if (cacheKey) {
+    const hit = lruGet(importedPlanCache, cacheKey);
+    if (hit) return { ...hit };
+  }
   const { source, derived } = derivedDocOf(model, opts);
-  const compileOpts = { role, speed: speed || 1 };
+  const compileOpts = { role, speed: effSpeed };
   if (opts.semitoneTranspose !== undefined) compileOpts.semitoneTranspose = opts.semitoneTranspose;
   if (opts.octave !== undefined) compileOpts.octave = opts.octave;
   if (opts.fromOccurrence !== undefined) compileOpts.fromOccurrence = opts.fromOccurrence;
   if (opts.toOccurrence !== undefined) compileOpts.toOccurrence = opts.toOccurrence;
   const timingSource = pianoPartIdsOf(model, source).length ? source : undefined;
   const plan = compilePerformance(derived, model.revision, compileOpts, timingSource);
-  const fixed = opts.solfegeMode === 'fixed';
+  const fixed = solfegeMode === 'fixed';
   const chords = chordIndex(fixed ? applySolfegeMode(derived, 'fixed') : derived, role);
 
   // plan.measures[].measure 是 0 起内部序号；视图统一为 1 起显示号（与内置示例曲一致）
@@ -288,7 +385,7 @@ function buildImportedPlan(model, role, speed, options) {
   // 故此处补齐倍率；clicks 已是缩放后的秒线，直接使用。
   // 基准 BPM / 假定标记取自计划本身（谱首数字速度或缺省 90），
   // 不读 model.meta——旧版保存的 meta 可能带着错误速度（WX-01 缺陷 2）。
-  return {
+  const built = {
     role,
     revision: plan.revision,
     occurrencePrecise: plan.occurrencePrecise,
@@ -309,10 +406,14 @@ function buildImportedPlan(model, role, speed, options) {
     measures,
     notes,
   };
+  if (cacheKey) lruSet(importedPlanCache, cacheKey, built, MAX_PLAN_CACHE);
+  return { ...built };
 }
 
 module.exports = {
   sourceDocOf,
+  seedSourceDocCache,
+  mappingCacheKey,
   buildAccompanimentPlan,
   pianoPartIdsOf,
   buildImportedPlan,

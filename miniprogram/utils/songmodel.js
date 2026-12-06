@@ -102,10 +102,14 @@ function buildReviewItemsFromDoc(doc, song, opts, tempoConflicts) {
 function songFromMusicXml(xmlText, options) {
   const opts = options || {};
   assertSafeMusicXmlSource(xmlText);
-  const doc = loadScoreDoc(xmlText);
+  const doc = (opts.precomputedDoc && Array.isArray(opts.precomputedDoc.songs))
+    ? opts.precomputedDoc
+    : loadScoreDoc(xmlText);
   const song = doc.songs[0];
   if (!song) throw new Error('谱面为空：没有找到任何声部');
-  const revision = sha256Text(xmlText);
+  const revision = (typeof opts.precomputedRevision === 'string' && /^[a-f0-9]{64}$/.test(opts.precomputedRevision))
+    ? opts.precomputedRevision
+    : sha256Text(xmlText);
   const lanes = enumerateLanes(doc);
   const time = song.time || { beats: 4, beatType: 4 };
   const tempoConflicts = tempoConflictsOfDoc(song);

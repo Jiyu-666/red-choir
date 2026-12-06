@@ -7,12 +7,51 @@
  */
 const { getDemoSongById } = require('../../../data/songs.js');
 const { noteDisplay } = require('./notedisplay.js');
-const { buildImportedPlan, derivedDocOf, pianoPartIdsOf, sourceDocOf } = require('../../../utils/songplan.js');
+const { buildImportedPlan, derivedDocOf, mappingCacheKey, pianoPartIdsOf, sourceDocOf } = require('../../../utils/songplan.js');
 const { buildTimeline, playSourceOfDoc, TempoClock, validateChoirControls } = require('../../../vendor/performance.js');
 const { getSong } = require('../../../utils/songstore.js');
 const { assertConfirmedScoreModel } = require('../../../utils/songmodel.js');
 const { ROLES } = require('./scorelayout.js');
 const branding = require('../../../config/branding.js');
+
+const MAX_SCORE_DATA_CACHE = 8;
+const MAX_FULL_SOURCE_CACHE = 8;
+const scoreDataCache = new Map();
+const fullSourceCache = new Map();
+
+function lruGet(cache, key) {
+  if (!cache.has(key)) return undefined;
+  const val = cache.get(key);
+  cache.delete(key);
+  cache.set(key, val);
+  return val;
+}
+
+function lruSet(cache, key, val, maxSize) {
+  if (cache.has(key)) {
+    cache.delete(key);
+  } else if (cache.size >= maxSize) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, val);
+  return val;
+}
+
+function scoreDataModelKey(model) {
+  const items = Array.isArray(model.meta?.reviewItems)
+    ? model.meta.reviewItems.map((it) => `${it?.id ?? ''}:${it?.resolved === true ? 1 : 0}:${it?.message ?? ''}`).join(',')
+    : '';
+  return [
+    model.id ?? '',
+    model.title ?? '',
+    mappingCacheKey(model),
+    model.meta?.omrEngine ?? '',
+    model.meta?.lowConfidenceCount ?? '',
+    model.meta?.measureCount ?? '',
+    items,
+  ].join('|');
+}
 
 function tagged(code, message) {
   const err = new Error(message);
@@ -77,15 +116,26 @@ function buildScoreData(songId, options, candidate) {
     throw tagged('SCORE_INVALID_SPEED', '速度倍率必须在 0.25 至 3.0 之间');
   }
   const speed = rawSpeed;
-  const model = candidate || loadScoreRecord(songId);
+  const model = (candidate && typeof candidate === 'object') ? candidate : loadScoreRecord(songId);
+  const solfegeMode = options?.solfegeMode === 'fixed' ? 'fixed' : 'movable';
+  const allowDraft = options?.allowDraft === true;
+  const allowUnmappedDraft = options?.allowUnmappedDraft === true;
+  const cacheKey = (model && typeof model.revision === 'string' && model.revision)
+    ? `${model.id ?? songId ?? ''}|${speed}|${solfegeMode}|${allowDraft ? 1 : 0}|${allowUnmappedDraft ? 1 : 0}|${scoreDataModelKey(model)}`
+    : null;
+  if (cacheKey) {
+    const hit = lruGet(scoreDataCache, cacheKey);
+    if (hit) return { ...hit };
+  }
   const review = scoreReview(model, options);
   const sourceParts = sourceDocOf(model).songs[0].parts;
   const measureNumbers = Array.from({ length: model.meta.measureCount }, (_, index) =>
     sourceParts.find((part) => part.measures[index])?.measures[index].number || String(index + 1));
-  const solfegeMode = options?.solfegeMode === 'fixed' ? 'fixed' : 'movable';
   if (!review.choirReady) {
-    return { songId: model.id, title: model.title, roles: [], speed, measureCount: measureNumbers.length,
+    const draftResult = { songId: model.id, title: model.title, roles: [], speed, measureCount: measureNumbers.length,
       measureNumbers, solfegeMode, ...review };
+    if (cacheKey) lruSet(scoreDataCache, cacheKey, draftResult, MAX_SCORE_DATA_CACHE);
+    return { ...draftResult };
   }
   const plans = ROLES.map((role) => buildImportedPlan(model, role, speed, { allowDraft: review.isDraft, solfegeMode }));
   const parts = (branding.select && branding.select.parts) || [];
@@ -99,7 +149,7 @@ function buildScoreData(songId, options, candidate) {
     };
   });
   const first = plans[0];
-  return {
+  const result = {
     songId: model.id,
     title: model.title,
     roles,
@@ -113,6 +163,8 @@ function buildScoreData(songId, options, candidate) {
     durationSeconds: first.durationSeconds,
     ...review,
   };
+  if (cacheKey) lruSet(scoreDataCache, cacheKey, result, MAX_SCORE_DATA_CACHE);
+  return { ...result };
 }
 
 /** Source-only drafts have no SATB projection. Keep every written non-piano lane. */
@@ -204,7 +256,18 @@ function appendPiano(derivedDoc, sourceSong, sourcePianoIds) {
  */
 function buildFullScoreSource(songId, options, candidate) {
   const opts = options || {};
-  const model = candidate || loadScoreRecord(songId);
+  const model = (candidate && typeof candidate === 'object') ? candidate : loadScoreRecord(songId);
+  const partScopeOpt = opts.partScope === 'source' ? 'source' : 'choir';
+  const solfegeMode = opts.solfegeMode === 'fixed' ? 'fixed' : 'movable';
+  const allowDraft = opts.allowDraft === true;
+  const allowUnmappedDraft = opts.allowUnmappedDraft === true;
+  const cacheKey = (model && typeof model.revision === 'string' && model.revision)
+    ? `${model.id ?? songId ?? ''}|${partScopeOpt}|${solfegeMode}|${allowDraft ? 1 : 0}|${allowUnmappedDraft ? 1 : 0}|${scoreDataModelKey(model)}`
+    : null;
+  if (cacheKey) {
+    const hit = lruGet(fullSourceCache, cacheKey);
+    if (hit) return { ...hit };
+  }
   const review = scoreReview(model, opts);
   let sourceDoc = sourceDocOf(model);
   let derivedDoc = null;
@@ -216,19 +279,18 @@ function buildFullScoreSource(songId, options, candidate) {
     }
   }
   if (review.isDraft) {
-    // 仅标记草稿预览引用，共享原谱缓存仍可供确认后的修订使用。
+    // 仅标记草稿预览引用，共享原谱/派生谱缓存仍可供后续复用。
     sourceDoc = { ...sourceDoc, isDraft: true };
-    if (derivedDoc) derivedDoc.isDraft = true;
+    if (derivedDoc) derivedDoc = { ...derivedDoc, isDraft: true };
   }
-  const partScope = opts.partScope === 'source' || !review.choirReady ? 'source' : 'choir';
-  const solfegeMode = opts.solfegeMode === 'fixed' ? 'fixed' : 'movable';
+  const partScope = partScopeOpt === 'source' || !review.choirReady ? 'source' : 'choir';
   const choirDoc = derivedDoc && review.hasPiano ? appendPiano(derivedDoc, sourceDoc.songs[0], review.pianoPartIds) : derivedDoc;
   const activeDoc = partScope === 'source' ? sourceDoc : choirDoc;
   const pianoPartIds = partScope === 'source' || !review.hasPiano
     ? review.pianoPartIds : choirDoc.songs[0].parts.slice(ROLES.length).map((part) => part.id);
   const srcParts = (sourceDoc.songs[0] && sourceDoc.songs[0].parts) || [];
   const hasExtraParts = srcParts.length !== 4 || srcParts.some((p) => (p.staffCount || 1) > 1);
-  return {
+  const result = {
     songId: model.id,
     title: model.title,
     revision: model.revision,
@@ -243,6 +305,8 @@ function buildFullScoreSource(songId, options, candidate) {
     ...review,
     pianoPartIds,
   };
+  if (cacheKey) lruSet(fullSourceCache, cacheKey, result, MAX_FULL_SOURCE_CACHE);
+  return { ...result };
 }
 
 /**

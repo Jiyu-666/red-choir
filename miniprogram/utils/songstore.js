@@ -10,8 +10,16 @@
 
 const { stageOmr, removeOmr, utf8ByteLength } = require('./omrstore.js');
 const INDEX_KEY = 'songs:index';
+const SUMMARIES_KEY = 'songs:summaries';
+const CACHE_EPOCH_KEY = 'songs:cacheEpoch';
 const SONG_PREFIX = 'song:';
 const STORAGE_LIMIT = 900 * 1024; // 单曲 storage 上限（留余量，总限额 10MB 共享）
+const SONG_CACHE_MAX = 6;
+
+const songCache = new Map();
+let cachedWxRef = null;
+let cachedEpoch = null;
+let epochCounter = 0;
 
 const LICENSE_SOURCES = [
   'user_imported',
@@ -205,6 +213,110 @@ function writeIndex(ids) {
   wx.setStorageSync(INDEX_KEY, ids);
 }
 
+function syncCacheContext() {
+  const wxRef = typeof wx !== 'undefined' ? wx : null;
+  let storedEpoch = '';
+  try {
+    if (wxRef && typeof wxRef.getStorageSync === 'function') {
+      storedEpoch = wxRef.getStorageSync(CACHE_EPOCH_KEY) || '';
+    }
+  } catch (_) {
+    storedEpoch = '';
+  }
+  if (wxRef !== cachedWxRef || (cachedEpoch !== null && storedEpoch !== cachedEpoch)) {
+    songCache.clear();
+    cachedWxRef = wxRef;
+    cachedEpoch = storedEpoch || null;
+  } else if (cachedEpoch === null && storedEpoch) {
+    cachedEpoch = storedEpoch;
+  }
+  return { wxRef, storedEpoch };
+}
+
+function bumpCacheEpoch() {
+  const next = Date.now().toString(36) + '-' + (++epochCounter);
+  wx.setStorageSync(CACHE_EPOCH_KEY, next);
+  cachedWxRef = typeof wx !== 'undefined' ? wx : null;
+  cachedEpoch = next;
+}
+
+function cloneSongModel(model) {
+  if (!model || typeof model !== 'object') return null;
+  const copy = { ...model };
+  if (model.rights && typeof model.rights === 'object') {
+    copy.rights = { ...model.rights };
+  }
+  if (model.meta && typeof model.meta === 'object') {
+    copy.meta = { ...model.meta };
+  }
+  return copy;
+}
+
+function summaryOfModel(model) {
+  if (!model || typeof model !== 'object' || !model.id) return null;
+  const normalized = withNormalizedRights(model);
+  const hasPlayableNotes = typeof normalized.hasPlayableNotes === 'boolean'
+    ? normalized.hasPlayableNotes
+    : (typeof normalized.xml !== 'string' || /<pitch\b/i.test(normalized.xml));
+  const summary = {
+    id: normalized.id,
+    title: normalized.title,
+    revision: normalized.revision,
+    source: normalized.source,
+    hasAmbiguity: Boolean(normalized.hasAmbiguity),
+    hasPlayableNotes,
+    mapping: normalized.mapping ?? null,
+    meta: normalized.meta || {},
+    rights: normalized.rights,
+  };
+  if (normalized.pinnedAt) summary.pinnedAt = normalized.pinnedAt;
+  return summary;
+}
+
+function readSummaries() {
+  try {
+    const raw = wx.getStorageSync(SUMMARIES_KEY);
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...raw } : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function writeSummaries(summaries) {
+  wx.setStorageSync(SUMMARIES_KEY, summaries);
+}
+
+function listSongSummaries() {
+  const ids = readIndex();
+  if (!ids.length) return [];
+  const summaries = readSummaries();
+  let dirty = false;
+  const out = [];
+  for (const id of ids) {
+    const cached = summaries[id];
+    if (cached && typeof cached === 'object') {
+      out.push(withNormalizedRights(cached));
+      continue;
+    }
+    const model = getSong(id);
+    if (model) {
+      const summary = summaryOfModel(model);
+      if (summary) {
+        summaries[id] = summary;
+        dirty = true;
+        out.push(summary);
+      }
+    }
+  }
+  if (dirty) {
+    try {
+      writeSummaries(summaries);
+      bumpCacheEpoch();
+    } catch (_) { /* 只读场景或 mock 缺省 setStorageSync 时忽略回填失败 */ }
+  }
+  return out;
+}
+
 function listSongs() {
   const out = [];
   for (const id of readIndex()) {
@@ -215,15 +327,31 @@ function listSongs() {
 }
 
 function getSong(id) {
+  const { storedEpoch } = syncCacheContext();
+  const cached = songCache.get(id);
+  if (cached) {
+    songCache.delete(id);
+    songCache.set(id, cached);
+    return cloneSongModel(cached);
+  }
   try {
     const raw = wx.getStorageSync(SONG_PREFIX + id);
     if (!raw) return null;
+    let model = null;
     if (raw.fileBacked) {
       const fs = wx.getFileSystemManager();
       const text = fs.readFileSync(raw.path, 'utf8');
-      return withNormalizedRights(JSON.parse(text));
+      model = withNormalizedRights(JSON.parse(text));
+    } else {
+      model = withNormalizedRights(raw.model || null);
     }
-    return withNormalizedRights(raw.model || null);
+    if (model && storedEpoch) {
+      if (songCache.size >= SONG_CACHE_MAX) {
+        songCache.delete(songCache.keys().next().value);
+      }
+      songCache.set(id, model);
+    }
+    return cloneSongModel(model);
   } catch (err) {
     return null;
   }
@@ -239,10 +367,14 @@ function putSong(model, sidecar) {
   const key = SONG_PREFIX + normalizedModel.id;
   const prev = wx.getStorageSync(key);
   const ids = readIndex();
+  const nextIds = ids[ids.length - 1] !== normalizedModel.id
+    ? [...ids.filter((id) => id !== normalizedModel.id), normalizedModel.id]
+    : ids;
   const staged = sidecar && stageOmr(sidecar);
   let path;
   let written = false;
   let indexed = false;
+  songCache.delete(normalizedModel.id);
   try {
     let record = { fileBacked: false, model: normalizedModel };
     if (utf8ByteLength(json) > STORAGE_LIMIT) {
@@ -256,12 +388,13 @@ function putSong(model, sidecar) {
     }
     wx.setStorageSync(key, record);
     written = true;
-    if (ids[ids.length - 1] !== normalizedModel.id) {
-      writeIndex([...ids.filter((id) => id !== normalizedModel.id), normalizedModel.id]);
+    if (nextIds !== ids) {
+      writeIndex(nextIds);
       indexed = true;
     }
     if (staged) staged.commit();
   } catch (error) {
+    songCache.delete(normalizedModel.id);
     staged?.discard();
     try {
       if (written) {
@@ -270,11 +403,35 @@ function putSong(model, sidecar) {
       }
       if (indexed) writeIndex(ids);
     } catch (rollbackError) {
+      try {
+        const summaries = readSummaries();
+        delete summaries[normalizedModel.id];
+        writeSummaries(summaries);
+        bumpCacheEpoch();
+      } catch (_) { /* best-effort */ }
       // The song may still point at the new payload. Preserve both files for recovery.
       throw Object.assign(new Error('Could not roll back song storage'), { code: 'SONG_ROLLBACK_FAILED', cause: rollbackError });
     }
     unlinkSongFile(path);
     throw error;
+  }
+  try {
+    const validIdSet = new Set(nextIds);
+    const summaries = readSummaries();
+    for (const existingId of Object.keys(summaries)) {
+      if (!validIdSet.has(existingId)) delete summaries[existingId];
+    }
+    const summary = summaryOfModel(normalizedModel);
+    if (summary) summaries[normalizedModel.id] = summary;
+    writeSummaries(summaries);
+    bumpCacheEpoch();
+  } catch (_) {
+    try {
+      const summaries = readSummaries();
+      delete summaries[normalizedModel.id];
+      writeSummaries(summaries);
+      bumpCacheEpoch();
+    } catch (__) { /* best-effort */ }
   }
   if (prev?.fileBacked && prev.path !== path) unlinkSongFile(prev.path);
   return normalizedModel.id;
@@ -351,6 +508,7 @@ function unlinkSongFile(path) {
 }
 
 function removeSong(id) {
+  songCache.delete(id);
   try {
     const raw = wx.getStorageSync(SONG_PREFIX + id);
     if (raw && raw.fileBacked) {
@@ -359,11 +517,23 @@ function removeSong(id) {
     wx.removeStorageSync(SONG_PREFIX + id);
   } catch (err) { /* 忽略单项清理失败 */ }
   removeOmr(id);
-  writeIndex(readIndex().filter((x) => x !== id));
+  const nextIds = readIndex().filter((x) => x !== id);
+  writeIndex(nextIds);
+  try {
+    const validIdSet = new Set(nextIds);
+    const summaries = readSummaries();
+    delete summaries[id];
+    for (const existingId of Object.keys(summaries)) {
+      if (!validIdSet.has(existingId)) delete summaries[existingId];
+    }
+    writeSummaries(summaries);
+    bumpCacheEpoch();
+  } catch (_) { /* 忽略摘要清理失败 */ }
 }
 
 module.exports = {
   listSongs,
+  listSongSummaries,
   getSong,
   putSong,
   removeSong,

@@ -353,6 +353,32 @@ function drawSelectedNote(ctx, target, scale, offX, offY) {
   ctx.restore();
 }
 
+const compiledPathsByTracer = new WeakMap(); // traceFn -> Map<d, number[]>
+const MAX_COMPILED_PATHS = 256;
+
+function compileSvgPath(d, traceFn) {
+  let cache = compiledPathsByTracer.get(traceFn);
+  if (!cache) {
+    cache = new Map();
+    compiledPathsByTracer.set(traceFn, cache);
+  }
+  let cmds = cache.get(d);
+  if (cmds) return cmds;
+  cmds = [];
+  traceFn(d, {
+    moveTo(x, y) { cmds.push(0, x, y); },
+    lineTo(x, y) { cmds.push(1, x, y); },
+    bezierCurveTo(x1, y1, x2, y2, x, y) { cmds.push(2, x1, y1, x2, y2, x, y); },
+    closePath() { cmds.push(3); },
+  });
+  if (cache.size >= MAX_COMPILED_PATHS) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(d, cmds);
+  return cmds;
+}
+
 /**
  * 将布局页面树（PageItem）直接绘制到 Canvas 2D（零 wx.loadFontFace 依赖）：
  * SMuFL 记号走 Bravura/BravuraText 预提取轮廓 M/L/C/Z，其余线条/曲线/文本原样绘制。
@@ -364,6 +390,9 @@ function renderPageToCanvas(ctx, page, options) {
   if (!page || !page.root) {
     return { lines: 0, paths: 0, smuflGlyphs: 0, texts: 0, systemsDrawn: 0, systemsSkipped: 0 };
   }
+
+  const hasBezier = typeof ctx.bezierCurveTo === 'function';
+  const hasClose = typeof ctx.closePath === 'function';
 
   const displayScale = Number.isFinite(opts.displayScale) ? opts.displayScale : 1;
   const ptPerUnit = (page.geometry && page.geometry.ptPerUnit) || 1;
@@ -464,44 +493,44 @@ function renderPageToCanvas(ctx, page, options) {
         const table = family === 'Bravura Text' ? core.SMUFL_TEXT_PATHS : core.SMUFL_PATHS;
         const fontSize = (it.font && it.font.size) || 40;
         const gScale = fontSize / 1000;
+        const m0 = m[0], m1 = m[1], m2 = m[2], m3 = m[3], m4 = m[4], m5 = m[5];
         let penX = 0;
         ctx.fillStyle = argbCss(it.color, COLORS.ink);
         for (const ch of it.text) {
-          const outline = table[ch] || core.SMUFL_PATHS[ch] || core.SMUFL_TEXT_PATHS[ch];
+          const outline = (table && table[ch]) || (core.SMUFL_PATHS && core.SMUFL_PATHS[ch]) || (core.SMUFL_TEXT_PATHS && core.SMUFL_TEXT_PATHS[ch]);
           if (outline && outline.d) {
+            const cmds = compileSvgPath(outline.d, core.traceSvgPath);
             ctx.beginPath();
-            core.traceSvgPath(outline.d, {
-              moveTo(gx, gy) {
-                const lx = penX + gx * gScale;
-                const ly = gy * gScale;
-                ctx.moveTo(applyX(m, lx, ly), applyY(m, lx, ly));
-              },
-              lineTo(gx, gy) {
-                const lx = penX + gx * gScale;
-                const ly = gy * gScale;
-                ctx.lineTo(applyX(m, lx, ly), applyY(m, lx, ly));
-              },
-              bezierCurveTo(x1, y1, x2, y2, x, y) {
-                const lx1 = penX + x1 * gScale, ly1 = y1 * gScale;
-                const lx2 = penX + x2 * gScale, ly2 = y2 * gScale;
-                const lx = penX + x * gScale, ly = y * gScale;
-                if (typeof ctx.bezierCurveTo === 'function') {
+            for (let i = 0, len = cmds.length; i < len;) {
+              const op = cmds[i++];
+              if (op === 0) {
+                const lx = penX + cmds[i++] * gScale;
+                const ly = cmds[i++] * gScale;
+                ctx.moveTo(m0 * lx + m2 * ly + m4, m1 * lx + m3 * ly + m5);
+              } else if (op === 1) {
+                const lx = penX + cmds[i++] * gScale;
+                const ly = cmds[i++] * gScale;
+                ctx.lineTo(m0 * lx + m2 * ly + m4, m1 * lx + m3 * ly + m5);
+              } else if (op === 2) {
+                const lx1 = penX + cmds[i++] * gScale;
+                const ly1 = cmds[i++] * gScale;
+                const lx2 = penX + cmds[i++] * gScale;
+                const ly2 = cmds[i++] * gScale;
+                const lx = penX + cmds[i++] * gScale;
+                const ly = cmds[i++] * gScale;
+                if (hasBezier) {
                   ctx.bezierCurveTo(
-                    applyX(m, lx1, ly1),
-                    applyY(m, lx1, ly1),
-                    applyX(m, lx2, ly2),
-                    applyY(m, lx2, ly2),
-                    applyX(m, lx, ly),
-                    applyY(m, lx, ly),
+                    m0 * lx1 + m2 * ly1 + m4, m1 * lx1 + m3 * ly1 + m5,
+                    m0 * lx2 + m2 * ly2 + m4, m1 * lx2 + m3 * ly2 + m5,
+                    m0 * lx + m2 * ly + m4, m1 * lx + m3 * ly + m5,
                   );
                 } else {
-                  ctx.lineTo(applyX(m, lx, ly), applyY(m, lx, ly));
+                  ctx.lineTo(m0 * lx + m2 * ly + m4, m1 * lx + m3 * ly + m5);
                 }
-              },
-              closePath() {
-                if (typeof ctx.closePath === 'function') ctx.closePath();
-              },
-            });
+              } else if (op === 3) {
+                if (hasClose) ctx.closePath();
+              }
+            }
             ctx.fill();
             stats.smuflGlyphs += 1;
           }

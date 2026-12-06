@@ -619,7 +619,11 @@ const practice = {
         const songId = options && options.songId;
 
         const imported = !!songId && songId.indexOf('imp-') === 0;
-        const model = imported ? getSong(songId) : getDemoSongById(songId);
+        const model = (this.model && (this.model.id === songId || (!songId && this.model.id === this.data.songId)))
+            ? this.model
+            : (this._loadedModel && (this._loadedModel.id === songId || (!songId && this._loadedModel.id === this.data.songId)))
+                ? this._loadedModel
+                : (imported ? getSong(songId) : getDemoSongById(songId));
         if (!model) {
             this.setData({
                 phase: 'unsupported',
@@ -669,7 +673,7 @@ const practice = {
 
         let basePlan;
         try {
-            basePlan = buildImportedPlan(model, role, 1, this.planOptions);
+            basePlan = this.getCachedRolePlan(role, 1, model);
         } catch (err) {
             const msg = (practiceText.planFailed || '') + (err && err.message ? '：' + err.message : '');
             this.setData({
@@ -700,7 +704,7 @@ const practice = {
         const initialSpeed = this.practiceAudio.speedForBpm(bpmDefault, this.bpm);
         try {
             this.plan = Math.abs(initialSpeed - 1) > 1e-6
-                ? buildImportedPlan(this.model, role, initialSpeed, this.planOptions)
+                ? this.getCachedRolePlan(role, initialSpeed)
                 : basePlan;
         } catch (err) {
             this.plan = basePlan;
@@ -711,8 +715,18 @@ const practice = {
         this.beatsPerMeasure = this.plan.beatsPerMeasure;
         this.measureCount = this.plan.measureCount || this.plan.measures.length;
         this.firstPitch = this.plan.firstPitch;
-        this.engine = this.createSessionEngine(this.practiceAudio, 'practice');
-        this.piano = this.practiceAudio.createPianoPlayer(this.engine);
+        if (this._sharedEngine?.available) {
+            this.engine = this._sharedEngine;
+            this.piano = this._sharedPiano || this.practiceAudio.createPianoPlayer(this.engine);
+            this._sharedEngine = null;
+            this._sharedPiano = null;
+        } else {
+            this._sharedEngine?.close?.();
+            this._sharedEngine = null;
+            this._sharedPiano = null;
+            this.engine = this.createSessionEngine(this.practiceAudio, 'practice');
+            this.piano = this.practiceAudio.createPianoPlayer(this.engine);
+        }
         this.analyzer = new this.practiceScoring.WindowedPitchAnalyzer(this.practiceScoring.REQUEST_SAMPLE_RATE);
         this.recorder = null; // 懒创建：仅在用户点击「开始练唱」后初始化
         this.clicks = this.plan.clicks;
@@ -771,7 +785,7 @@ const practice = {
         if (!this.plan.notes.length) notices.push(practiceText.emptyRole || '');
         if (options?.mixMode === 'piano' && !hasPiano) notices.push(practiceText.pianoUnavailable);
         const notice = notices.filter(Boolean).join(' ');
-        this.mixedViewportWidth = this.data.viewportWidth;
+        this.mixedViewportWidth = this.data.viewportWidth || readViewport().width;
         const mixedViewportHeight = this.data.viewportHeight;
         const solfegeMode = options?.solfegeMode === 'fixed' ? 'fixed' : 'movable';
 
@@ -821,6 +835,47 @@ const practice = {
         this.syncCalibrationFromStorage();
         this.refreshBookmarks();
         this.relayoutMixedScore();
+        this.schedulePianoPrewarm();
+    },
+
+    schedulePianoPrewarm() {
+        if (this._prewarmTimer != null) {
+            clearTimeout(this._prewarmTimer);
+            this._prewarmTimer = null;
+        }
+        const piano = this.piano;
+        const engine = this.engine;
+        const plan = this.plan;
+        const gen = this._sessionGen;
+        if (!piano?.supported?.() || typeof piano.prepare !== 'function' || !engine?.available || !plan?.notes?.length) return;
+        this._prewarmTimer = setTimeout(() => {
+            this._prewarmTimer = null;
+            if (this._unloaded || this._pageHidden || this.data.mode !== 'practice'
+                || gen !== this._sessionGen || piano !== this.piano || engine !== this.engine
+                || !engine.available || !piano.supported?.()) return;
+            const seen = new Set();
+            const notes = [];
+            for (const n of plan.notes) {
+                if (Number.isFinite(n?.pitch) && !seen.has(n.pitch)) {
+                    seen.add(n.pitch);
+                    notes.push({ pitch: n.pitch });
+                }
+            }
+            const acc = this._planCache?.accompanimentBySpeed?.get(plan.speed);
+            if (acc?.notes?.length) {
+                for (const n of acc.notes) {
+                    if (Number.isFinite(n?.pitch) && !seen.has(n.pitch)) {
+                        seen.add(n.pitch);
+                        notes.push({ pitch: n.pitch });
+                    }
+                }
+            }
+            if (!notes.length) return;
+            try {
+                Promise.resolve(piano.prepare(notes)).catch(() => {});
+            } catch (_) { /* 预热失败静默忽略 */ }
+        }, 80);
+        this._prewarmTimer?.unref?.();
     },
 
     relayoutMixedScore() {
@@ -890,11 +945,12 @@ const practice = {
                             this.setMixedFallback();
                             return;
                         }
-                        const widthChanged = this.mixedViewportWidth !== item.width;
-                        this.mixedViewportWidth = item.width;
+                        const widthChanged = Math.abs(item.width - (this.mixedViewportWidth || 0)) >= 2;
+                        if (widthChanged) this.mixedViewportWidth = item.width;
+                        const canvasWidth = widthChanged ? item.width : (this.mixedViewportWidth || item.width);
                         this.scoreCanvas = item.node;
                         this.canvasRect = item;
-                        this.resizeCanvasBackingStore(ctx, item.width);
+                        this.resizeCanvasBackingStore(ctx, canvasWidth);
                         this.mixedCtx = ctx;
                         this._lastCanvasKey = '';
                         if (widthChanged) this.relayoutMixedScore();
@@ -1185,6 +1241,7 @@ const practice = {
     },
 
     clearTimers() {
+        if (this._prewarmTimer != null) { clearTimeout(this._prewarmTimer); this._prewarmTimer = null; }
         if (this._settleTimer != null) { clearTimeout(this._settleTimer); this._settleTimer = null; }
         this._waitingSettle = false;
         this._settleCallback = null;
@@ -1195,6 +1252,50 @@ const practice = {
         this.clearRouteTimer();
     },
 
+    ensurePlanCache(model = this.model) {
+        if (!model) return null;
+        const semitoneTranspose = this.data?.semitoneTranspose || 0;
+        const allowDraft = Boolean(this.planOptions?.allowDraft);
+        const bindings = model.mapping?.bindings;
+        const mappingKey = (model.mapping?.revision || '') + ':' + (Array.isArray(bindings)
+            ? bindings.map((b) => (b ? `${b.role}:${b.partId}:${b.staff}:${b.voice}:${b.allowUnison ? 1 : 0}` : '')).join(',')
+            : '');
+        const revision = model.revision || model.id || '';
+        const cache = this._planCache;
+        if (cache && cache.model === model && cache.revision === revision
+            && cache.mappingKey === mappingKey && cache.semitoneTranspose === semitoneTranspose
+            && cache.allowDraft === allowDraft) {
+            return cache;
+        }
+        this._planCache = {
+            model,
+            revision,
+            mappingKey,
+            semitoneTranspose,
+            allowDraft,
+            rolesBySpeed: new Map(),
+            accompanimentBySpeed: new Map(),
+        };
+        return this._planCache;
+    },
+
+    getCachedRolePlan(role, speed, model = this.model) {
+        const cache = this.ensurePlanCache(model);
+        const key = `${speed}|${role}`;
+        if (cache && cache.rolesBySpeed.has(key)) return cache.rolesBySpeed.get(key);
+        const plan = buildImportedPlan(model, role, speed, this.planOptions);
+        if (cache) cache.rolesBySpeed.set(key, plan);
+        return plan;
+    },
+
+    getCachedAccompanimentPlan(speed, model = this.model) {
+        const cache = this.ensurePlanCache(model);
+        if (cache && cache.accompanimentBySpeed.has(speed)) return cache.accompanimentBySpeed.get(speed);
+        const plan = buildAccompanimentPlan(model, { speed, semitoneTranspose: this.data.semitoneTranspose });
+        if (cache) cache.accompanimentBySpeed.set(speed, plan);
+        return plan;
+    },
+
     /** BPM 变化 → 重建整份计划（时间线、拍秒、节拍点），练唱与节拍器永远同源。 */
     rebuildPlan() {
         if (!this.model || !this.role) return;
@@ -1202,10 +1303,10 @@ const practice = {
         this.bpm = this.practiceAudio.clampPracticeBpm(this.bpmDefault, this.bpm);
         const speed = this.practiceAudio.speedForBpm(this.bpmDefault, this.bpm);
         const { semitoneTranspose } = this.data;
-        if (this.plan?.speed !== speed || this.plan.semitoneTranspose !== semitoneTranspose) {
+        if (this.plan?.role !== this.role || this.plan?.speed !== speed || this.plan.semitoneTranspose !== semitoneTranspose) {
             if (this.plan) this.stopPreview();
             this.planOptions = { ...this.planOptions, semitoneTranspose };
-            this.plan = buildImportedPlan(this.model, this.role, speed, this.planOptions);
+            this.plan = this.getCachedRolePlan(this.role, speed);
         }
         this.tempoClock = new TempoClock(this.plan.tempos, 1);
         this.firstPitch = this.plan.firstPitch;
@@ -1319,7 +1420,7 @@ const practice = {
         const rolePlans = { [this.role]: plan };
         if (this.data.customMixActive || this.data.mixMode === 'lead' || this.data.mixMode === 'full') {
             for (const role of VALID_ROLES) {
-                if (role !== this.role) rolePlans[role] = buildImportedPlan(this.model, role, plan.speed, this.planOptions);
+                if (role !== this.role) rolePlans[role] = this.getCachedRolePlan(role, plan.speed);
             }
         }
         return this.scoreModules.mixer.buildMixSchedule({
@@ -1460,7 +1561,7 @@ const practice = {
             this.setData({ audioSessionNotice: '' });
 
             const accompaniment = this.data.hasPiano && (this.data.customMixActive || this.data.mixMode !== 'solo' || this.data.pianoOn)
-                ? buildAccompanimentPlan(this.model, { speed: plan.speed, semitoneTranspose: this.data.semitoneTranspose }) : null;
+                ? this.getCachedAccompanimentPlan(plan.speed) : null;
             const mix = this.mixSchedule(plan, accompaniment, this.playbackRange());
             const { window } = mix;
             const hasClicks = this.data.metronomeOn && this.clicks.some(({ seconds }) =>
@@ -1654,6 +1755,7 @@ const practice = {
         this.demo = demo;
         this.attempt += 1;
         this._attemptStartedAtMs = Date.now();
+        this._lastLiveUiAt = 0;
         this._lastRecorderGap = null;
         this.analyzer = new this.practiceScoring.WindowedPitchAnalyzer(this.practiceScoring.REQUEST_SAMPLE_RATE);
 
@@ -1697,7 +1799,7 @@ const practice = {
             const current = () => gen === this._sessionGen && !this._unloaded && !this._pageHidden
                 && (startToken === undefined || this._startToken === startToken) && piano === this.piano;
             try {
-                const accompaniment = buildAccompanimentPlan(this.model, { speed: plan.speed, semitoneTranspose: this.data.semitoneTranspose });
+                const accompaniment = this.getCachedAccompanimentPlan(plan.speed);
                 const mix = !customMix && this.data.mixMode === 'solo' ? null : this.mixSchedule(plan, accompaniment, range);
                 const notes = mix ? mix.events.map(({ note }) => note) : [...plan.notes, ...(accompaniment?.notes || [])];
                 if (mix && cuePitch !== null) notes.push({ pitch: cuePitch });
@@ -2079,7 +2181,11 @@ const practice = {
         }
 
         const measureChanged = activeMeasureIndex !== this.data.activeMeasureIndex;
-        this.setData({
+        const rawPct = this.plan.durationSeconds > 0
+            ? Math.min(100, Math.max(0, (seconds / this.plan.durationSeconds) * 100))
+            : 0;
+        const progress = Math.round(rawPct * 2) / 2;
+        const next = {
             currentNoteKey: note ? note.key : '',
             activeRestKey,
             activeMeasureIndex,
@@ -2088,8 +2194,17 @@ const practice = {
             currentBeat,
             currentBpm,
             inRest: !note && !!rest,
-            progress: Math.min(100, Math.max(0, (seconds / this.plan.durationSeconds) * 100)),
-        });
+            progress,
+        };
+        const patch = {};
+        let changed = false;
+        for (const key of Object.keys(next)) {
+            if (this.data[key] !== next[key]) {
+                patch[key] = next[key];
+                changed = true;
+            }
+        }
+        if (changed) this.setData(patch);
         if (measureChanged) this.syncMixedScore();
     },
 
@@ -2189,12 +2304,20 @@ const practice = {
         };
         const shown = map[live.state] || { t: '', k: 'neutral' };
         const cents = live.cents === undefined ? 0 : Math.max(-100, Math.min(100, live.cents));
-        this.setData({
-            statusText: shown.t,
-            statusKind: shown.k,
-            centsOffset: (cents + 100) / 2,
-            currentNoteKey: live.key || this.data.currentNoteKey,
-        });
+        const statusKind = shown.k;
+        const statusText = shown.t;
+        const centsOffset = Math.round((cents + 100) / 2);
+        const currentNoteKey = live.key || this.data.currentNoteKey;
+        const now = Date.now();
+        const kindChanged = statusKind !== this.data.statusKind;
+        if (!kindChanged && now - (this._lastLiveUiAt || 0) < 100) return;
+        this._lastLiveUiAt = now;
+        const patch = {};
+        if (this.data.statusText !== statusText) patch.statusText = statusText;
+        if (kindChanged) patch.statusKind = statusKind;
+        if (this.data.centsOffset !== centsOffset) patch.centsOffset = centsOffset;
+        if (this.data.currentNoteKey !== currentNoteKey) patch.currentNoteKey = currentNoteKey;
+        if (Object.keys(patch).length) this.setData(patch);
     },
 
     handleMicFailure() {
@@ -2715,7 +2838,23 @@ Page({
     this.canvasNotice = '';
     this.fullSource = null;
     this.fullLayout = null;
-    this.legacyLayout = null;
+    if (!this._legacyLayoutAccessorInstalled) {
+      this._legacyLayoutAccessorInstalled = true;
+      Object.defineProperty(this, 'legacyLayout', {
+        configurable: true,
+        enumerable: true,
+        get() {
+          if (!this._legacyLayout && this.scoreData) {
+            this._legacyLayout = this.layoutLegacyView(this.scoreData, this.highlightRole);
+          }
+          return this._legacyLayout || null;
+        },
+        set(val) {
+          this._legacyLayout = val || null;
+        },
+      });
+    }
+    this._legacyLayout = null;
     this.lastExportedPdfPath = '';
     this.pdfViewVersion = 0;
     this.pageHidden = false;
@@ -2757,9 +2896,13 @@ Page({
       wx.setNavigationBarTitle({ title: this.data.workbench.title });
     } catch (err) { /* 宿主无该接口时忽略 */ }
 
-    let data;
+    let data = null;
+    let loadedModel = null;
+    const isPracticeMode = this.data.mode === 'practice';
     try {
       const model = loadScoreRecord(opts.songId);
+      loadedModel = model;
+      this._loadedModel = model;
       this.unisonDraft = isUnconfirmedUnisonDraft(model);
       const stale = Boolean(
         model.revision && model.mapping && model.mapping.revision && model.mapping.revision !== model.revision,
@@ -2784,7 +2927,14 @@ Page({
           });
         }
       }
-      data = buildScoreData(opts.songId, { allowDraft: isDraft, allowUnmappedDraft: true, solfegeMode: this.data.solfegeMode });
+      if (isPracticeMode) {
+        this.fullSource = buildFullScoreSource(opts.songId, {
+          partScope: this.data.partScope, allowDraft: isDraft, allowUnmappedDraft: true,
+          solfegeMode: this.data.solfegeMode,
+        }, model);
+      } else {
+        data = buildScoreData(opts.songId, { allowDraft: isDraft, allowUnmappedDraft: true, solfegeMode: this.data.solfegeMode }, model);
+      }
     } catch (err) {
       const detail = err && err.code === 'SCORE_MAPPING_REQUIRED'
         ? ui.pendingMapping
@@ -2796,40 +2946,74 @@ Page({
       return;
     }
     this.scoreData = data;
-    this.setData({ songId: data.songId });
-    try {
-      this.fullSource = buildFullScoreSource(opts.songId, {
-        partScope: this.data.partScope, allowDraft: this.data.isDraft, allowUnmappedDraft: true,
-        solfegeMode: this.data.solfegeMode,
-      });
-    } catch (err) {
-      this.fullSource = null;
+    const resolvedSongId = data ? data.songId : this.fullSource.songId;
+    this.setData({ songId: resolvedSongId });
+    if (!isPracticeMode) {
+      try {
+        this.fullSource = buildFullScoreSource(opts.songId, {
+          partScope: this.data.partScope, allowDraft: this.data.isDraft, allowUnmappedDraft: true,
+          solfegeMode: this.data.solfegeMode,
+        }, loadedModel);
+      } catch (err) {
+        this.fullSource = null;
+      }
     }
     const resolvedRole = resolveDefaultRole(opts);
     const preferredRole = VALID_ROLES.includes(resolvedRole) ? resolvedRole : 'S';
-    const practiceParts = data.roles.filter((part) => part.notes.length || (this.data.mode === 'practice' && part.role === preferredRole))
-      .map(({ role }) => ({ role, label: formatRoleName(branding, role) }));
+    let practiceParts;
+    let measureCount;
+    let measureNumbers;
+    let title;
+    let choirReady;
+    let hasPiano;
+    if (data) {
+      practiceParts = data.roles.filter((part) => part.notes.length || (isPracticeMode && part.role === preferredRole))
+        .map(({ role }) => ({ role, label: formatRoleName(branding, role) }));
+      measureCount = data.measureCount;
+      measureNumbers = data.measureNumbers;
+      title = data.title;
+      choirReady = data.choirReady;
+      hasPiano = this.fullSource?.hasPiano ?? data.hasPiano;
+    } else {
+      const sourceParts = this.fullSource.sourceDoc?.songs?.[0]?.parts || [];
+      const rawMeasureCount = loadedModel.meta?.measureCount ?? sourceParts[0]?.measures?.length ?? 0;
+      measureNumbers = Array.from({ length: rawMeasureCount }, (_, index) =>
+        sourceParts.find((part) => part.measures[index])?.measures[index].number || String(index + 1));
+      measureCount = rawMeasureCount;
+      title = this.fullSource.title;
+      choirReady = this.fullSource.choirReady;
+      hasPiano = this.fullSource.hasPiano;
+      const derivedParts = choirReady ? (this.fullSource.derivedDoc?.songs?.[0]?.parts || []) : [];
+      practiceParts = choirReady
+        ? VALID_ROLES.filter((role, idx) => {
+          const part = derivedParts[idx];
+          const hasNotes = Boolean(part?.measures?.some((m) => m.elements?.some((el) => el.kind === 'chord' && el.notes?.length)));
+          return hasNotes || (isPracticeMode && role === preferredRole);
+        }).map((role) => ({ role, label: formatRoleName(branding, role) }))
+        : [];
+    }
+    this._measureNumbers = measureNumbers;
     const practicePartIndex = Math.max(0, practiceParts.findIndex((part) => part.role === preferredRole));
     this.highlightRole = practiceParts[practicePartIndex]?.role || '';
     this.setData({
-      title: data.title,
-      measureCount: data.measureCount,
-      partScope: data.choirReady ? this.fullSource?.partScope || this.data.partScope : 'source',
-      choirReady: data.choirReady,
+      title,
+      measureCount,
+      partScope: choirReady ? this.fullSource?.partScope || this.data.partScope : 'source',
+      choirReady,
       practiceParts,
       practicePartIndex,
       hasExtraParts: !!(this.fullSource && this.fullSource.hasExtraParts),
-      hasPiano: this.fullSource?.hasPiano ?? data.hasPiano,
-      mixMode: MIX_MODES.includes(opts.mixMode) && (opts.mixMode !== 'piano' || data.hasPiano) ? opts.mixMode : data.choirReady ? 'lead' : 'full',
+      hasPiano,
+      mixMode: MIX_MODES.includes(opts.mixMode) && (opts.mixMode !== 'piano' || hasPiano) ? opts.mixMode : choirReady ? 'lead' : 'full',
       mixOptions: ['Solo', 'Lead', 'Full', 'Piano'].map((key, i) => ({ mode: MIX_MODES[i], label: ui['mix' + key] })),
-      startMeasureNumber: data.measureNumbers[0] || '1',
+      startMeasureNumber: measureNumbers[0] || '1',
       reportReasonOptions: ui.reportReasons || ZH_UI.reportReasons,
     });
     this.setData({ mixChannels: this.presetMixChannels() });
-    this.refreshRightsState(this.getCurrentScoreModel());
+    this.refreshRightsState(loadedModel);
 
     this.refreshBookmarks();
-    if (this.data.mode === 'practice') return;
+    if (isPracticeMode) return;
     this.applyViewEntry(opts);
     this.relayout();
     if (this.startMeasureChosen) this.followScoreMeasure(this.selectedPrintedIndex(), true);
@@ -2894,19 +3078,20 @@ Page({
     this.lastExportedPdfPath = '';
     if (this.data.exportedPdfPath) this.setData({ exportedPdfPath: '', exportNotice: '' });
     const ui = this.data.ui || (this.data.branding && this.data.branding.scorePage) || {};
-    const legacy = prepared?.legacy || this.layoutLegacyView(this.scoreData, this.highlightRole);
+    const core = getScoreCoreSync();
+    const needFallbackPayload = this.data.fallback || this.data.view === 'jianpu';
+    let legacy = prepared?.legacy || ((needFallbackPayload || !core || !this.fullSource) ? this.layoutLegacyView(this.scoreData, this.highlightRole) : null);
     this.legacyLayout = legacy;
     this.fullLayout = null;
 
-    let contentHeight = Math.ceil(legacy.contentHeight);
-    let systemCount = legacy.systems.length;
+    let contentHeight = legacy ? Math.ceil(legacy.contentHeight) : 0;
+    let systemCount = legacy ? legacy.systems.length : 0;
     let pageCount = 1;
     let pageIndex = 0;
     let scrollTopPx = this.scrollTop;
-    let violations = legacy.violations.length;
+    let violations = legacy ? legacy.violations.length : 0;
     let fullLayoutError = '';
 
-    const core = getScoreCoreSync();
     if (prepared?.full || (core && this.fullSource)) {
       try {
         const full = prepared?.full || this.layoutFullView(this.fullSource, this.highlightRole);
@@ -2934,12 +3119,20 @@ Page({
         violations = (full.violations || []).length;
       } catch (err) {
         this.fullLayout = null;
+        if (!legacy) {
+          legacy = this.layoutLegacyView(this.scoreData, this.highlightRole);
+          this.legacyLayout = legacy;
+          contentHeight = Math.ceil(legacy.contentHeight);
+          systemCount = legacy.systems.length;
+          violations = legacy.violations.length;
+        }
         fullLayoutError = (ui.layoutFallbackWarning || '五线谱全量排版异常，已临时降级为简略视图')
           + (err && err.message ? '：' + err.message : '');
       }
     }
 
-    const hasNotes = legacy.columns.length > 0 || (!this.data.choirReady && !!this.fullLayout);
+    const hasNotes = (legacy ? legacy.columns.length > 0 : false)
+      || (this.fullLayout ? (this.fullLayout.noteHitTargets?.some((list) => list.length > 0) || !this.data.choirReady) : false);
     const layoutNotice = fullLayoutError
       || (violations
         ? (ui.overlapWarning || '')
@@ -2949,11 +3142,11 @@ Page({
       contentHeight,
       scaledContentHeight: Math.ceil(contentHeight * this.zoomScale),
       systemCount,
-      columnCount: legacy.columns.length,
+      columnCount: legacy ? legacy.columns.length : 0,
       pageCount,
       pageIndex,
       violations,
-      fallbackSystems: buildFallbackSystems(legacy, this.fullSource, this.data.showPiano),
+      fallbackSystems: needFallbackPayload ? buildFallbackSystems(legacy, this.fullSource, this.data.showPiano) : [],
       layoutNotice,
     });
     this.clampViewport(false);
@@ -3008,13 +3201,26 @@ Page({
     this._scorePan?.cancel();
     this.releaseCanvas();
     this.canvasNotice = reason;
-    this.setData({ fallback: true, canvasFallback: true, mixedFallback: true, visibleInfo: '' });
+    const patch = { fallback: true, canvasFallback: true, mixedFallback: true, visibleInfo: '' };
+    if (this.scoreData && (!this.legacyLayout || !this.data.fallbackSystems?.length)) {
+      const legacy = this.legacyLayout || this.layoutLegacyView(this.scoreData, this.highlightRole);
+      this.legacyLayout = legacy;
+      patch.columnCount = legacy.columns.length;
+      patch.fallbackSystems = buildFallbackSystems(legacy, this.fullSource, this.data.showPiano);
+      if (!this.fullLayout) {
+        patch.contentHeight = Math.ceil(legacy.contentHeight);
+        patch.scaledContentHeight = Math.ceil(patch.contentHeight * this.zoomScale);
+        patch.systemCount = legacy.systems.length;
+        patch.violations = legacy.violations.length;
+      }
+    }
+    this.setData(patch);
     this.refreshNotice();
   },
 
   /** Draw the current page or the visible part of the long score. */
   draw(updateInfo = true) {
-    if (!this.ctx || (!this.fullLayout && !this.legacyLayout)) return;
+    if (!this.ctx || (!this.fullLayout && !this._legacyLayout)) return;
     try {
       if (this.fullLayout) {
         const measures = this.loopIsOccurrence ? this.bookmarkMeasures() : null;
@@ -3067,8 +3273,8 @@ Page({
     if (this._scrollView.isEcho(next) || this._scorePan.active || next === this.scrollTop) return;
     this.pauseScoreFollow();
     this.scrollTop = next;
-    this.draw();
-    this.syncScoreBrowse();
+    this.draw(false);
+    this.syncScoreBrowse(false, true);
   },
 
   syncScoreBrowse(syncScroll = false, throttle = false) {
@@ -3078,8 +3284,10 @@ Page({
     this._scoreBrowseUpdatedAt = now;
     const top = Math.round(this.scrollTop);
     const patch = { sliderTop: top, browseMeasure: visibleMeasureNumberAt(this.fullLayout, this.data.viewportWidth * this.zoomScale,
-      top, this.scoreData?.measureNumbers[0] || '1') };
-    if (this._scoreVisibleInfo !== undefined) patch.visibleInfo = this._scoreVisibleInfo;
+      top, this.scoreData?.measureNumbers[0] || this._measureNumbers?.[0] || '1') };
+    if (this._scoreVisibleInfo !== undefined && this._scoreVisibleInfo !== this.data.visibleInfo) {
+      patch.visibleInfo = this._scoreVisibleInfo;
+    }
     if (syncScroll) this._scrollView.write(top, patch);
     else this.setData(patch);
   },
@@ -3190,10 +3398,12 @@ Page({
 
   handleSolfegeChange(event) {
     const mode = event?.currentTarget?.dataset?.mode;
-    if (this.data.settingsLocked || !this.scoreData || (mode !== 'movable' && mode !== 'fixed') || mode === this.data.solfegeMode) return;
-    this.scoreData = buildScoreData(this.data.songId, {
-      allowDraft: this.data.isDraft, allowUnmappedDraft: true, solfegeMode: mode,
-    });
+    if (this.data.settingsLocked || (!this.scoreData && this.data.mode !== 'practice') || (mode !== 'movable' && mode !== 'fixed') || mode === this.data.solfegeMode) return;
+    if (this.scoreData || this.data.mode !== 'practice') {
+      this.scoreData = buildScoreData(this.data.songId, {
+        allowDraft: this.data.isDraft, allowUnmappedDraft: true, solfegeMode: mode,
+      }, this.model || this._loadedModel);
+    }
     if (this.fullSource) this.fullSource = { ...this.fullSource, solfegeMode: mode };
     if (this.data.mode === 'practice') return this.handleMixedSolfege(event);
     this.setData({ solfegeMode: mode });
@@ -3247,6 +3457,10 @@ Page({
       this.plan = null;
       this.setData({ roleName: formatRoleName(this.data.branding, part.role) });
       this.rebuildPlan();
+      if (this.data.displayScope === 'all' && this.fullLayout && this.data.scoreViewMode !== 'jianpu' && !this.data.mixedFallback) {
+        this._lastCanvasKey = '';
+        return this.drawMixedScore();
+      }
       return this.relayoutMixedScore();
     }
     if (this.data.displayScope === 'single') this.relayout();
@@ -3545,6 +3759,8 @@ Page({
         partScope: this.fullSource.partScope, hasExtraParts: this.fullSource.hasExtraParts, hasPiano: this.fullSource.hasPiano });
       if (!this.data.customMixActive) this.setData({ mixChannels: this.presetMixChannels() });
       this.refreshBookmarks();
+      this._planCache = null;
+      this._loadedModel = result.model;
       if (this.data.mode === 'practice') {
         this.model = result.model;
         this.planOptions = { allowDraft: isDraft, semitoneTranspose: this.data.semitoneTranspose };
@@ -3596,8 +3812,8 @@ Page({
       }
     };
     engine.onSessionEvent({
-      stopRecording: mode === 'practice' ? () => this.stopSessionRecording() : undefined,
-      onPause: () => this.pauseSession(mode),
+      stopRecording: () => { if (this.data.mode === 'practice') this.stopSessionRecording(); },
+      onPause: () => this.pauseSession(this.data.mode),
       onInvalidate: syncCalibration,
       onInterruptionEnd: syncCalibration,
     });
@@ -4119,6 +4335,8 @@ Page({
     this.pdfViewVersion++;
     this.stopReference();
     this.referenceEngine?.close();
+    this._sharedEngine?.close?.();
+    this._sharedEngine = this._sharedPiano = null;
   },
 
   getCurrentScoreModel() {
@@ -4669,7 +4887,12 @@ Page({
       }
       const options = this.practiceEntry(range);
       this.stopReference();
-      this.referenceEngine?.close();
+      if (this.referenceEngine?.available) {
+        this._sharedEngine = this.referenceEngine;
+        this._sharedPiano = this.referencePiano;
+      } else {
+        this.referenceEngine?.close();
+      }
       this.referenceEngine = this.referencePiano = null;
       this.mixedScrollTop = this.scrollTop;
       this.releaseCanvas();
@@ -4679,10 +4902,33 @@ Page({
     }
     this._sessionGen = (this._sessionGen || 0) + 1;
     this._finishPracticeSetup = null;
-    if (this.practiceAudio) this.releaseResources(true, true);
+    if (this.practiceAudio) {
+      if (this.engine?.available && (!this.piano || typeof this.piano.ensureLoaded === 'function')) {
+        const keptEngine = this.engine;
+        const keptPiano = this.piano;
+        this.stopSessionRecording();
+        this.releaseResources(true, false, true);
+        this.referenceEngine = keptEngine;
+        this.referencePiano = keptPiano;
+        this.engine = this.piano = null;
+      } else {
+        this.releaseResources(true, true);
+      }
+    }
     this._pageHidden = false;
     this.scrollTop = this.mixedScrollTop;
     this.releaseCanvas();
+    if (!this.scoreData) {
+      try {
+        this.scoreData = buildScoreData(this.data.songId, {
+          allowDraft: this.data.isDraft,
+          allowUnmappedDraft: true,
+          solfegeMode: this.data.solfegeMode,
+        }, this.model || this._loadedModel);
+      } catch (_) {
+        this.scoreData = null;
+      }
+    }
     if (this.plan) {
       this.startMeasureChosen = this.data.startMeasureIndex > 0;
       this.startIsOccurrence = this.loopIsOccurrence = true;
@@ -4873,9 +5119,9 @@ Page({
     if (source === this._bookmarkSource && (!practiceMeasures || practiceMeasures === this._bookmarkPlan)) {
       return this._bookmarkMeasures;
     }
-    if (!this.scoreData || !source) return [];
+    if ((!this.scoreData && !practiceMeasures) || !source) return [];
     try {
-      const measures = practiceMeasures || this.scoreData.measures || buildSourcePlayback(loadScoreRecord(source.songId), 1).measures;
+      const measures = practiceMeasures || this.scoreData?.measures || buildSourcePlayback(loadScoreRecord(source.songId), 1).measures;
       const parts = source.sourceDoc.songs[0].parts;
       const sourceIds = new Map();
       this._bookmarkMeasures = measures.map((measure, occurrenceIndex) => {
@@ -4920,9 +5166,14 @@ Page({
   refreshBookmarks() {
     const { songId, workbench } = this.data;
     if (!songId || !workbench) return;
+    const list = listBookmarks(songId);
+    if (!list.length) {
+      if (this.data.bookmarks.length) this.setData({ bookmarks: [] });
+      return;
+    }
     const measures = this.bookmarkMeasures();
     const revision = this.fullSource?.revision;
-    this.setData({ bookmarks: listBookmarks(songId).map((bookmark) => {
+    this.setData({ bookmarks: list.map((bookmark) => {
       const resolved = resolveBookmarkForScore(bookmark, revision, measures);
       return { ...bookmark, stale: resolved.stale, warning: this.isEn && resolved.stale ? workbench.bookmarkStale : resolved.warning };
     }) });
@@ -4942,7 +5193,7 @@ Page({
     const measureIndex0 = measure.measure - 1;
     const saved = addBookmark({ songId: this.data.songId, revision: this.fullSource?.revision,
       occurrenceIndex: index, sourceMeasureId: sourceMeasureIdOf(measure, index), measureIndex0,
-      measureNumber: this.scoreData?.measureNumbers[measureIndex0] || measure.measure,
+      measureNumber: this.scoreData?.measureNumbers[measureIndex0] || this._measureNumbers?.[measureIndex0] || measure.measureNumber || measure.measure,
       measureCount: measures.length,
       partRole: mode === 'practice' ? this.role : this.highlightRole, label: event?.detail?.label });
     if (!saved) wx.showToast?.({ title: workbench.bookmarkSaveFailed, icon: 'none' });

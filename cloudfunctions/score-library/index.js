@@ -25,7 +25,10 @@ const ENV_ID = EXPECTED_ENV;
 const INLINE_LIMIT = 450 * 1024;
 const FILE_LIMIT = 2 * 1024 * 1024;
 const MAX_COMPRESSED_BYTES = 650 * 1024;
+const TRANSPORT_COMPRESS_THRESHOLD = 64 * 1024;
 const METADATA_LIMIT = 64 * 1024;
+const CHOIR_SCORE_CACHE_MAX = 16;
+const BINARY_XML_RE = /[\0-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/;
 const CURATED_COLLECTION = 'curated_scores';
 const USER_COLLECTION = 'user_scores';
 const RESERVATIONS = 'user_score_uploads';
@@ -76,6 +79,22 @@ const SCORE_FIELDS = ['title', 'source', 'revision', 'mapping', 'pianoPartIds', 
 const RIGHTS_FIELD_NAMES = ['licenseSource', 'visibility', 'allowForwardAndBackup', 'allowVectorPdfExport', 'choirId', 'ownerOpenId', 'contentStatus'];
 const USER_FIELDS = ['localId', 'updatedAt', ...SCORE_FIELDS, ...RIGHTS_FIELD_NAMES];
 const USER_LIST_FIELDS = ['localId', 'title', 'revision', 'reviewStatus', 'lowConfidenceCount', 'updatedAt', ...RIGHTS_FIELD_NAMES];
+const CHOIR_SCORE_LIST_FIELDS = [
+  'scoreId', 'choirId', 'title', 'source', 'revision', 'version',
+  'reviewStatus', 'lowConfidenceCount', 'updatedAt', ...RIGHTS_FIELD_NAMES,
+];
+const CURATED_LIST_PROJECTION = {
+  _id: true, id: true, slug: true, title: true, titleEn: true, composer: true,
+  voicing: true, license: true, demoSongId: true, updatedAt: true,
+  licenseSource: true, visibility: true, allowForwardAndBackup: true,
+  allowVectorPdfExport: true, contentStatus: true,
+};
+const USER_LIST_PROJECTION = Object.fromEntries(USER_LIST_FIELDS.map((k) => [k, true]));
+const CHOIR_SCORE_LIST_PROJECTION = Object.fromEntries(CHOIR_SCORE_LIST_FIELDS.map((k) => [k, true]));
+
+function withProjection(query, projection) {
+  return typeof query.field === 'function' ? query.field(projection) : query;
+}
 
 function fail(code, message) {
   throw Object.assign(new Error(message), { code });
@@ -324,12 +343,13 @@ async function downloadScoreFile(cloud, fileID) {
 }
 
 function compressScoreForTransport(xml) {
-  if (Buffer.byteLength(xml, 'utf8') <= INLINE_LIMIT) return null;
-  const compressed = deflateSync(xml);
+  const utf8Bytes = Buffer.byteLength(xml, 'utf8');
+  if (utf8Bytes <= TRANSPORT_COMPRESS_THRESHOLD) return null;
+  const compressed = deflateSync(xml, { level: 1 });
   if (compressed.length > MAX_COMPRESSED_BYTES) {
     fail('LIBRARY_SCORE_TOO_LARGE', 'The compressed score exceeds the 650 KiB transport limit.');
   }
-  return compressed;
+  return compressed.length < utf8Bytes ? compressed : null;
 }
 
 function xmlResponse(xml) {
@@ -348,6 +368,7 @@ function createHandler({
 } = {}) {
   const tierMode = resolveTierMode(configuredTierMode);
   const operatorSet = new Set(Array.isArray(operatorOpenIds) ? operatorOpenIds : []);
+  const choirScoreResponseCache = new Map();
 
   async function ensureCollectionSet(name, id, data) {
     try {
@@ -479,10 +500,12 @@ function createHandler({
 
   async function getChoirAndMembership(choirId, openid) {
     if (!localIdOf(choirId)) fail('LIBRARY_INVALID_SCORE', 'Invalid choir ID.');
-    const choirRes = await querySafe(CHOIRS, (col) => col.where({ choirId }).limit(1).get());
+    const [choirRes, memRes] = await Promise.all([
+      querySafe(CHOIRS, (col) => col.where({ choirId }).limit(1).get()),
+      querySafe(CHOIR_MEMBERS, (col) => col.where({ choirId, _openid: openid }).limit(1).get()),
+    ]);
     const choir = choirRes.data?.[0];
     assertActiveContent(choir, 'choir workspace');
-    const memRes = await querySafe(CHOIR_MEMBERS, (col) => col.where({ choirId, _openid: openid }).limit(1).get());
     const member = memRes.data?.[0];
     if (!member || member.status !== 'active') {
       fail('LIBRARY_RIGHTS_REVOKED', 'Active choir membership is required.');
@@ -704,8 +727,10 @@ function createHandler({
 
         case 'listCurated': {
           try {
-            const { data } = await db.collection(CURATED_COLLECTION).where({ status: 'published' })
-              .orderBy('updatedAt', 'desc').limit(50).get();
+            const { data } = await withProjection(
+              db.collection(CURATED_COLLECTION).where({ status: 'published' }).orderBy('updatedAt', 'desc').limit(50),
+              CURATED_LIST_PROJECTION
+            ).get();
             const active = (data || []).filter((record) => !record.contentStatus || record.contentStatus === 'active');
             if (active.length) return { ok: true, items: active.map(curatedMetadata), source: 'db' };
             if (data?.length) return { ok: true, items: [], source: 'db' };
@@ -751,7 +776,9 @@ function createHandler({
           const filter = list ? { _openid: openid } : { _openid: openid, localId: event.localId };
           try {
             const query = db.collection(USER_COLLECTION).where(filter);
-            const { data } = list ? await query.orderBy('updatedAt', 'desc').limit(50).get() : await query.limit(1).get();
+            const { data } = list
+              ? await withProjection(query.orderBy('updatedAt', 'desc').limit(50), USER_LIST_PROJECTION).get()
+              : await query.limit(1).get();
             if (list) {
               const items = (data || [])
                 .filter((record) => !record.contentStatus || record.contentStatus === 'active')
@@ -1011,10 +1038,15 @@ function createHandler({
         case 'listMyChoirs': {
           assertTierFeature(tierMode, 'choir');
           const memRes = await querySafe(CHOIR_MEMBERS, (col) => col.where({ _openid: openid, status: 'active' }).limit(50).get());
+          const memberships = memRes.data || [];
+          const choirResults = await Promise.all(
+            memberships.map((member) =>
+              querySafe(CHOIRS, (col) => col.where({ choirId: member.choirId }).limit(1).get()))
+          );
           const items = [];
-          for (const member of memRes.data || []) {
-            const choirRes = await querySafe(CHOIRS, (col) => col.where({ choirId: member.choirId }).limit(1).get());
-            const choir = choirRes.data?.[0];
+          for (let i = 0; i < memberships.length; i++) {
+            const member = memberships[i];
+            const choir = choirResults[i]?.data?.[0];
             if (!choir || choir.contentStatus !== 'active') continue;
             items.push({
               choirId: choir.choirId,
@@ -1318,30 +1350,73 @@ function createHandler({
           assertTierFeature(tierMode, 'choir');
           const { choir } = await getChoirAndMembership(request.choirId, openid);
           const res = await querySafe(CHOIR_SCORES, (col) =>
-            col.where({ choirId: choir.choirId, contentStatus: 'active' }).orderBy('updatedAt', 'desc').limit(100).get());
-          const items = (res.data || []).map((row) => pick(row, [
-            'scoreId', 'choirId', 'title', 'source', 'revision', 'version',
-            'reviewStatus', 'lowConfidenceCount', 'updatedAt', ...RIGHTS_FIELD_NAMES,
-          ]));
+            withProjection(
+              col.where({ choirId: choir.choirId, contentStatus: 'active' }).orderBy('updatedAt', 'desc').limit(100),
+              CHOIR_SCORE_LIST_PROJECTION
+            ).get());
+          const items = (res.data || []).map((row) => pick(row, CHOIR_SCORE_LIST_FIELDS));
           return { ok: true, choirId: choir.choirId, items };
         }
 
         case 'getChoirScore': {
           assertTierFeature(tierMode, 'choir');
-          const { choir } = await getChoirAndMembership(request.choirId, openid);
+          if (!localIdOf(request.choirId)) fail('LIBRARY_INVALID_SCORE', 'Invalid choir ID.');
           if (!localIdOf(request.scoreId)) fail('LIBRARY_INVALID_SCORE', 'Invalid choir score ID.');
-          const res = await querySafe(CHOIR_SCORES, (col) =>
-            col.where({ choirId: choir.choirId, scoreId: request.scoreId }).limit(1).get());
-          const record = res.data?.[0];
+          const [choirRes, memRes, scoreRes] = await Promise.all([
+            querySafe(CHOIRS, (col) => col.where({ choirId: request.choirId }).limit(1).get()),
+            querySafe(CHOIR_MEMBERS, (col) => col.where({ choirId: request.choirId, _openid: openid }).limit(1).get()),
+            querySafe(CHOIR_SCORES, (col) => col.where({ choirId: request.choirId, scoreId: request.scoreId }).limit(1).get()),
+          ]);
+          const choir = choirRes.data?.[0];
+          assertActiveContent(choir, 'choir workspace');
+          const member = memRes.data?.[0];
+          if (!member || member.status !== 'active') {
+            fail('LIBRARY_RIGHTS_REVOKED', 'Active choir membership is required.');
+          }
+          const record = scoreRes.data?.[0];
           assertActiveContent(record, 'choir score');
-          const xml = record.xmlInline != null ? record.xmlInline
-            : (record.xmlFileID ? (await downloadScoreFile(cloud, record.xmlFileID)).xml : undefined);
-          const doc = validateXml(xml, FILE_LIMIT, record.revision);
-          validateConfirmedScoreReview(record, doc);
+
+          const hasValidConfirmedReview =
+            record.reviewStatus === 'confirmed' &&
+            !record.hasAmbiguity &&
+            (record.lowConfidenceCount ?? 0) === 0 &&
+            revisionOf(record.revision) &&
+            Array.isArray(record.mapping?.bindings) &&
+            record.mapping.bindings.length === 4 &&
+            record.mapping.revision === record.revision &&
+            record.mapping.bindings.every((b) => b && b.confirmed === true);
+          if (!hasValidConfirmedReview) {
+            fail('LIBRARY_INVALID_SCORE', 'Invalid choir score review state.');
+          }
+
+          const cacheKey = `${record.choirId}:${record.scoreId}:${record.revision}:${record.xmlFileID || 'inline'}`;
+          let cached = choirScoreResponseCache.get(cacheKey);
+          if (cached) {
+            choirScoreResponseCache.delete(cacheKey);
+            choirScoreResponseCache.set(cacheKey, cached);
+          } else {
+            const xml = record.xmlInline != null ? record.xmlInline
+              : (record.xmlFileID ? (await downloadScoreFile(cloud, record.xmlFileID)).xml : undefined);
+            if (typeof xml !== 'string') fail('LIBRARY_INVALID_XML', 'MusicXML is required.');
+            if (Buffer.byteLength(xml, 'utf8') > FILE_LIMIT) {
+              fail('LIBRARY_SCORE_TOO_LARGE', 'The score exceeds the MusicXML size limit.');
+            }
+            if (sha256(xml) !== record.revision) {
+              fail('LIBRARY_INVALID_XML', 'MusicXML does not match the score revision.');
+            }
+            if (BINARY_XML_RE.test(xml)) audioForbidden();
+            assertNoAudioPayload(xml);
+            cached = { xmlPayload: xmlResponse(xml) };
+            if (choirScoreResponseCache.size >= CHOIR_SCORE_CACHE_MAX) {
+              choirScoreResponseCache.delete(choirScoreResponseCache.keys().next().value);
+            }
+            choirScoreResponseCache.set(cacheKey, cached);
+          }
+
           return {
             ok: true,
             ...pick(record, ['scoreId', 'choirId', 'version', 'updatedAt', ...SCORE_FIELDS, ...RIGHTS_FIELD_NAMES]),
-            ...xmlResponse(xml),
+            ...cached.xmlPayload,
           };
         }
 

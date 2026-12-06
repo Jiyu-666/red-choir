@@ -192,14 +192,27 @@ function alignColumns(groups, quantum) {
   return Array.from(keys).sort((a, b) => a - b).map((k) => k * q);
 }
 
-/** 时间 → 全局列号（找不到时返回最接近的列，容忍浮点误差）。 */
+/** 时间 → 全局列号（二分查找 O(log C)，找不到返回 -1，并保持首个匹配下标的边界语义）。 */
 function columnIndexOf(startSeconds, columns, quantum) {
+  if (!columns || !columns.length) return -1;
   const q = quantum || 0.001;
   const key = Math.round((startSeconds || 0) / q);
-  for (let i = 0; i < columns.length; i++) {
-    if (Math.round(columns[i] / q) === key) return i;
+  let lo = 0;
+  let hi = columns.length - 1;
+  let found = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const midKey = Math.round(columns[mid] / q);
+    if (midKey === key) {
+      found = mid;
+      hi = mid - 1;
+    } else if (midKey < key) {
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
   }
-  return -1;
+  return found;
 }
 
 /**
@@ -365,6 +378,108 @@ function choirFocusPartIndices(source, role) {
     source.pianoPartIds.includes(part.id) ? [index] : [])];
 }
 
+const MAX_FULL_LAYOUT_CACHE = 8;
+const fullLayoutCache = new Map();
+const objectIds = new WeakMap();
+let nextObjectId = 1;
+
+function getObjectId(obj) {
+  if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return '0';
+  let id = objectIds.get(obj);
+  if (!id) {
+    id = nextObjectId++;
+    objectIds.set(obj, id);
+  }
+  return id;
+}
+
+function lruGet(cache, key) {
+  if (!cache.has(key)) return undefined;
+  const val = cache.get(key);
+  cache.delete(key);
+  cache.set(key, val);
+  return val;
+}
+
+function lruSet(cache, key, val, maxSize) {
+  if (cache.has(key)) {
+    cache.delete(key);
+  } else if (cache.size >= maxSize) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, val);
+  return val;
+}
+
+function serializeMapping(mapping) {
+  if (!mapping || typeof mapping !== 'object') return 'null';
+  const bindings = Array.isArray(mapping.bindings)
+    ? mapping.bindings.map((b) => (b ? [
+        b.role ?? '',
+        b.partId ?? '',
+        b.staff ?? '',
+        b.voice ?? '',
+        b.name ?? '',
+        b.confirmed === true ? 1 : 0,
+        b.allowUnison === true ? 1 : 0,
+        b.notes ?? null,
+        b.resolvedChoices ?? null,
+      ] : null))
+    : null;
+  return JSON.stringify([mapping.version ?? '', mapping.revision ?? '', mapping.pianoPartIds ?? null, bindings]);
+}
+
+function fullLayoutCacheKey(core, sourceOrDoc, doc, opts, view, widthPt, heightPt, choirLayout, solfegeMode) {
+  const parts = doc.songs?.[0]?.parts || [];
+  const partsSig = parts.map((p) => `${p?.id ?? ''}:${p?.measures?.length ?? 0}`).join(',');
+  const pianoIds = opts.pianoPartIds ?? sourceOrDoc?.pianoPartIds;
+  const pianoSig = Array.isArray(pianoIds) ? pianoIds.join(',') : (pianoIds ? [...pianoIds].join(',') : 'undef');
+  const marginsSig = Array.isArray(opts.marginsPt) ? opts.marginsPt.join(',') : 'default';
+  const jianpuSig = Array.isArray(opts.jianpuParts) ? opts.jianpuParts.join(',') : (opts.jianpuParts ?? '');
+  const focusSig = opts.focusPartIndices ? [...opts.focusPartIndices].join(',') : 'undef';
+  const hiddenSig = opts.hiddenParts ? [...opts.hiddenParts].sort((a, b) => a - b).join(',') : 'undef';
+  const choirSig = [
+    choirLayout?.staffMm ?? '',
+    choirLayout?.jianpuPt ?? '',
+    choirLayout?.layerGapMm ?? '',
+    choirLayout?.groupGapMm ?? '',
+  ].join(',');
+  return [
+    getObjectId(core),
+    getObjectId(doc),
+    sourceOrDoc?.songId ?? '',
+    sourceOrDoc?.revision ?? '',
+    sourceOrDoc?.partScope ?? '',
+    sourceOrDoc?.isDraft ? 1 : 0,
+    doc.isDraft ? 1 : 0,
+    serializeMapping(sourceOrDoc?.mapping),
+    partsSig,
+    view,
+    widthPt,
+    heightPt === null ? 'scroll' : heightPt,
+    Number.isFinite(opts.fontSize) ? opts.fontSize : 28,
+    opts.pageMode ?? '',
+    opts.scope ?? '',
+    opts.role ?? '',
+    solfegeMode,
+    marginsSig,
+    opts.override !== undefined ? Boolean(opts.override) : true,
+    Boolean(opts.hideBarNumber),
+    opts.staffSizeMm ?? '',
+    opts.lyricPt ?? '',
+    jianpuSig,
+    pianoSig,
+    opts.showPiano === undefined ? 'undef' : String(opts.showPiano),
+    focusSig,
+    opts.dynamicJianpuSpacing === undefined ? 'undef' : Boolean(opts.dynamicJianpuSpacing),
+    choirSig,
+    hiddenSig,
+    opts.measureCtx ? getObjectId(opts.measureCtx) : 'null',
+    Boolean(opts.snippet),
+  ].join('|');
+}
+
 function layoutFullScoreWithCore(core, sourceOrDoc, options) {
   const opts = options || {};
   const doc = resolveDocArg(sourceOrDoc);
@@ -377,6 +492,10 @@ function layoutFullScoreWithCore(core, sourceOrDoc, options) {
     : (opts.pageMode === 'paged' ? Math.max(360, opts.pageHeightPt || Math.round(widthPt * Math.SQRT2)) : null);
   const choirLayout = opts.choirLayout || choirLayoutForFontSize(opts.fontSize);
   const solfegeMode = opts.solfegeMode ?? sourceOrDoc?.solfegeMode ?? 'movable';
+
+  const cacheKey = fullLayoutCacheKey(core, sourceOrDoc, doc, opts, view, widthPt, heightPt, choirLayout, solfegeMode);
+  const hit = lruGet(fullLayoutCache, cacheKey);
+  if (hit) return { ...hit };
 
   const result = core.layoutChoirPages({
     doc,
@@ -400,7 +519,7 @@ function layoutFullScoreWithCore(core, sourceOrDoc, options) {
     snippet: opts.snippet || false,
   });
 
-  return {
+  const laid = {
     ...result,
     measureHitTargets: result.measureHitTargets ?? result.pages.map(() => []),
     solfegeMode,
@@ -410,6 +529,8 @@ function layoutFullScoreWithCore(core, sourceOrDoc, options) {
     contentHeight: result.heightPt,
     violations: result.overlaps || [],
   };
+  lruSet(fullLayoutCache, cacheKey, laid, MAX_FULL_LAYOUT_CACHE);
+  return { ...laid };
 }
 
 function layoutFullScore(sourceOrDoc, options) {

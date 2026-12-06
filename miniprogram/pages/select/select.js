@@ -1,8 +1,9 @@
 const app = getApp();
 const { SONGS } = require('../../data/songs.js');
 const {
-    listSongs, getSong, removeSong, renameSong, togglePinSong, canForwardAndBackup, normalizeSongRights,
+    listSongs, listSongSummaries, getSong, removeSong, renameSong, togglePinSong, canForwardAndBackup, normalizeSongRights,
 } = require('../../utils/songstore.js');
+const readSongSummaries = typeof listSongSummaries === 'function' ? listSongSummaries : listSongs;
 const cloudConfig = require('../../utils/cloud-config.js');
 const cloudLibrary = require('../../utils/cloud-library.js');
 const { getUserProfile, formatPartLabel } = require('../../utils/user-profile.js');
@@ -279,7 +280,9 @@ Page({
         const unisonDraft = isUnconfirmedUnisonDraft(m);
         const omrDraft = Boolean(m.source === 'omr' && hasDraftBindings && unconfirmed);
         const isDraft = (cloudDraft || omrDraft) && !stale;
-        const hasPlayableNotes = typeof m.xml !== 'string' || /<pitch\b/i.test(m.xml);
+        const hasPlayableNotes = typeof m.hasPlayableNotes === 'boolean'
+            ? m.hasPlayableNotes
+            : (typeof m.xml !== 'string' || /<pitch\b/i.test(m.xml));
         const bpmText = meta.bpmDefault !== undefined ? meta.bpmDefault : 90;
         const isPinned = Number.isFinite(m.pinnedAt) && m.pinnedAt > 0;
         const isChoir = rights.licenseSource === 'choir_authorized' || rights.visibility === 'choir_only';
@@ -398,7 +401,7 @@ Page({
     recomputeSelectState({ imported, requestedId, activeChoir, activeChoirCloudScores, extraPatch = {} } = {}) {
         const branding = this.data.branding || resolveSelectBranding();
         const selectText = branding.select || defaultBranding.select;
-        const list = Array.isArray(imported) ? imported : sortImportedModels(listSongs());
+        const list = Array.isArray(imported) ? imported : sortImportedModels(readSongSummaries());
         const importedSongs = list.map((m) => this.buildImportedItem(m, selectText));
         const nextActiveChoir = activeChoir !== undefined ? activeChoir : this.data.activeChoir;
         const nextCloudScores = activeChoirCloudScores !== undefined ? activeChoirCloudScores : this.data.activeChoirCloudScores;
@@ -467,7 +470,7 @@ Page({
         const gd = appInst && appInst.globalData;
         const hasPendingDeepLinkOrSong = Boolean(gd && (gd.pendingDeepLink || gd.pendingSelectSongId));
         let imported = [];
-        try { imported = sortImportedModels(listSongs()); } catch (err) { imported = []; }
+        try { imported = sortImportedModels(readSongSummaries()); } catch (err) { imported = []; }
         const requestedId = this.consumePendingSongId() || this.requestedSongId;
         this.requestedSongId = undefined;
         const choirEnabled = cloudConfig.TIER_MODE === 'tier1' && !!cloudConfig.ENABLE_CHOIR_WORKSPACE;
@@ -484,7 +487,7 @@ Page({
         });
 
         if (choirEnabled && (this._choirApi || hasCloudRuntime())) {
-            this.pendingChoirRefresh = this.refreshHomeChoir();
+            this.pendingChoirRefresh = this.refreshHomeChoir({ imported });
         }
 
         if (!hasPendingDeepLinkOrSong && !this._wave4GuideChecked) {
@@ -495,6 +498,71 @@ Page({
             if (!onboardRes?.shown) {
                 changelog?.showChangelogModal?.({ onlyIfUnseen: true });
             }
+        }
+    },
+
+    onHide() {
+        this._cancelChoirScorePrefetch();
+    },
+
+    onUnload() {
+        this._cancelChoirScorePrefetch();
+    },
+
+    _cancelChoirScorePrefetch() {
+        this._prefetchSeq = (this._prefetchSeq || 0) + 1;
+        if (this._prefetchTimer) {
+            clearTimeout(this._prefetchTimer);
+            this._prefetchTimer = null;
+        }
+    },
+
+    _fetchAndImportChoirScore(choirId, scoreId) {
+        if (!this._inFlightChoirSyncs) this._inFlightChoirSyncs = new Map();
+        const key = `${choirId}:${scoreId}`;
+        if (this._inFlightChoirSyncs.has(key)) {
+            return this._inFlightChoirSyncs.get(key);
+        }
+        const api = this._choirApi;
+        const promise = Promise.resolve().then(async () => {
+            const result = api && typeof api.getChoirScore === 'function'
+                ? await api.getChoirScore(choirId, scoreId)
+                : await cloudLibrary.getChoirScore(choirId, scoreId);
+            const model = result?.model || result;
+            return model?.id || cloudLibrary.choirScoreLocalId(choirId, scoreId);
+        }).finally(() => {
+            if (this._inFlightChoirSyncs && this._inFlightChoirSyncs.get(key) === promise) {
+                this._inFlightChoirSyncs.delete(key);
+            }
+        });
+        this._inFlightChoirSyncs.set(key, promise);
+        return promise;
+    },
+
+    scheduleChoirScorePrefetch(choirId, cloudScores) {
+        this._cancelChoirScorePrefetch();
+        if (this._choirApi || !choirId || !hasCloudRuntime()) return;
+        const localIds = new Set((this.data.importedSongs || []).map((s) => s.id));
+        const targets = (Array.isArray(cloudScores) ? cloudScores : [])
+            .filter((cs) => cs && cs.scoreId && !localIds.has(cloudLibrary.choirScoreLocalId(choirId, cs.scoreId)))
+            .slice(0, 3);
+        if (!targets.length || typeof setTimeout !== 'function') return;
+        const token = this._prefetchSeq;
+        this._prefetchTimer = setTimeout(async () => {
+            this._prefetchTimer = null;
+            for (const cs of targets) {
+                if (token !== this._prefetchSeq || this.data.activeChoirId !== choirId || !hasCloudRuntime()) return;
+                try {
+                    await this._fetchAndImportChoirScore(choirId, cs.scoreId);
+                    if (token !== this._prefetchSeq || this.data.activeChoirId !== choirId) return;
+                    this.recomputeSelectState();
+                } catch (_) {
+                    // Silent background prefetch failure
+                }
+            }
+        }, 150);
+        if (this._prefetchTimer && typeof this._prefetchTimer.unref === 'function') {
+            this._prefetchTimer.unref();
         }
     },
 
@@ -520,31 +588,33 @@ Page({
             let activeChoirCloudScores = [];
             let activeCheckinCount = 0;
             if (activeChoirId) {
-                try {
-                    const rawScores = api && typeof api.listChoirScores === 'function'
-                        ? await api.listChoirScores(activeChoirId)
-                        : await cloudLibrary.listChoirScores(activeChoirId);
-                    if (seq !== this._choirRefreshSeq) return myChoirs;
-                    activeChoirCloudScores = Array.isArray(rawScores) ? rawScores : [];
+                const scoresPromise = api && typeof api.listChoirScores === 'function'
+                    ? api.listChoirScores(activeChoirId)
+                    : cloudLibrary.listChoirScores(activeChoirId);
+                const checkinsPromise = api
+                    ? (typeof api.listChoirCheckins === 'function' ? api.listChoirCheckins(activeChoirId, { limit: 5 }) : Promise.resolve(null))
+                    : cloudLibrary.listChoirCheckins(activeChoirId, { limit: 5 });
+                const [scoresResult, checkinsResult] = await Promise.allSettled([scoresPromise, checkinsPromise]);
+                if (seq !== this._choirRefreshSeq) return myChoirs;
+                if (scoresResult.status === 'fulfilled') {
+                    activeChoirCloudScores = Array.isArray(scoresResult.value) ? scoresResult.value : [];
                     scoresByChoir[activeChoirId] = activeChoirCloudScores;
-                } catch (_) {
+                } else {
                     activeChoirCloudScores = Array.isArray(scoresByChoir[activeChoirId]) ? scoresByChoir[activeChoirId] : [];
                 }
-                try {
-                    const checkinRes = api
-                        ? (typeof api.listChoirCheckins === 'function' ? await api.listChoirCheckins(activeChoirId, { limit: 5 }) : null)
-                        : await cloudLibrary.listChoirCheckins(activeChoirId, { limit: 5 });
-                    if (seq !== this._choirRefreshSeq) return myChoirs;
+                if (checkinsResult.status === 'fulfilled') {
+                    const checkinRes = checkinsResult.value;
                     const checkinItems = Array.isArray(checkinRes?.items) ? checkinRes.items : (Array.isArray(checkinRes) ? checkinRes : []);
                     activeCheckinCount = checkinItems.filter(
                         (item) => item && item.phase === 'open' && !(item.myRecord && item.myRecord.status === 'present'),
                     ).length;
-                } catch (_) {
+                } else {
                     activeCheckinCount = 0;
                 }
             }
             writeChoirHomeCache({ choirs: myChoirs, activeChoirId, scoresByChoir });
             this.recomputeSelectState({
+                ...(Array.isArray(options.imported) ? { imported: options.imported } : {}),
                 activeChoir,
                 activeChoirCloudScores,
                 extraPatch: {
@@ -556,6 +626,9 @@ Page({
                     choirLoading: false,
                 },
             });
+            if (!options.choirApi && !this._choirApi && activeChoirId && hasCloudRuntime() && activeChoirCloudScores.length) {
+                this.scheduleChoirScorePrefetch(activeChoirId, activeChoirCloudScores);
+            }
             return myChoirs;
         } catch (_) {
             if (seq === this._choirRefreshSeq) {
@@ -571,12 +644,7 @@ Page({
         const selectText = (this.data.branding && this.data.branding.select) || defaultBranding.select;
         this.setData({ syncingScoreId: scoreId, notice: '' });
         try {
-            const api = this._choirApi;
-            const result = api && typeof api.getChoirScore === 'function'
-                ? await api.getChoirScore(choirId, scoreId)
-                : await cloudLibrary.getChoirScore(choirId, scoreId);
-            const model = result?.model || result;
-            const localId = model?.id || cloudLibrary.choirScoreLocalId(choirId, scoreId);
+            const localId = await this._fetchAndImportChoirScore(choirId, scoreId);
             this.setData({ syncingScoreId: '' });
             this.recomputeSelectState({ requestedId: localId });
             return localId;
@@ -603,6 +671,7 @@ Page({
                 success: (res) => {
                     const picked = myChoirs[res?.tapIndex];
                     if (!picked || picked.choirId === this.data.activeChoirId) return;
+                    this._cancelChoirScorePrefetch();
                     const cached = readChoirHomeCache();
                     const cachedScores = Array.isArray(cached.scoresByChoir[picked.choirId])
                         ? cached.scoresByChoir[picked.choirId]

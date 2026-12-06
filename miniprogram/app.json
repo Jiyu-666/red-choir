@@ -58,6 +58,12 @@
       ]
     }
   ],
+  "preloadRule": {
+    "pages/select/select": {
+      "network": "all",
+      "packages": ["subpackages/score", "subpackages/practice"]
+    }
+  },
   "window": {
     "navigationBarTitleText": "Red Choir",
     "navigationBarBackgroundColor": "#ffffff",

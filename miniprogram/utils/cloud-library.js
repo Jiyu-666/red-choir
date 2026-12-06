@@ -6,7 +6,7 @@ const {
   getSong, putSong, normalizeSongRights, checkSongExportRights, canForwardAndBackup,
 } = require('./songstore.js');
 const { getOmr, utf8ByteLength, invalidateIfRevisionChanged } = require('./omrstore.js');
-const { sourceDocOf } = require('./songplan.js');
+const songplan = require('./songplan.js');
 const { projectChoir } = require('../vendor/performance.js');
 const scoreParser = require('../vendor/score.js');
 const { unzlibSync } = require('../vendor/inflate.js');
@@ -200,12 +200,12 @@ function buildSafeUserScorePayload(model, options = {}) {
   return safe;
 }
 
-function confirmedProjection(model) {
+function confirmedProjection(model, precomputedDoc) {
   const mapping = model.mapping;
   if (mapping?.revision !== model.revision || mapping.bindings?.length !== 4 ||
       !mapping.bindings.every((binding) => binding?.confirmed === true)) return false;
   try {
-    const projection = projectChoir(sourceDocOf(model), mapping, model.revision, { draftPreview: false });
+    const projection = projectChoir(precomputedDoc || songplan.sourceDocOf(model), mapping, model.revision, { draftPreview: false });
     return !!projection.doc && projection.issues.length === 0;
   } catch (_) { return false; }
 }
@@ -330,7 +330,13 @@ function importDownloadedScore(record, options = {}) {
     fallbackTitle: record.title,
     source: ['omr', 'musicxml', 'dolcechoir'].includes(record.source) ? record.source : 'musicxml',
     allowTempoReview: kind === 'user' && record.reviewStatus !== 'confirmed',
+    precomputedDoc: doc,
+    precomputedRevision: record.revision,
   });
+
+  if (typeof songplan.seedSourceDocCache === 'function') {
+    songplan.seedSourceDocCache(model.revision, doc);
+  }
 
   if (isUserBackup && !/^imp-[A-Za-z0-9_-]{1,124}$/.test(record.localId)) {
     throw failure('LIBRARY_INVALID_SCORE', 'Invalid local score ID.');
@@ -357,10 +363,13 @@ function importDownloadedScore(record, options = {}) {
   );
   model.hasAmbiguity = lowConfidenceCount > 0;
   model.rights = resolveDownloadedRights(record, kind);
+  const projectionConfirmed = (kind === 'curated' || kind === 'choir' || kind === 'share')
+    ? true
+    : confirmedProjection(model, doc);
   model.meta = {
     ...model.meta,
     pianoPartIds: record.pianoPartIds ?? model.mapping?.pianoPartIds ?? [],
-    reviewStatus: (kind === 'user' && record.reviewStatus !== 'confirmed') || model.hasAmbiguity || !confirmedProjection(model) ? 'draft' : 'confirmed',
+    reviewStatus: (kind === 'user' && record.reviewStatus !== 'confirmed') || model.hasAmbiguity || !projectionConfirmed ? 'draft' : 'confirmed',
     lowConfidenceCount,
     reviewItems,
     hasAmbiguity: model.hasAmbiguity,

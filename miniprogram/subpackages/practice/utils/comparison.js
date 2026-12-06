@@ -61,12 +61,68 @@ function formatOccurrenceLabel(measureNumber, endMeasureNumber, pass) {
   return `第 ${displayMeasure} 小节 · 第 ${pass} 遍`;
 }
 
+const noteOrderCache = new WeakMap();
+
+function inspectNoteOrder(notes) {
+  const cached = noteOrderCache.get(notes);
+  if (cached && cached.length === notes.length) return cached;
+  let sorted = true;
+  let disjoint = true;
+  for (let i = 0; i < notes.length; i++) {
+    const cur = notes[i];
+    if (!cur || !Number.isFinite(cur.startSeconds) || !Number.isFinite(cur.endSeconds)) {
+      sorted = false;
+      disjoint = false;
+      break;
+    }
+    if (i > 0) {
+      const prev = notes[i - 1];
+      if (cur.startSeconds < prev.startSeconds) {
+        sorted = false;
+        disjoint = false;
+        break;
+      }
+      if (cur.startSeconds < prev.endSeconds) disjoint = false;
+    }
+  }
+  const info = { length: notes.length, sorted, disjoint };
+  noteOrderCache.set(notes, info);
+  return info;
+}
+
+function findLiveNote(notes, seconds) {
+  if (!Array.isArray(notes) || !notes.length || !Number.isFinite(seconds)) return null;
+  const order = inspectNoteOrder(notes);
+  if (!order.sorted) {
+    return notes.find((n) => n && n.startSeconds <= seconds && n.endSeconds > seconds) || null;
+  }
+  if (seconds < notes[0].startSeconds) return null;
+  let lo = 0;
+  let hi = notes.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (notes[mid].startSeconds <= seconds) lo = mid;
+    else hi = mid - 1;
+  }
+  if (order.disjoint) {
+    const candidate = notes[lo];
+    return candidate && candidate.startSeconds <= seconds && candidate.endSeconds > seconds ? candidate : null;
+  }
+  // Sorted by startSeconds with possible overlaps: match the earliest note just like Array.prototype.find.
+  let earliest = null;
+  for (let i = lo; i >= 0; i--) {
+    const n = notes[i];
+    if (n.startSeconds <= seconds && n.endSeconds > seconds) earliest = n;
+  }
+  return earliest;
+}
+
 /** 实时判定：当前帧相对当前计划音符的状态。 */
 function liveComparison(plan, frame, seconds, sampleRate) {
   if (frame.state !== 'pitched' || frame.frequency === null) {
     return { state: frame.state === 'silent' ? 'silent' : 'uncertain' };
   }
-  const note = plan.notes.find((n) => n.startSeconds <= seconds && n.endSeconds > seconds);
+  const note = findLiveNote(plan.notes, seconds);
   if (!note) return { state: 'rest-voice' };
   const c = core(note, sampleRate);
   if (!c.eligible) return { state: 'unjudgeable', key: note.key };
