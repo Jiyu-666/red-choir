@@ -55,6 +55,14 @@
     "choir_homework": {
       "read": false,
       "write": false
+    },
+    "choir_checkins": {
+      "read": false,
+      "write": false
+    },
+    "choir_checkin_records": {
+      "read": false,
+      "write": false
     }
   },
   "storage": {

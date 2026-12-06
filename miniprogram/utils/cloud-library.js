@@ -38,6 +38,10 @@ const DEFINITIVE_SERVER_ERROR_CODES = new Set([
   'LIBRARY_AUTH_REQUIRED',
   'LIBRARY_FORBIDDEN_APP',
   'LIBRARY_FORBIDDEN_ENV',
+  'CHECKIN_CLOSED',
+  'CHECKIN_NOT_STARTED',
+  'CHECKIN_EXPIRED',
+  'OUT_OF_RANGE',
 ]);
 
 function failure(code, message) {
@@ -90,7 +94,14 @@ async function call(cloud, action, payloadFields = {}) {
     assertNoAudioPayload(data);
   }
   const { result } = await cloud.callFunction({ name: FUNCTION_NAME, data, config });
-  if (!result?.ok) throw failure(result?.code || 'LIBRARY_UNAVAILABLE', result?.message || 'Cloud library unavailable.');
+  if (!result?.ok) {
+    const err = failure(result?.code || 'LIBRARY_UNAVAILABLE', result?.message || 'Cloud library unavailable.');
+    if (result && typeof result === 'object') {
+      if (result.distanceMeters !== undefined) err.distanceMeters = result.distanceMeters;
+      if (result.radiusMeters !== undefined) err.radiusMeters = result.radiusMeters;
+    }
+    throw err;
+  }
   return result;
 }
 
@@ -878,6 +889,156 @@ async function reviewHomework(params = {}) {
   return call(await cloudForTap(), 'reviewHomework', params);
 }
 
+// --- Choir GPS Rehearsal Check-In Workflow (Tier 1) ---
+
+function requireStringId(value, label) {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw failure('LIBRARY_INVALID_SCORE', `${label} is required.`);
+  }
+  return value.trim();
+}
+
+async function createChoirCheckin(params = {}) {
+  assertChoirEnabled();
+  if (!params || typeof params !== 'object') {
+    throw failure('LIBRARY_INVALID_SCORE', 'Invalid check-in parameters.');
+  }
+  assertNoAudioPayload(params);
+  const choirId = requireStringId(params.choirId, 'Choir ID');
+  const title = requireStringId(params.title, 'Check-in title');
+  if (title.length > 60) {
+    throw failure('LIBRARY_INVALID_SCORE', 'Check-in title must be 1-60 characters.');
+  }
+  if (params.endsAt === undefined || params.endsAt === null || params.endsAt === '') {
+    throw failure('LIBRARY_INVALID_SCORE', 'Check-in end time is required.');
+  }
+  const loc = params.location;
+  if (
+    !loc || typeof loc !== 'object' || Array.isArray(loc) ||
+    typeof loc.latitude !== 'number' || !Number.isFinite(loc.latitude) ||
+    typeof loc.longitude !== 'number' || !Number.isFinite(loc.longitude)
+  ) {
+    throw failure('LIBRARY_INVALID_SCORE', 'Valid check-in location coordinates are required.');
+  }
+  const payload = {
+    choirId,
+    title,
+    endsAt: params.endsAt,
+    location: {
+      latitude: loc.latitude,
+      longitude: loc.longitude,
+      ...(typeof loc.name === 'string' ? { name: loc.name.trim() } : {}),
+      ...(typeof loc.address === 'string' ? { address: loc.address.trim() } : {}),
+    },
+    ...(params.startsAt !== undefined && params.startsAt !== null ? { startsAt: params.startsAt } : {}),
+    ...(params.radiusMeters !== undefined && params.radiusMeters !== null ? { radiusMeters: params.radiusMeters } : {}),
+  };
+  return call(await cloudForTap(), 'createCheckin', payload);
+}
+
+async function closeChoirCheckin(choirIdOrParams, checkinIdArg) {
+  assertChoirEnabled();
+  const raw = typeof choirIdOrParams === 'string'
+    ? { choirId: choirIdOrParams, checkinId: checkinIdArg }
+    : (choirIdOrParams || {});
+  assertNoAudioPayload(raw);
+  const payload = {
+    choirId: requireStringId(raw.choirId, 'Choir ID'),
+    checkinId: requireStringId(raw.checkinId, 'Check-in ID'),
+  };
+  return call(await cloudForTap(), 'closeCheckin', payload);
+}
+
+async function listChoirCheckins(choirIdOrParams, options = {}) {
+  assertChoirEnabled();
+  const raw = typeof choirIdOrParams === 'string'
+    ? { choirId: choirIdOrParams, ...options }
+    : (choirIdOrParams || {});
+  assertNoAudioPayload(raw);
+  const payload = {
+    choirId: requireStringId(raw.choirId, 'Choir ID'),
+    ...(raw.limit !== undefined ? { limit: raw.limit } : {}),
+  };
+  return call(await cloudForTap(), 'listCheckins', payload);
+}
+
+async function submitChoirCheckin(params = {}) {
+  assertChoirEnabled();
+  if (!params || typeof params !== 'object') {
+    throw failure('LIBRARY_INVALID_SCORE', 'Invalid check-in submission.');
+  }
+  assertNoAudioPayload(params);
+  const choirId = requireStringId(params.choirId, 'Choir ID');
+  const checkinId = requireStringId(params.checkinId, 'Check-in ID');
+  if (
+    typeof params.latitude !== 'number' || !Number.isFinite(params.latitude) ||
+    params.latitude < -90 || params.latitude > 90 ||
+    typeof params.longitude !== 'number' || !Number.isFinite(params.longitude) ||
+    params.longitude < -180 || params.longitude > 180
+  ) {
+    throw failure('LIBRARY_INVALID_SCORE', 'Valid GPS latitude and longitude are required.');
+  }
+  const payload = {
+    choirId,
+    checkinId,
+    latitude: params.latitude,
+    longitude: params.longitude,
+    ...(params.accuracy !== undefined && params.accuracy !== null ? { accuracy: params.accuracy } : {}),
+  };
+  return call(await cloudForTap(), 'submitCheckin', payload);
+}
+
+async function markChoirCheckinMember(params = {}) {
+  assertChoirEnabled();
+  if (!params || typeof params !== 'object') {
+    throw failure('LIBRARY_INVALID_SCORE', 'Invalid attendance update parameters.');
+  }
+  assertNoAudioPayload(params);
+  const choirId = requireStringId(params.choirId, 'Choir ID');
+  const checkinId = requireStringId(params.checkinId, 'Check-in ID');
+  const targetOpenId = requireStringId(params.targetOpenId, 'Target member openId');
+  if (params.status !== 'present' && params.status !== 'leave' && params.status !== 'absent') {
+    throw failure('LIBRARY_INVALID_SCORE', 'Attendance status must be present, leave, or absent.');
+  }
+  if (params.note !== undefined && params.note !== null && typeof params.note !== 'string') {
+    throw failure('LIBRARY_INVALID_SCORE', 'Attendance note must be a string.');
+  }
+  const payload = {
+    choirId,
+    checkinId,
+    targetOpenId,
+    status: params.status,
+    ...(typeof params.note === 'string' ? { note: params.note.trim() } : {}),
+  };
+  return call(await cloudForTap(), 'markCheckinMember', payload);
+}
+
+async function getChoirCheckinDetail(choirIdOrParams, checkinIdArg) {
+  assertChoirEnabled();
+  const raw = typeof choirIdOrParams === 'string'
+    ? { choirId: choirIdOrParams, checkinId: checkinIdArg }
+    : (choirIdOrParams || {});
+  assertNoAudioPayload(raw);
+  const payload = {
+    choirId: requireStringId(raw.choirId, 'Choir ID'),
+    checkinId: requireStringId(raw.checkinId, 'Check-in ID'),
+  };
+  return call(await cloudForTap(), 'getCheckinDetail', payload);
+}
+
+async function getChoirAttendanceSummary(choirIdOrParams, options = {}) {
+  assertChoirEnabled();
+  const raw = typeof choirIdOrParams === 'string'
+    ? { choirId: choirIdOrParams, ...options }
+    : (choirIdOrParams || {});
+  assertNoAudioPayload(raw);
+  const payload = {
+    choirId: requireStringId(raw.choirId, 'Choir ID'),
+    ...(raw.limit !== undefined ? { limit: raw.limit } : {}),
+  };
+  return call(await cloudForTap(), 'getAttendanceSummary', payload);
+}
+
 module.exports = {
   CLOUD_ENV_ID,
   FUNCTION_NAME,
@@ -918,4 +1079,11 @@ module.exports = {
   listHomeworkSubmissions,
   getHomeworkAudioUrl,
   reviewHomework,
+  createChoirCheckin,
+  closeChoirCheckin,
+  listChoirCheckins,
+  submitChoirCheckin,
+  markChoirCheckinMember,
+  getChoirCheckinDetail,
+  getChoirAttendanceSummary,
 };

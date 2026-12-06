@@ -35,7 +35,7 @@ test('内置曲：打开混排总谱并带上曲目 id', () => {
   assert.equal(page.data.selectedSongId, 'demo-jasmine-flower');
   page.handleScore();
   assert.equal(urls.length, 1);
-  assert.equal(urls[0], '/subpackages/score/workbench/workbench?mode=view&songId=demo-jasmine-flower');
+  assert.equal(urls[0], '/subpackages/score/workbench/workbench?mode=view&songId=demo-jasmine-flower&role=S');
 });
 
 test('导入曲未确认声部：先去映射页，不打开不完整的总谱', () => {
@@ -77,7 +77,7 @@ test('导入曲已确认声部：可直接打开混排总谱', () => {
   assert.equal(page.data.importedSongs[0].pending, false);
   page.handleSongTap({ currentTarget: { dataset: { id: model.id } } });
   page.handleScore();
-  assert.equal(urls[0], '/subpackages/score/workbench/workbench?mode=view&songId=' + model.id);
+  assert.equal(urls[0], '/subpackages/score/workbench/workbench?mode=view&songId=' + model.id + '&role=S');
 });
 
 test('W2-FIX-2: 已带四声部绑定的 OMR 草稿（即使未确认且有歧义）可直接打开总谱与进入练唱', () => {
@@ -120,13 +120,13 @@ test('W2-FIX-2: 已带四声部绑定的 OMR 草稿（即使未确认且有歧�
   page.handleSongTap({ currentTarget: { dataset: { id: scanDraft.id } } });
   page.handleScore();
   page.handleStart();
-  assert.equal(urls[0], '/subpackages/score/workbench/workbench?mode=view&songId=imp-scan01&draft=1');
+  assert.equal(urls[0], '/subpackages/score/workbench/workbench?mode=view&songId=imp-scan01&role=S&draft=1');
   assert.equal(urls[1], '/subpackages/score/workbench/workbench?mode=practice&songId=imp-scan01&role=S&draft=1');
 
   page.handleSongTap({ currentTarget: { dataset: { id: omrUnconfirmedDraft.id } } });
   page.handleScore();
   page.handleStart();
-  assert.equal(urls[2], '/subpackages/score/workbench/workbench?mode=view&songId=imp-scan02&draft=1');
+  assert.equal(urls[2], '/subpackages/score/workbench/workbench?mode=view&songId=imp-scan02&role=S&draft=1');
   assert.equal(urls[3], '/subpackages/score/workbench/workbench?mode=practice&songId=imp-scan02&role=S&draft=1');
 
   page.handleSongTap({ currentTarget: { dataset: { id: brokenAmbiguous.id } } });
@@ -401,4 +401,34 @@ test('主页顶部所属合唱团、云端团谱一键同步与《茉莉花》�
     const content = fs.readFileSync(fp, 'utf8');
     assert.doesNotMatch(content, /排练工作区|排练同步工作区|合唱团工作区/, `${fp} 不应残留工作区旧称呼`);
   }
+
+  // 5) 主页移除「云端曲库与同步」面板，按钮文案与「我的声部」文案同步更新
+  const selectWxml = fs.readFileSync(path.join(MP, 'pages/select/select.wxml'), 'utf8');
+  assert.doesNotMatch(selectWxml, /cloud-library|handleToggleCloudPanel|handleRefreshCloudLibrary|branding\.select\.cloud\.title/);
+  const aboutWxml = fs.readFileSync(path.join(MP, 'pages/about/about.wxml'), 'utf8');
+  assert.doesNotMatch(aboutWxml, /常用声部/);
+  assert.match(aboutWxml, /我的声部/);
+  assert.equal(branding.select.startPractice, '练唱');
+  assert.equal(branding.en.select.startPractice, 'Practice');
+  assert.equal(branding.about.defaultPartLabel, '我的声部');
+  assert.equal(branding.en.about.defaultPartLabel, 'My Voice Part');
+});
+
+test('主页「看谱」默认带上选中声部且支持手动切换声部', () => {
+  const urls = [];
+  const page = loadSelectPage({ navigateTo: ({ url }) => urls.push(url) }, {
+    dolce_user_profile_v1: { userId: 'RC-TEST01', nickname: '', defaultPart: 'T' },
+  });
+  page.onLoad();
+  page.onShow();
+  assert.equal(page.data.selectedPartId, 'T');
+
+  page.handleScore();
+  assert.equal(urls[0], '/subpackages/score/workbench/workbench?mode=view&songId=demo-jasmine-flower&role=T');
+
+  page.handlePartTap({ currentTarget: { dataset: { id: 'B' } } });
+  page.handleScore();
+  page.handleStart();
+  assert.equal(urls[1], '/subpackages/score/workbench/workbench?mode=view&songId=demo-jasmine-flower&role=B');
+  assert.equal(urls[2], '/subpackages/score/workbench/workbench?mode=practice&songId=demo-jasmine-flower&role=B');
 });

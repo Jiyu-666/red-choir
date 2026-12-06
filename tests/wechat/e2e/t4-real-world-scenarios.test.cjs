@@ -525,6 +525,15 @@ test('T4-05: Offline privacy & missing-mic rehearsal across pages + zh/en i18n s
     const sel = hostEn.loadPage('pages/select/select.js');
     sel.onLoad({});
     sel.show();
+    if (sel.pendingChoirRefresh) await sel.pendingChoirRefresh;
+    const nonChoirHomeCalls = hostEn.networkCalls.filter((c) => {
+      if (!c) return true;
+      if (c.api === 'wx.cloud.init') return false;
+      if (c.api === 'wx.cloud.callFunction' && c.args?.[0]?.data?.action === 'listMyChoirs') return false;
+      return true;
+    });
+    assert.equal(nonChoirHomeCalls.length, 0);
+    const callsBeforeScoreAndPractice = hostEn.networkCalls.length;
     const sv = hostEn.loadPage('subpackages/score/workbench/workbench.js');
     sv.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
     sv.handlePractice();
@@ -538,7 +547,7 @@ test('T4-05: Offline privacy & missing-mic rehearsal across pages + zh/en i18n s
     pr.handleStop();
 
     assert.equal(appEn.globalData.lastPractice, null);
-    assert.equal(hostEn.networkCalls.length, 0);
+    assert.equal(hostEn.networkCalls.length, callsBeforeScoreAndPractice);
   } finally {
     hostEn.cleanup();
   }
@@ -547,7 +556,7 @@ test('T4-05: Offline privacy & missing-mic rehearsal across pages + zh/en i18n s
   const hostZh = createWxHost({ language: 'zh_CN', hasRecorder: false, throwOnNetwork: true, windowWidth: 360, windowHeight: 640 });
   try {
     const appZh = hostZh.bootApp();
-    assert.equal(appZh.globalData.branding.select.startPractice, '进入练唱');
+    assert.equal(appZh.globalData.branding.select.startPractice, '练唱');
     const pr = hostZh.loadPage('subpackages/score/workbench/workbench.js');
     pr.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
     assert.equal(pr.data.branding.practice.startButton, '开始练唱');

@@ -8,7 +8,7 @@
 
     <view class="card profile-card">
         <view class="profile-block profile-block-first">
-            <text class="field-label">{{branding.about.defaultPartLabel || '常用声部'}}</text>
+            <text class="field-label">{{branding.about.defaultPartLabel || '我的声部'}}</text>
             <view class="part-grid-2x2">
                 <view
                     wx:for="{{partOptions}}"

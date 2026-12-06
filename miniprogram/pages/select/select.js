@@ -206,10 +206,11 @@ Page({
         const first = SONGS[0];
         const parts = (branding.select && branding.select.parts) || [];
         const profile = getUserProfile();
-        const preferredPart = profile && parts.some((p) => p.id === profile.defaultPart)
+        const validIds = new Set(parts.length ? parts.map((p) => p.id) : ['S', 'A', 'T', 'B']);
+        const preferredPart = profile && validIds.has(profile.defaultPart)
             ? profile.defaultPart
             : '';
-        this._userSelectedPart = false;
+        this._lastProfileDefaultPart = preferredPart;
         this._userSelectedSong = false;
         this._choirApi = options && options.choirApi ? options.choirApi : null;
         const baseSongs = isEnglishLocale() ? SONGS.map((song) => ({
@@ -232,7 +233,7 @@ Page({
             parts,
             selectedSongId: this.requestedSongId && getSong(this.requestedSongId)
                 ? this.requestedSongId : first?.id || '',
-            selectedPartId: preferredPart || (parts[0] ? parts[0].id : ''),
+            selectedPartId: preferredPart || (parts[0] ? parts[0].id : 'S'),
             choirEnabled,
             shareEnabled: cloudConfig.TIER_MODE !== 'tier3' && !!cloudConfig.ENABLE_CLOUD_SHARE,
             myChoirs,
@@ -432,8 +433,22 @@ Page({
 
         const parts = this.data.parts || [];
         const profile = getUserProfile();
-        const nextPartPatch = !this._userSelectedPart && profile && parts.some((p) => p.id === profile.defaultPart)
-            ? { selectedPartId: profile.defaultPart }
+        const validPartIds = new Set(parts.length ? parts.map((p) => p.id) : ['S', 'A', 'T', 'B']);
+        const profilePart = profile && validPartIds.has(profile.defaultPart) ? profile.defaultPart : '';
+        let nextSelectedPartId = this.data.selectedPartId;
+        if (profilePart && profilePart !== (this._lastProfileDefaultPart || '')) {
+            nextSelectedPartId = profilePart;
+            this._lastProfileDefaultPart = profilePart;
+        } else {
+            if (!profilePart) {
+                this._lastProfileDefaultPart = '';
+            }
+            if (!nextSelectedPartId || !validPartIds.has(nextSelectedPartId)) {
+                nextSelectedPartId = profilePart || (parts[0] ? parts[0].id : 'S');
+            }
+        }
+        const nextPartPatch = nextSelectedPartId !== this.data.selectedPartId
+            ? { selectedPartId: nextSelectedPartId }
             : {};
 
         this.setData({
@@ -646,7 +661,6 @@ Page({
     },
 
     handlePartTap(event) {
-        this._userSelectedPart = true;
         this.setData({ selectedPartId: event.currentTarget.dataset.id });
     },
 
@@ -940,7 +954,12 @@ Page({
             wx.navigateTo({ url: '/subpackages/omr/mapping/mapping?id=' + readyId });
             return;
         }
-        wx.navigateTo({ url: '/subpackages/score/workbench/workbench?mode=view&songId=' + readyId + (imported?.isDraft ? '&draft=1' : '') });
+        const role = this.data.selectedPartId || 'S';
+        wx.navigateTo({
+            url: '/subpackages/score/workbench/workbench?mode=view&songId=' + readyId
+                + '&role=' + encodeURIComponent(role)
+                + (imported?.isDraft ? '&draft=1' : ''),
+        });
     },
 
     openPracticeById(readyId, selectedPartId) {

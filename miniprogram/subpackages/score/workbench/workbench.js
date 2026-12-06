@@ -7,6 +7,7 @@ const { MIX_MODES, MIX_CHANNELS, MAX_CHANNEL_GAIN, createChannelMixState, buildM
   normalizeLoopRange, resolveOccurrenceIndex, findMeasureIndexAtSeconds } = require('../utils/mixer.js');
 const defaultBranding = require('../../../config/branding.js');
 const { getAudioRoute } = require('../../../utils/audio-option.js');
+const { getUserProfile } = require('../../../utils/user-profile.js');
 const {
   layoutScore,
   getScoreCoreSync,
@@ -68,6 +69,12 @@ function setUpdaterBusy(task, active) {
 const CUE_SECONDS = 0.6;
 const CUE_GAP_SECONDS = 0.3;
 const VALID_ROLES = ['S', 'A', 'T', 'B'];
+function resolveDefaultRole(options) {
+  const explicit = options && (options.role !== undefined && options.role !== '' ? options.role : options.part);
+  if (explicit !== undefined && explicit !== '') return explicit;
+  const profilePart = getUserProfile().defaultPart;
+  return VALID_ROLES.includes(profilePart) ? profilePart : 'S';
+}
 const TOOLBAR_HEIGHT = 48;
 const CAL_STORAGE_KEY = 'dolce_latency_cal_v1';
 const LAST_RESULT_FALLBACK_KEY = 'dolce_last_practice_result_v1';
@@ -596,7 +603,7 @@ const practice = {
         this._mixedLayoutRevision = 0;
         this._lastCanvasKey = '';
         const practiceText = branding.practice || {};
-        const rawRole = options && options.role;
+        const rawRole = options && (options.role !== undefined && options.role !== '' ? options.role : options.part);
         if (rawRole !== undefined && rawRole !== '' && VALID_ROLES.indexOf(rawRole) < 0) {
             this.setData({
                 phase: 'unsupported',
@@ -606,7 +613,7 @@ const practice = {
             });
             return;
         }
-        const role = rawRole || 'S';
+        const role = rawRole || resolveDefaultRole(options);
         const roleName = formatRoleName(branding, role);
         const micSupported = this.practiceScoring.hasRecorder();
         const songId = options && options.songId;
@@ -2547,7 +2554,7 @@ function isEnglishBranding(branding) {
       if (info && /^en(?:$|[-_])/i.test(info.language || '')) return true;
     }
   } catch (err) { /* ignore */ }
-  return !!(branding && branding.select && branding.select.startPractice === 'Start Practice');
+  return !!(branding && branding.select && (branding.select.startPractice === 'Practice' || branding.select.startPractice === 'Start Practice'));
 }
 
 function buildUiStrings(branding) {
@@ -2798,9 +2805,11 @@ Page({
     } catch (err) {
       this.fullSource = null;
     }
-    const practiceParts = data.roles.filter((part) => part.notes.length || (this.data.mode === 'practice' && part.role === (opts.role || 'S')))
+    const resolvedRole = resolveDefaultRole(opts);
+    const preferredRole = VALID_ROLES.includes(resolvedRole) ? resolvedRole : 'S';
+    const practiceParts = data.roles.filter((part) => part.notes.length || (this.data.mode === 'practice' && part.role === preferredRole))
       .map(({ role }) => ({ role, label: formatRoleName(branding, role) }));
-    const practicePartIndex = Math.max(0, practiceParts.findIndex((part) => part.role === opts.role));
+    const practicePartIndex = Math.max(0, practiceParts.findIndex((part) => part.role === preferredRole));
     this.highlightRole = practiceParts[practicePartIndex]?.role || '';
     this.setData({
       title: data.title,

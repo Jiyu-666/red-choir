@@ -614,7 +614,7 @@ test('T2-F12-04: [FAIL_UNTIL_M5] app.js switches cleanly between zh_CN, en-US, a
   try {
     const enApp = enHost.bootApp();
     const enBranding = enApp.globalData.branding;
-    assert.equal(enBranding.select.startPractice, 'Start Practice');
+    assert.equal(enBranding.select.startPractice, 'Practice');
     assert.equal(enBranding.shareLanding.libraryButton, 'Go to Library');
     assert.ok(enBranding.select && enBranding.select.startPractice && !/[\u4e00-\u9fff]/.test(enBranding.select.startPractice),
       '[FAIL_UNTIL_M5] app.js must apply English select strings when language=en-US');
@@ -639,7 +639,7 @@ test('T2-F12-04: [FAIL_UNTIL_M5] app.js switches cleanly between zh_CN, en-US, a
         zhHost.stub.getAppBaseInfo = () => ({});
       }
       const zhApp = zhHost.bootApp();
-      assert.equal(zhApp.globalData.branding.select.startPractice, '进入练唱');
+      assert.equal(zhApp.globalData.branding.select.startPractice, '练唱');
     } finally {
       zhHost.cleanup();
     }

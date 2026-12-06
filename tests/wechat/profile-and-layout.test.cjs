@@ -170,7 +170,7 @@ test('user-profile.js generates persistent RC-XXXXXX ID, trims nickname, validat
   }
 });
 
-test('pages/select preselects defaultPart from user-profile unless user tapped a different part', () => {
+test('pages/select preselects defaultPart from user-profile and updates onShow only when profile defaultPart changes', () => {
   const branding = require(path.join(MP, 'config/branding.js'));
   const { storage, wxStub } = createMockWx();
   const prevWx = global.wx;
@@ -186,21 +186,114 @@ test('pages/select preselects defaultPart from user-profile unless user tapped a
     loaded.page.onLoad();
     assert.equal(loaded.page.data.selectedPartId, 'B');
 
-    // Updating defaultPart before manual tap updates onShow selection
+    // Updating defaultPart in「我的」updates onShow selection
     userProfile.saveUserProfile({ defaultPart: 'T' });
     loaded.page.onShow();
     assert.equal(loaded.page.data.selectedPartId, 'T');
 
-    // Manual tap locks selection for this page instance
+    // Manual tap on home page is kept across onShow while profile defaultPart is unchanged
     loaded.page.handlePartTap({ currentTarget: { dataset: { id: 'A' } } });
     assert.equal(loaded.page.data.selectedPartId, 'A');
-    userProfile.saveUserProfile({ defaultPart: 'S' });
     loaded.page.onShow();
     assert.equal(loaded.page.data.selectedPartId, 'A');
+
+    // Changing「我的声部」in profile propagates to pages/select onShow even after an earlier manual tap
+    userProfile.saveUserProfile({ defaultPart: 'S' });
+    loaded.page.onShow();
+    assert.equal(loaded.page.data.selectedPartId, 'S');
+
+    // Free switching on home page continues to work after propagation
+    loaded.page.handlePartTap({ currentTarget: { dataset: { id: 'B' } } });
+    assert.equal(loaded.page.data.selectedPartId, 'B');
     assert.ok(storage.get('dolce_user_profile_v1'));
   } finally {
     loaded.cleanup();
     global.wx = prevWx;
+  }
+});
+
+test('我的声部 defaultPart propagates to openScoreById, workbench (view & practice), and choir workspace while allowing free switching', async () => {
+  const { createWxHost } = require('./e2e/helpers/wx-runtime.cjs');
+  const host = createWxHost();
+  try {
+    host.bootApp();
+    const userProfile = require(path.join(MP, 'utils/user-profile.js'));
+    userProfile.saveUserProfile({ defaultPart: 'T' });
+
+    // 1) select openScoreById propagates defaultPart in &role=
+    const selectPage = host.loadPage('pages/select/select', { autoLoad: true });
+    selectPage.onShow();
+    assert.equal(selectPage.data.selectedPartId, 'T');
+    selectPage.openScoreById('demo-jasmine-flower');
+    assert.equal(
+      host.lastNav().url,
+      '/subpackages/score/workbench/workbench?mode=view&songId=demo-jasmine-flower&role=T',
+    );
+
+    // 2) workbench view mode defaults to profile.defaultPart when options.role is omitted, and allows switching
+    const wbView = host.loadPage('subpackages/score/workbench/workbench', {
+      query: { mode: 'view', songId: 'demo-jasmine-flower' },
+    });
+    assert.equal(wbView.highlightRole, 'T');
+    assert.equal(wbView.data.practiceParts[wbView.data.practicePartIndex].role, 'T');
+    const altoIdx = wbView.data.practiceParts.findIndex((p) => p.role === 'A');
+    wbView.handleRoleChange({ detail: { value: altoIdx } });
+    assert.equal(wbView.highlightRole, 'A');
+    wbView.unload();
+
+    // Explicit options.role overrides defaultPart
+    const wbExplicitView = host.loadPage('subpackages/score/workbench/workbench', {
+      query: { mode: 'view', songId: 'demo-jasmine-flower', role: 'B' },
+    });
+    assert.equal(wbExplicitView.highlightRole, 'B');
+    wbExplicitView.unload();
+
+    // 3) workbench practice mode defaults to profile.defaultPart when options.part/role is omitted, and allows switching
+    const wbPractice = host.loadPage('subpackages/score/workbench/workbench', { autoLoad: false });
+    await wbPractice.onLoad({ mode: 'practice', songId: 'demo-satb-warmup' });
+    assert.equal(wbPractice.role, 'T');
+    assert.equal(wbPractice.highlightRole, 'T');
+    const sopIdx = wbPractice.data.practiceParts.findIndex((p) => p.role === 'S');
+    wbPractice.handleRoleChange({ detail: { value: sopIdx } });
+    assert.equal(wbPractice.role, 'S');
+    assert.equal(wbPractice.highlightRole, 'S');
+    wbPractice.unload();
+
+    // Explicit options.part overrides defaultPart
+    const wbPracticePartOpt = host.loadPage('subpackages/score/workbench/workbench', { autoLoad: false });
+    await wbPracticePartOpt.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', part: 'A' });
+    assert.equal(wbPracticePartOpt.role, 'A');
+    wbPracticePartOpt.unload();
+
+    // 4) choir workspace handleOpenChoirScore prefers profile.defaultPart over choir.partRole
+    const { getDemoSong } = require(path.join(MP, 'data/songs.js'));
+    const cloudLibrary = require(path.join(MP, 'utils/cloud-library.js'));
+    const origGetChoirScore = cloudLibrary.getChoirScore;
+    cloudLibrary.getChoirScore = async () => ({ ...getDemoSong(), id: 'imp-choir-mock' });
+    try {
+      const ws = host.loadPage('subpackages/choir/workspace/workspace', { autoLoad: false });
+      ws.setData({
+        activeChoir: { choirId: 'c1', name: '测试团', role: 'member', partRole: 'A' },
+        busy: false,
+      });
+      await ws.handleOpenChoirScore({ currentTarget: { dataset: { scoreId: 's1' } } });
+      assert.equal(
+        host.lastNav().url,
+        '/subpackages/score/workbench/workbench?mode=view&songId=imp-choir-mock&role=T',
+      );
+
+      // Falls back to choir.partRole when profile.defaultPart is empty
+      userProfile.saveUserProfile({ defaultPart: '' });
+      await ws.handleOpenChoirScore({ currentTarget: { dataset: { scoreId: 's1' } } });
+      assert.equal(
+        host.lastNav().url,
+        '/subpackages/score/workbench/workbench?mode=view&songId=imp-choir-mock&role=A',
+      );
+    } finally {
+      cloudLibrary.getChoirScore = origGetChoirScore;
+    }
+  } finally {
+    host.cleanup();
   }
 });
 

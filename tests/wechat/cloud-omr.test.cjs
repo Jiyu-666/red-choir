@@ -622,7 +622,7 @@ test('W2-FIX-2: import page hides technical toggles & raw page list by default a
     const page = host.loadPage('pages/import/import.js', { autoLoad: true });
     assert.equal(page.data.showAdvancedImport, false);
     assert.equal(page.data.showSinglePages, false);
-    assert.equal(page.data.branding.importPage.chooseButton, '上传合唱 PDF 或乐谱文件');
+    assert.equal(page.data.branding.importPage.chooseButton, '导入谱子');
     assert.match(page.data.branding.importPage.hint, /可直接导入/);
 
     page.handleToggleAdvancedImport();

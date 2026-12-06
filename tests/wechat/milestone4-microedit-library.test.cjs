@@ -361,7 +361,7 @@ test('select is offline at launch, then supports curated practice, authenticated
     assert.deepEqual(calls, []);
     await page.handleToggleCloudPanel();
     assert.deepEqual(init, [{ env: library.CLOUD_ENV_ID, traceUser: true }]);
-    assert.deepEqual(calls.map(({ action }) => action).sort(), ['listCurated', 'listUserScores']);
+    assert.deepEqual(calls.map(({ action }) => action).sort(), ['listCurated', 'listMyChoirs', 'listUserScores']);
     await page.handleDownloadCurated(event({ id: seed.slug }));
     const curated = getSong(page.data.selectedSongId);
     assert.equal(curated.meta.reviewStatus, 'confirmed');
@@ -373,6 +373,7 @@ test('select is offline at launch, then supports curated practice, authenticated
     assert.ok(score.data.measureCount > 0);
     assert.ok(score.plan.measures.length > 0);
     score.unload();
+    if (page.pendingChoirRefresh) await page.pendingChoirRefresh;
 
     const model = {
       ...draft([pitchItem], seed.xmlInline + '\n'),

@@ -3,6 +3,7 @@ const defaultBranding = require('../../../config/branding.js');
 const cloudConfig = require('../../../utils/cloud-config.js');
 const cloudLibrary = require('../../../utils/cloud-library.js');
 const { listSongs, getSong, canForwardAndBackup, normalizeSongRights } = require('../../../utils/songstore.js');
+const { getUserProfile } = require('../../../utils/user-profile.js');
 
 const PART_ROLES = ['S', 'A', 'T', 'B'];
 const PART_LABELS = { S: '女高 S', A: '女低 A', T: '男高 T', B: '男低 B' };
@@ -680,7 +681,11 @@ Page({
         try {
             const model = await cloudLibrary.getChoirScore(choir.choirId, scoreId);
             this.setData({ busy: false });
-            const roleParam = choir.partRole ? '&role=' + encodeURIComponent(choir.partRole) : '';
+            const profilePart = getUserProfile().defaultPart;
+            const targetRole = (PART_ROLES.includes(profilePart) ? profilePart : '')
+                || (PART_ROLES.includes(choir.partRole) ? choir.partRole : '')
+                || 'S';
+            const roleParam = '&role=' + encodeURIComponent(targetRole);
             wx.navigateTo({
                 url: '/subpackages/score/workbench/workbench?mode=view&songId=' + encodeURIComponent(model.id) + roleParam,
             });

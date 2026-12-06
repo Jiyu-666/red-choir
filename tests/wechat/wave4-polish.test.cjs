@@ -154,7 +154,7 @@ test('W4-M1: app.js wires updater onLaunch/onShow and supports zh_CN/undefined/e
     }
     require(appPath);
     assert.ok(capturedApp);
-    assert.equal(capturedApp.globalData.branding.select.startPractice, '进入练唱');
+    assert.equal(capturedApp.globalData.branding.select.startPractice, '练唱');
 
     capturedApp.updater.resetUpdaterForTests();
     capturedApp.onLaunch();

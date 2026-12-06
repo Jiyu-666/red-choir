@@ -34,6 +34,8 @@ const CHOIR_MEMBERS = 'choir_members';
 const CHOIR_SCORES = 'choir_scores';
 const CHOIR_ASSIGNMENTS = 'choir_assignments';
 const CHOIR_HOMEWORK = 'choir_homework';
+const CHOIR_CHECKINS = 'choir_checkins';
+const CHOIR_CHECKIN_RECORDS = 'choir_checkin_records';
 const SHARE_TOKENS = 'share_tokens';
 const SHARE_SNAPSHOTS = 'share_snapshots';
 const ERRATA_INBOX = 'errata_inbox';
@@ -109,6 +111,130 @@ function choirScoreDocId(choirId, scoreId) {
 
 function homeworkDocId(assignmentId, openid) {
   return 'hw_' + assignmentId + '_' + sha256(openid).slice(0, 16);
+}
+
+function checkinRecordDocId(checkinId, openid) {
+  return 'chkrec_' + sha256(checkinId + '\0' + openid).slice(0, 24);
+}
+
+function assertValidCoordinate(latitude, longitude, label = 'coordinates') {
+  if (
+    typeof latitude !== 'number' || !Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
+    typeof longitude !== 'number' || !Number.isFinite(longitude) || longitude < -180 || longitude > 180
+  ) {
+    fail('LIBRARY_INVALID_SCORE', `Invalid ${label} latitude/longitude.`);
+  }
+}
+
+function haversineMeters(lat1, lng1, lat2, lng2) {
+  assertValidCoordinate(lat1, lng1, 'origin');
+  assertValidCoordinate(lat2, lng2, 'target');
+  const R = 6371000;
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) *
+    Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+  return Math.max(0, Math.round(R * c));
+}
+
+function normalizeCheckinLocation(loc) {
+  if (!loc || typeof loc !== 'object' || Array.isArray(loc)) {
+    fail('LIBRARY_INVALID_SCORE', 'Check-in location is required.');
+  }
+  assertValidCoordinate(loc.latitude, loc.longitude, 'check-in location');
+  if (loc.name !== undefined && loc.name !== null && typeof loc.name !== 'string') {
+    fail('LIBRARY_INVALID_SCORE', 'Location name must be a string.');
+  }
+  if (loc.address !== undefined && loc.address !== null && typeof loc.address !== 'string') {
+    fail('LIBRARY_INVALID_SCORE', 'Location address must be a string.');
+  }
+  const rawName = typeof loc.name === 'string' ? loc.name.trim() : '';
+  const rawAddress = typeof loc.address === 'string' ? loc.address.trim() : '';
+  if (rawName.length > 80) fail('LIBRARY_INVALID_SCORE', 'Location name must be <= 80 characters.');
+  if (rawAddress.length > 160) fail('LIBRARY_INVALID_SCORE', 'Location address must be <= 160 characters.');
+  return {
+    name: rawName || '排练签到点',
+    address: rawAddress,
+    latitude: loc.latitude,
+    longitude: loc.longitude,
+  };
+}
+
+function parseTimestampMs(value, label) {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value <= 0) fail('LIBRARY_INVALID_SCORE', `Invalid ${label} timestamp.`);
+    return Math.trunc(value);
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const ms = Date.parse(value);
+    if (!Number.isFinite(ms)) fail('LIBRARY_INVALID_SCORE', `Invalid ${label} date string.`);
+    return ms;
+  }
+  fail('LIBRARY_INVALID_SCORE', `Invalid ${label}.`);
+}
+
+function computeCheckinPhase(checkin, nowMs = Date.now()) {
+  if (!checkin || checkin.status === 'closed') return 'closed';
+  const startsAtMs = Date.parse(checkin.startsAt);
+  const endsAtMs = Date.parse(checkin.endsAt);
+  if (Number.isFinite(startsAtMs) && nowMs < startsAtMs) return 'upcoming';
+  if (Number.isFinite(endsAtMs) && nowMs > endsAtMs) return 'ended';
+  return 'open';
+}
+
+function sanitizeCheckin(doc, nowMs = Date.now()) {
+  if (!doc) return null;
+  return {
+    checkinId: doc.checkinId,
+    choirId: doc.choirId,
+    title: doc.title,
+    startsAt: doc.startsAt,
+    endsAt: doc.endsAt,
+    location: doc.location,
+    radiusMeters: doc.radiusMeters,
+    status: doc.status || 'active',
+    phase: computeCheckinPhase(doc, nowMs),
+    createdByAlias: doc.createdByAlias || '',
+    closedAt: doc.closedAt || null,
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
+  };
+}
+
+function sanitizeCheckinRecord(rec) {
+  if (!rec) return null;
+  return {
+    recordId: rec.recordId,
+    checkinId: rec.checkinId,
+    status: rec.status,
+    source: rec.source,
+    distanceMeters: rec.distanceMeters ?? null,
+    note: rec.note || '',
+    checkedInAt: rec.checkedInAt || null,
+    updatedAt: rec.updatedAt || null,
+  };
+}
+
+function computeCheckinStats(scopedMembers, recordsByOpenId) {
+  let presentCount = 0;
+  let leaveCount = 0;
+  let absentCount = 0;
+  for (const m of scopedMembers) {
+    const rec = recordsByOpenId.get(m._openid);
+    if (rec && rec.status === 'present') presentCount++;
+    else if (rec && rec.status === 'leave') leaveCount++;
+    else absentCount++;
+  }
+  return {
+    totalMembers: scopedMembers.length,
+    presentCount,
+    leaveCount,
+    absentCount,
+  };
 }
 
 function sanitizeAssignment(doc, member, openid) {
@@ -1021,7 +1147,9 @@ function createHandler({
           assertTierFeature(tierMode, 'choir');
           const isUpdate = action === 'updateChoirScore';
           const { choir, member } = await getChoirAndMembership(request.choirId, openid);
-          if (member.role !== 'leader') fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader can publish or update choir scores.');
+          if (member.role !== 'leader' && member.role !== 'section_leader') {
+            fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader or section leader can publish or update choir scores.');
+          }
 
           const scoreId = request.scoreId || (!isUpdate ? 'cs-' + randomBytes(8).toString('hex') : null);
           if (!localIdOf(scoreId)) fail('LIBRARY_INVALID_SCORE', 'Invalid choir score ID.');
@@ -1692,6 +1820,465 @@ function createHandler({
           return { ok: true, homeworkId: submission.homeworkId, status: 'reviewed', feedback };
         }
 
+        // --- Choir GPS Rehearsal Check-In System ---
+        case 'createCheckin': {
+          assertTierFeature(tierMode, 'choir');
+          const { choir, member } = await getChoirAndMembership(request.choirId, openid);
+          if (member.role !== 'leader') {
+            fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader can create rehearsal check-ins.');
+          }
+          const title = typeof request.title === 'string' ? request.title.trim() : '';
+          if (!title || title.length > 60) {
+            fail('LIBRARY_INVALID_SCORE', 'Check-in title must be 1-60 characters.');
+          }
+          const nowMs = Date.now();
+          const startsAtMs = request.startsAt === undefined || request.startsAt === null
+            ? nowMs
+            : parseTimestampMs(request.startsAt, 'startsAt');
+          if (request.endsAt === undefined || request.endsAt === null) {
+            fail('LIBRARY_INVALID_SCORE', 'Check-in endsAt is required.');
+          }
+          const endsAtMs = parseTimestampMs(request.endsAt, 'endsAt');
+          if (endsAtMs <= startsAtMs) {
+            fail('LIBRARY_INVALID_SCORE', 'Check-in endsAt must be strictly after startsAt.');
+          }
+          if (endsAtMs - startsAtMs > 24 * 60 * 60 * 1000) {
+            fail('LIBRARY_INVALID_SCORE', 'Check-in duration cannot exceed 24 hours.');
+          }
+          const location = normalizeCheckinLocation(request.location);
+          const radiusMeters = request.radiusMeters === undefined || request.radiusMeters === null
+            ? 200
+            : request.radiusMeters;
+          if (!Number.isSafeInteger(radiusMeters) || radiusMeters < 30 || radiusMeters > 5000) {
+            fail('LIBRARY_INVALID_SCORE', 'radiusMeters must be an integer between 30 and 5000.');
+          }
+
+          const modText = [title, location.name, location.address].filter(Boolean).join('\n');
+          await checkTextModeration({ cloud, openid, scene: 2, text: modText, label: 'check-in details' });
+
+          const checkinId = 'chk-' + randomBytes(6).toString('hex');
+          const nowIso = new Date(nowMs).toISOString();
+          const doc = {
+            checkinId,
+            choirId: choir.choirId,
+            title,
+            startsAt: new Date(startsAtMs).toISOString(),
+            endsAt: new Date(endsAtMs).toISOString(),
+            location,
+            radiusMeters,
+            status: 'active',
+            contentStatus: 'active',
+            createdByOpenId: openid,
+            createdByAlias: member.alias || '团长',
+            closedAt: null,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+          await ensureCollectionSet(CHOIR_CHECKINS, checkinId, doc);
+          return { ok: true, checkin: sanitizeCheckin(doc, nowMs) };
+        }
+
+        case 'closeCheckin': {
+          assertTierFeature(tierMode, 'choir');
+          const { choir, member } = await getChoirAndMembership(request.choirId, openid);
+          if (member.role !== 'leader') {
+            fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader can close rehearsal check-ins.');
+          }
+          if (!localIdOf(request.checkinId)) fail('LIBRARY_INVALID_SCORE', 'Invalid checkinId.');
+          const res = await querySafe(CHOIR_CHECKINS, (col) =>
+            col.where({ choirId: choir.choirId, checkinId: request.checkinId }).limit(1).get());
+          const checkin = res.data?.[0];
+          if (!checkin || (checkin.contentStatus && checkin.contentStatus !== 'active')) {
+            fail('LIBRARY_NOT_FOUND', 'Check-in session not found.');
+          }
+          const nowIso = new Date().toISOString();
+          await conditionalUpdate(CHOIR_CHECKINS, { _id: checkin._id, choirId: choir.choirId }, {
+            status: 'closed',
+            closedAt: nowIso,
+            updatedAt: nowIso,
+          });
+          return { ok: true, checkinId: checkin.checkinId, status: 'closed', closedAt: nowIso, updatedAt: nowIso };
+        }
+
+        case 'listCheckins': {
+          assertTierFeature(tierMode, 'choir');
+          const { choir, member } = await getChoirAndMembership(request.choirId, openid);
+          let limit = 20;
+          if (request.limit !== undefined) {
+            if (!Number.isSafeInteger(request.limit) || request.limit < 1) {
+              fail('LIBRARY_INVALID_SCORE', 'limit must be a positive integer.');
+            }
+            limit = Math.min(50, request.limit);
+          }
+          const chkRes = await querySafe(CHOIR_CHECKINS, (col) =>
+            col.where({ choirId: choir.choirId }).orderBy('createdAt', 'desc').limit(limit).get());
+          const checkins = (chkRes.data || []).filter((c) => c && (!c.contentStatus || c.contentStatus === 'active'));
+          const nowMs = Date.now();
+
+          const activeChkRes = await querySafe(CHOIR_CHECKINS, (col) =>
+            col.where({ choirId: choir.choirId, status: 'active' }).limit(100).get());
+          const activeOpenCount = (activeChkRes.data || [])
+            .filter((c) => c && (!c.contentStatus || c.contentStatus === 'active') && computeCheckinPhase(c, nowMs) === 'open')
+            .length;
+
+          let scopedMembers = null;
+          if (member.role === 'leader') {
+            const memRes = await querySafe(CHOIR_MEMBERS, (col) =>
+              col.where({ choirId: choir.choirId, status: 'active' }).limit(MAX_CHOIR_MEMBERS).get());
+            scopedMembers = memRes.data || [];
+          } else if (member.role === 'section_leader') {
+            if (PART_ROLES.has(member.partRole)) {
+              const memRes = await querySafe(CHOIR_MEMBERS, (col) =>
+                col.where({ choirId: choir.choirId, status: 'active', partRole: member.partRole }).limit(MAX_CHOIR_MEMBERS).get());
+              scopedMembers = memRes.data || [];
+            } else {
+              scopedMembers = [];
+            }
+          }
+
+          const recordResults = await Promise.all(checkins.map((chk) =>
+            querySafe(CHOIR_CHECKIN_RECORDS, (col) =>
+              member.role === 'member'
+                ? col.where({ choirId: choir.choirId, checkinId: chk.checkinId, memberOpenId: openid }).limit(1).get()
+                : col.where({ choirId: choir.choirId, checkinId: chk.checkinId }).limit(MAX_CHOIR_MEMBERS + 10).get())));
+
+          const items = checkins.map((chk, idx) => {
+            const rows = recordResults[idx]?.data || [];
+            const recordsByOpenId = new Map(rows.map((r) => [r.memberOpenId, r]));
+            const myRec = recordsByOpenId.get(openid) || null;
+            let stats = null;
+            if (member.role === 'leader') {
+              stats = { ...computeCheckinStats(scopedMembers, recordsByOpenId), scope: 'choir' };
+            } else if (member.role === 'section_leader') {
+              stats = {
+                ...computeCheckinStats(scopedMembers, recordsByOpenId),
+                scope: 'part',
+                partRole: member.partRole ?? null,
+              };
+            }
+            return {
+              ...sanitizeCheckin(chk, nowMs),
+              myRecord: sanitizeCheckinRecord(myRec),
+              stats,
+            };
+          });
+
+          return { ok: true, choirId: choir.choirId, activeOpenCount, items };
+        }
+
+        case 'submitCheckin': {
+          assertTierFeature(tierMode, 'choir');
+          const { choir, member } = await getChoirAndMembership(request.choirId, openid);
+          if (!localIdOf(request.checkinId)) fail('LIBRARY_INVALID_SCORE', 'Invalid checkinId.');
+          assertValidCoordinate(request.latitude, request.longitude, 'member location');
+          if (request.accuracy !== undefined && request.accuracy !== null) {
+            if (typeof request.accuracy !== 'number' || !Number.isFinite(request.accuracy) || request.accuracy < 0) {
+              fail('LIBRARY_INVALID_SCORE', 'Invalid GPS accuracy.');
+            }
+          }
+
+          const chkRes = await querySafe(CHOIR_CHECKINS, (col) =>
+            col.where({ choirId: choir.choirId, checkinId: request.checkinId }).limit(1).get());
+          const checkin = chkRes.data?.[0];
+          if (!checkin || (checkin.contentStatus && checkin.contentStatus !== 'active')) {
+            fail('LIBRARY_NOT_FOUND', 'Check-in session not found.');
+          }
+          if (checkin.status !== 'active') {
+            fail('CHECKIN_CLOSED', 'This check-in session has been closed.');
+          }
+          const nowMs = Date.now();
+          const startsAtMs = Date.parse(checkin.startsAt);
+          const endsAtMs = Date.parse(checkin.endsAt);
+          if (Number.isFinite(startsAtMs) && nowMs < startsAtMs) {
+            fail('CHECKIN_NOT_STARTED', 'Check-in has not started yet.');
+          }
+          if (Number.isFinite(endsAtMs) && nowMs > endsAtMs) {
+            fail('CHECKIN_EXPIRED', 'Check-in window has expired.');
+          }
+
+          const distanceMeters = haversineMeters(
+            request.latitude,
+            request.longitude,
+            checkin.location.latitude,
+            checkin.location.longitude,
+          );
+          if (distanceMeters > checkin.radiusMeters) {
+            return {
+              ok: false,
+              code: 'OUT_OF_RANGE',
+              message: `Current distance ${distanceMeters}m exceeds allowed radius of ${checkin.radiusMeters}m.`,
+              distanceMeters,
+              radiusMeters: checkin.radiusMeters,
+            };
+          }
+
+          const nowIso = new Date(nowMs).toISOString();
+          const recordId = checkinRecordDocId(checkin.checkinId, openid);
+          const recordDoc = {
+            recordId,
+            checkinId: checkin.checkinId,
+            choirId: choir.choirId,
+            memberOpenId: openid,
+            memberAlias: member.alias || '成员',
+            partRole: member.partRole || '',
+            status: 'present',
+            source: 'gps',
+            distanceMeters,
+            note: '',
+            checkedInAt: nowIso,
+            updatedAt: nowIso,
+          };
+          await ensureCollectionSet(CHOIR_CHECKIN_RECORDS, recordId, recordDoc);
+          return {
+            ok: true,
+            record: sanitizeCheckinRecord(recordDoc),
+            distanceMeters,
+            radiusMeters: checkin.radiusMeters,
+          };
+        }
+
+        case 'markCheckinMember': {
+          assertTierFeature(tierMode, 'choir');
+          const { choir, member } = await getChoirAndMembership(request.choirId, openid);
+          if (member.role !== 'leader') {
+            fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader can manually mark attendance.');
+          }
+          if (!localIdOf(request.checkinId)) fail('LIBRARY_INVALID_SCORE', 'Invalid checkinId.');
+          if (!localIdOf(request.targetOpenId)) fail('LIBRARY_INVALID_SCORE', 'Invalid targetOpenId.');
+          if (request.status !== 'present' && request.status !== 'leave' && request.status !== 'absent') {
+            fail('LIBRARY_INVALID_SCORE', 'Attendance status must be present, leave, or absent.');
+          }
+          if (request.note !== undefined && request.note !== null && typeof request.note !== 'string') {
+            fail('LIBRARY_INVALID_SCORE', 'Attendance note must be a string.');
+          }
+          const note = typeof request.note === 'string' ? request.note.trim() : '';
+          if (note.length > 120) {
+            fail('LIBRARY_INVALID_SCORE', 'Attendance note must be <= 120 characters.');
+          }
+
+          const chkRes = await querySafe(CHOIR_CHECKINS, (col) =>
+            col.where({ choirId: choir.choirId, checkinId: request.checkinId }).limit(1).get());
+          const checkin = chkRes.data?.[0];
+          if (!checkin || (checkin.contentStatus && checkin.contentStatus !== 'active')) {
+            fail('LIBRARY_NOT_FOUND', 'Check-in session not found.');
+          }
+
+          const targetRes = await querySafe(CHOIR_MEMBERS, (col) =>
+            col.where({ choirId: choir.choirId, _openid: request.targetOpenId, status: 'active' }).limit(1).get());
+          const targetMember = targetRes.data?.[0];
+          if (!targetMember) {
+            fail('LIBRARY_NOT_FOUND', 'Active choir member not found.');
+          }
+
+          if (request.status === 'absent') {
+            try {
+              await db.collection(CHOIR_CHECKIN_RECORDS)
+                .where({ choirId: choir.choirId, checkinId: checkin.checkinId, memberOpenId: request.targetOpenId })
+                .remove();
+            } catch (error) {
+              if (!collectionMissing(error)) throw error;
+            }
+            return { ok: true, targetOpenId: request.targetOpenId, status: 'absent', record: null };
+          }
+
+          if (note) {
+            await checkTextModeration({ cloud, openid, scene: 2, text: note, label: 'check-in note' });
+          }
+          const nowIso = new Date().toISOString();
+          const recordId = checkinRecordDocId(checkin.checkinId, request.targetOpenId);
+          const recordDoc = {
+            recordId,
+            checkinId: checkin.checkinId,
+            choirId: choir.choirId,
+            memberOpenId: request.targetOpenId,
+            memberAlias: targetMember.alias || '成员',
+            partRole: targetMember.partRole || '',
+            status: request.status,
+            source: 'leader_manual',
+            distanceMeters: null,
+            note,
+            markedByOpenId: openid,
+            checkedInAt: nowIso,
+            updatedAt: nowIso,
+          };
+          await ensureCollectionSet(CHOIR_CHECKIN_RECORDS, recordId, recordDoc);
+          return {
+            ok: true,
+            targetOpenId: request.targetOpenId,
+            status: request.status,
+            record: sanitizeCheckinRecord(recordDoc),
+          };
+        }
+
+        case 'getCheckinDetail': {
+          assertTierFeature(tierMode, 'choir');
+          const { choir, member } = await getChoirAndMembership(request.choirId, openid);
+          if (member.role !== 'leader' && member.role !== 'section_leader') {
+            fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader or section leader can inspect check-in details.');
+          }
+          if (!localIdOf(request.checkinId)) fail('LIBRARY_INVALID_SCORE', 'Invalid checkinId.');
+          const chkRes = await querySafe(CHOIR_CHECKINS, (col) =>
+            col.where({ choirId: choir.choirId, checkinId: request.checkinId }).limit(1).get());
+          const checkin = chkRes.data?.[0];
+          if (!checkin || (checkin.contentStatus && checkin.contentStatus !== 'active')) {
+            fail('LIBRARY_NOT_FOUND', 'Check-in session not found.');
+          }
+
+          const isLeader = member.role === 'leader';
+          const memRes = isLeader
+            ? await querySafe(CHOIR_MEMBERS, (col) =>
+                col.where({ choirId: choir.choirId, status: 'active' }).limit(MAX_CHOIR_MEMBERS).get())
+            : (PART_ROLES.has(member.partRole)
+              ? await querySafe(CHOIR_MEMBERS, (col) =>
+                  col.where({ choirId: choir.choirId, status: 'active', partRole: member.partRole }).limit(MAX_CHOIR_MEMBERS).get())
+              : { data: [] });
+          const scopedMembers = memRes.data || [];
+
+          const recRes = await querySafe(CHOIR_CHECKIN_RECORDS, (col) =>
+            col.where({ choirId: choir.choirId, checkinId: checkin.checkinId }).limit(MAX_CHOIR_MEMBERS + 10).get());
+          const scopedOpenIds = new Set(scopedMembers.map((m) => m._openid));
+          const recordsByOpenId = new Map();
+          for (const r of recRes.data || []) {
+            if (scopedOpenIds.has(r.memberOpenId)) {
+              recordsByOpenId.set(r.memberOpenId, r);
+            }
+          }
+
+          const summary = computeCheckinStats(scopedMembers, recordsByOpenId);
+          const partKeys = isLeader
+            ? ['S', 'A', 'T', 'B', 'unassigned']
+            : (PART_ROLES.has(member.partRole) ? [member.partRole] : []);
+          const byPart = {};
+          for (const key of partKeys) {
+            const partMembers = scopedMembers.filter((m) =>
+              (PART_ROLES.has(m.partRole) ? m.partRole : 'unassigned') === key);
+            const partStats = computeCheckinStats(partMembers, recordsByOpenId);
+            byPart[key] = {
+              ...partStats,
+              attendanceRate: partStats.totalMembers > 0
+                ? Math.round((partStats.presentCount / partStats.totalMembers) * 100)
+                : 0,
+            };
+          }
+
+          const members = scopedMembers.map((m) => {
+            const rec = recordsByOpenId.get(m._openid);
+            const status = rec && (rec.status === 'present' || rec.status === 'leave') ? rec.status : 'absent';
+            return {
+              openId: m._openid,
+              alias: m.alias,
+              role: m.role,
+              partRole: m.partRole ?? null,
+              status,
+              source: status === 'absent' ? null : (rec.source || null),
+              distanceMeters: status === 'absent' ? null : (rec.distanceMeters ?? null),
+              note: status === 'absent' ? '' : (rec.note || ''),
+              checkedInAt: status === 'absent' ? null : (rec.checkedInAt || null),
+            };
+          });
+
+          return {
+            ok: true,
+            checkin: sanitizeCheckin(checkin),
+            scope: isLeader ? 'choir' : 'part',
+            partRole: isLeader ? null : (member.partRole ?? null),
+            summary,
+            byPart,
+            members,
+          };
+        }
+
+        case 'getAttendanceSummary': {
+          assertTierFeature(tierMode, 'choir');
+          const { choir, member } = await getChoirAndMembership(request.choirId, openid);
+          if (member.role !== 'leader' && member.role !== 'section_leader') {
+            fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader or section leader can inspect attendance summary.');
+          }
+          let limit = 30;
+          if (request.limit !== undefined) {
+            if (!Number.isSafeInteger(request.limit) || request.limit < 1) {
+              fail('LIBRARY_INVALID_SCORE', 'limit must be a positive integer.');
+            }
+            limit = Math.min(100, request.limit);
+          }
+
+          const chkRes = await querySafe(CHOIR_CHECKINS, (col) =>
+            col.where({ choirId: choir.choirId }).orderBy('createdAt', 'desc').limit(limit).get());
+          const sessions = (chkRes.data || []).filter((c) => c && (!c.contentStatus || c.contentStatus === 'active'));
+          const totalSessions = sessions.length;
+
+          const isLeader = member.role === 'leader';
+          const memRes = isLeader
+            ? await querySafe(CHOIR_MEMBERS, (col) =>
+                col.where({ choirId: choir.choirId, status: 'active' }).limit(MAX_CHOIR_MEMBERS).get())
+            : (PART_ROLES.has(member.partRole)
+              ? await querySafe(CHOIR_MEMBERS, (col) =>
+                  col.where({ choirId: choir.choirId, status: 'active', partRole: member.partRole }).limit(MAX_CHOIR_MEMBERS).get())
+              : { data: [] });
+          const scopedMembers = memRes.data || [];
+
+          const sessionRecords = await Promise.all(sessions.map((s) =>
+            querySafe(CHOIR_CHECKIN_RECORDS, (col) =>
+              col.where({ choirId: choir.choirId, checkinId: s.checkinId }).limit(MAX_CHOIR_MEMBERS + 10).get())));
+          const sessionMaps = sessionRecords.map((r) => new Map((r.data || []).map((row) => [row.memberOpenId, row])));
+
+          let totalPresentAll = 0;
+          const members = scopedMembers.map((m) => {
+            let presentCount = 0;
+            let leaveCount = 0;
+            let absentCount = 0;
+            for (const recMap of sessionMaps) {
+              const rec = recMap.get(m._openid);
+              if (rec && rec.status === 'present') presentCount++;
+              else if (rec && rec.status === 'leave') leaveCount++;
+              else absentCount++;
+            }
+            totalPresentAll += presentCount;
+            return {
+              openId: m._openid,
+              alias: m.alias,
+              partRole: m.partRole ?? null,
+              presentCount,
+              leaveCount,
+              absentCount,
+              attendanceRate: totalSessions > 0 ? Math.round((presentCount / totalSessions) * 100) : 0,
+            };
+          });
+
+          const partKeys = isLeader
+            ? ['S', 'A', 'T', 'B', 'unassigned']
+            : (PART_ROLES.has(member.partRole) ? [member.partRole] : []);
+          const byPart = {};
+          for (const key of partKeys) {
+            const partMembers = members.filter((m) =>
+              (PART_ROLES.has(m.partRole) ? m.partRole : 'unassigned') === key);
+            const presentCount = partMembers.reduce((sum, m) => sum + m.presentCount, 0);
+            const leaveCount = partMembers.reduce((sum, m) => sum + m.leaveCount, 0);
+            const absentCount = partMembers.reduce((sum, m) => sum + m.absentCount, 0);
+            const denom = partMembers.length * totalSessions;
+            byPart[key] = {
+              memberCount: partMembers.length,
+              presentCount,
+              leaveCount,
+              absentCount,
+              attendanceRate: denom > 0 ? Math.round((presentCount / denom) * 100) : 0,
+            };
+          }
+
+          const totalDenom = members.length * totalSessions;
+          const overallAttendanceRate = totalDenom > 0 ? Math.round((totalPresentAll / totalDenom) * 100) : 0;
+
+          return {
+            ok: true,
+            scope: isLeader ? 'choir' : 'part',
+            partRole: isLeader ? null : (member.partRole ?? null),
+            totalSessions,
+            overallAttendanceRate,
+            byPart,
+            members,
+          };
+        }
+
         // --- Share Tokens (Tier 1) & 24h Single-Claim Snapshots (Tier 1/2) ---
         case 'createShareToken': {
           assertTierFeature(tierMode, 'share_any');
@@ -2222,8 +2809,14 @@ function createHandler({
           fail('LIBRARY_INVALID_ACTION', 'Unknown score library action.');
       }
     } catch (error) {
-      if (typeof error?.code === 'string' && error.code.startsWith('LIBRARY_')) {
-        return { ok: false, code: error.code, message: error.message };
+      if (typeof error?.code === 'string' && (error.code.startsWith('LIBRARY_') || error.code.startsWith('CHECKIN_') || error.code === 'OUT_OF_RANGE')) {
+        return {
+          ok: false,
+          code: error.code,
+          message: error.message,
+          ...(error.distanceMeters !== undefined ? { distanceMeters: error.distanceMeters } : {}),
+          ...(error.radiusMeters !== undefined ? { radiusMeters: error.radiusMeters } : {}),
+        };
       }
       return { ok: false, code: 'LIBRARY_UNAVAILABLE', message: 'The score library is temporarily unavailable.' };
     }
