@@ -275,6 +275,11 @@ async function run() {
   assert.equal((await call(host, 'reserveUpload', { localId: payload.localId, revision, ...tcbMeta })).ok, true);
   assert.equal((await call(host, 'syncUpsertUserScore', { ...payload, ...tcbMeta })).ok, true);
   assert.equal((await call(host, 'deleteUserScore', { localId: payload.localId, ...tcbMeta })).ok, true);
+  // Production-length CloudBase XML fileIDs (>192 chars) must not false-positive as base64 audio
+  const { assertNoAudioPayload: checkNoAudio } = require('../../cloudfunctions/score-library/lib/library-payload.js');
+  const longRealFileID = 'cloud://dolce-d0g4g643258589ae3.646f-dolce-d0g4g643258589ae3-1529064662/user-scores/ohprtxcFeFqE4S7-6TTvL-Yidsd4/rehearsal-jinzhao/' + 'a'.repeat(64) + '-' + 'b'.repeat(32) + '.xml';
+  checkNoAudio({ xmlFileID: longRealFileID });
+  assert.throws(() => checkNoAudio({ xmlFileID: 'cloud://b/user-scores/' + 'A'.repeat(200) + '.xml' }), { code: 'LIBRARY_AUDIO_FORBIDDEN' });
 
   // Contract A Exit 2 strict enforcement on syncUpsertUserScore
   const { licenseSource: _ls, visibility: _vis, allowForwardAndBackup: _afb, allowVectorPdfExport: _avp, contentStatus: _cs, ...noRightsPayload } = payload;

@@ -1,6 +1,7 @@
 /** Score library privacy and Contract A validation shared with the independently deployed function. */
 const AUDIO_WORD = /(?:^|[^a-z0-9])(?:audio|pcm|recording|recordings|microphone|mic|samples|wav|mp3|m4a|ogg|aac|flac|opus|webm|voicebuffer)(?=$|[^a-z0-9])/i;
 const MEDIA_VALUE = /data\s*:|audio\/|\.(?:wav|mp3|pcm|m4a|silk|ogg|aac|flac|opus|webm)|[A-Za-z0-9+/_-]{192}/i;
+const CLOUD_SCORE_XML_FILE_ID = /^cloud:\/\/[A-Za-z0-9._-]{1,128}\/(?:user-scores\/[A-Za-z0-9_-]{1,128}\/[A-Za-z0-9_-]{1,128}\/[a-f0-9]{64}-[a-f0-9]{32}|(?:user-scores-verified|choir-scores)\/[A-Za-z0-9_-]{1,128}\/[A-Za-z0-9_-]{1,128}\/[a-f0-9]{64})\.xml$/;
 const AUDIO_TAG = /^(?:[\w-]+:)?(?:audio|recording|pcm|microphone|mic|samples|audioBuffer|voiceBuffer|play|listen)$/i;
 const BINARY_XML = /[\0-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/;
 
@@ -24,6 +25,7 @@ function assertNoAudioPayload(value) {
   const reject = audioForbidden;
   function scan(entry, depth) {
     if (typeof entry === 'string') {
+      if (CLOUD_SCORE_XML_FILE_ID.test(entry)) return;
       if (MEDIA_VALUE.test(entry) || /^(?:audio|pcm|recording|mic|samples|voiceBuffer|audioBuffer|wav|mp3|m4a|ogg|aac)$/i.test(entry)) reject();
       return;
     }
