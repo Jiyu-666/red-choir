@@ -75,6 +75,16 @@ function showSilentToast(title) {
     }
 }
 
+function buildChoirSummaryText(myChoirs, branding) {
+    if (!Array.isArray(myChoirs) || !myChoirs.length) return '';
+    const first = myChoirs[0];
+    if (myChoirs.length === 1) {
+        return first.roleLabel ? `${first.name} · ${first.roleLabel}` : first.name;
+    }
+    const suffix = (branding && branding.about && branding.about.choirCompactMultiSuffix) || ' 个合唱团';
+    return `${first.name} 等 ${myChoirs.length}${suffix}`;
+}
+
 Page({
     data: {
         branding: null,
@@ -88,6 +98,7 @@ Page({
         defaultPart: '',
         partOptions: PART_OPTIONS,
         myChoirs: [],
+        choirSummaryText: '',
         choirsLoaded: false,
         choirEnabled: false,
         legalModalOpen: false,
@@ -158,7 +169,7 @@ Page({
         try {
             if (!customApi && (cloudConfig.TIER_MODE !== 'tier1' || !cloudConfig.ENABLE_CHOIR_WORKSPACE)) {
                 if (typeof this.setData === 'function') {
-                    this.setData({ myChoirs: [], choirsLoaded: true });
+                    this.setData({ myChoirs: [], choirSummaryText: '', choirsLoaded: true });
                 }
                 return [];
             }
@@ -166,7 +177,11 @@ Page({
             const list = Array.isArray(raw) ? raw : (Array.isArray(raw && raw.items) ? raw.items : []);
             const myChoirs = mapChoirItems(list, this.data && this.data.branding);
             if (typeof this.setData === 'function') {
-                this.setData({ myChoirs, choirsLoaded: true });
+                this.setData({
+                    myChoirs,
+                    choirSummaryText: buildChoirSummaryText(myChoirs, this.data && this.data.branding),
+                    choirsLoaded: true,
+                });
             }
             return myChoirs;
         } catch (_) {

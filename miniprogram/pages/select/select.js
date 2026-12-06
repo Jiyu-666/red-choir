@@ -5,8 +5,14 @@ const {
 } = require('../../utils/songstore.js');
 const cloudConfig = require('../../utils/cloud-config.js');
 const cloudLibrary = require('../../utils/cloud-library.js');
-const { getUserProfile } = require('../../utils/user-profile.js');
+const { getUserProfile, formatPartLabel } = require('../../utils/user-profile.js');
 const defaultBranding = require('../../config/branding.js');
+
+const CHOIR_HOME_CACHE_KEY = 'dolce_choir_home_cache_v1';
+const DEMO_FOLD_PREF_KEY = 'dolce_demo_fold_pref_v1';
+const PRACTICE_HISTORY_KEY = 'dolce_practice_history_v1';
+const AUTO_FOLD_PRACTICE_SESSIONS = 3;
+const SEARCH_BAR_THRESHOLD = 4;
 
 function isUnconfirmedUnisonDraft(model) {
     const bindings = model && model.mapping && model.mapping.bindings;
@@ -49,7 +55,10 @@ function resolveSelectBranding() {
     select.cloud = en
         ? { ...baseEnSelect.cloud, ...(rawEnSelect.cloud || {}) }
         : { ...baseSelect.cloud, ...(rawSelect.cloud || {}) };
-    return { ...raw, select };
+    const baseChoir = en ? defaultBranding.en.choir : defaultBranding.choir;
+    const rawChoir = en ? ((raw.en && raw.en.choir) || {}) : (raw.choir || {});
+    const choir = { ...baseChoir, ...rawChoir };
+    return { ...raw, select, choir };
 }
 
 function matchesSearch(item, query) {
@@ -81,6 +90,84 @@ function isConfirmedForShare(model) {
     return canForwardAndBackup(model);
 }
 
+function readStorageSafe(key, fallback) {
+    try {
+        if (typeof wx !== 'undefined' && typeof wx.getStorageSync === 'function') {
+            const val = wx.getStorageSync(key);
+            if (val !== '' && val !== undefined && val !== null) return val;
+        }
+    } catch (_) { /* noop */ }
+    return fallback;
+}
+
+function writeStorageSafe(key, value) {
+    try {
+        if (typeof wx !== 'undefined' && typeof wx.setStorageSync === 'function') {
+            wx.setStorageSync(key, value);
+        }
+    } catch (_) { /* noop */ }
+}
+
+function readValidPracticeCount() {
+    const raw = readStorageSafe(PRACTICE_HISTORY_KEY, []);
+    if (!Array.isArray(raw)) return 0;
+    return raw.filter((item) => item && typeof item === 'object').length;
+}
+
+function readChoirHomeCache() {
+    const raw = readStorageSafe(CHOIR_HOME_CACHE_KEY, null);
+    if (!raw || typeof raw !== 'object') {
+        return { choirs: [], activeChoirId: '', scoresByChoir: {} };
+    }
+    return {
+        choirs: Array.isArray(raw.choirs) ? raw.choirs : [],
+        activeChoirId: typeof raw.activeChoirId === 'string' ? raw.activeChoirId : '',
+        scoresByChoir: raw.scoresByChoir && typeof raw.scoresByChoir === 'object' ? raw.scoresByChoir : {},
+    };
+}
+
+function writeChoirHomeCache(cache) {
+    writeStorageSafe(CHOIR_HOME_CACHE_KEY, {
+        choirs: Array.isArray(cache.choirs) ? cache.choirs : [],
+        activeChoirId: typeof cache.activeChoirId === 'string' ? cache.activeChoirId : '',
+        scoresByChoir: cache.scoresByChoir && typeof cache.scoresByChoir === 'object' ? cache.scoresByChoir : {},
+        updatedAt: Date.now(),
+    });
+}
+
+function formatRoleLabel(role, choirText) {
+    if (role === 'leader') return (choirText && choirText.leaderTag) || '团长';
+    if (role === 'section_leader') return (choirText && choirText.sectionLeaderTag) || '声部长';
+    return (choirText && choirText.memberTag) || '团员';
+}
+
+function formatChoirItems(list, branding) {
+    const choirText = (branding && branding.choir) || defaultBranding.choir;
+    return (Array.isArray(list) ? list : [])
+        .filter((item) => item && item.choirId)
+        .map((item) => ({
+            ...item,
+            choirId: String(item.choirId),
+            name: String(item.name || '').trim() || '我的合唱团',
+            role: item.role || 'member',
+            roleLabel: formatRoleLabel(item.role, choirText),
+            partRole: item.partRole || '',
+            partRoleLabel: formatPartLabel(item.partRole),
+        }));
+}
+
+function hasCloudRuntime() {
+    return typeof wx !== 'undefined'
+        && Boolean(wx.cloud)
+        && typeof wx.cloud.callFunction === 'function';
+}
+
+function computeDemoFolded({ choirScoreCount, localNonDemoCount, validPracticeCount, foldPref }) {
+    if (foldPref === 'folded') return true;
+    if (foldPref === 'pinned') return false;
+    return choirScoreCount > 0 || localNonDemoCount > 0 || validPracticeCount >= AUTO_FOLD_PRACTICE_SESSIONS;
+}
+
 Page({
     data: {
         branding: null,
@@ -93,9 +180,18 @@ Page({
         selectedSongId: '',
         selectedPartId: '',
         searchQuery: '',
+        showSearchBar: false,
         notice: '',
         choirEnabled: false,
         shareEnabled: false,
+        myChoirs: [],
+        activeChoirId: '',
+        activeChoir: null,
+        activeChoirCloudScores: [],
+        choirLoading: false,
+        syncingScoreId: '',
+        demoFolded: false,
+        demoDrawerOpen: false,
         activeShare: null,
         cloudOpen: false,
         cloudBusy: false,
@@ -114,10 +210,21 @@ Page({
             ? profile.defaultPart
             : '';
         this._userSelectedPart = false;
+        this._userSelectedSong = false;
+        this._choirApi = options && options.choirApi ? options.choirApi : null;
         const baseSongs = isEnglishLocale() ? SONGS.map((song) => ({
             ...song, title: song.titleEn || song.title, subtitle: song.subtitleEn || song.subtitle,
         })) : SONGS;
         this.requestedSongId = this.consumePendingSongId() || options?.songId;
+        this._autoSelectChoirPending = !this.requestedSongId;
+        const choirEnabled = cloudConfig.TIER_MODE === 'tier1' && !!cloudConfig.ENABLE_CHOIR_WORKSPACE;
+        const cached = choirEnabled ? readChoirHomeCache() : { choirs: [], activeChoirId: '', scoresByChoir: {} };
+        const myChoirs = formatChoirItems(cached.choirs, branding);
+        const activeChoir = myChoirs.find((c) => c.choirId === cached.activeChoirId) || myChoirs[0] || null;
+        const activeChoirId = activeChoir ? activeChoir.choirId : '';
+        const activeChoirCloudScores = activeChoirId && Array.isArray(cached.scoresByChoir[activeChoirId])
+            ? cached.scoresByChoir[activeChoirId]
+            : [];
         this.setData({
             branding,
             songs: baseSongs,
@@ -126,8 +233,12 @@ Page({
             selectedSongId: this.requestedSongId && getSong(this.requestedSongId)
                 ? this.requestedSongId : first?.id || '',
             selectedPartId: preferredPart || (parts[0] ? parts[0].id : ''),
-            choirEnabled: cloudConfig.TIER_MODE === 'tier1' && !!cloudConfig.ENABLE_CHOIR_WORKSPACE,
+            choirEnabled,
             shareEnabled: cloudConfig.TIER_MODE !== 'tier3' && !!cloudConfig.ENABLE_CLOUD_SHARE,
+            myChoirs,
+            activeChoirId,
+            activeChoir,
+            activeChoirCloudScores,
             notice: '',
         });
         try {
@@ -190,6 +301,8 @@ Page({
             isPinned,
             pinnedAt: isPinned ? m.pinnedAt : 0,
             isChoir,
+            isCloudOnly: false,
+            choirId: rights.choirId || '',
             isShareReadonly,
             isCuratedDownload,
             sourceBadge,
@@ -200,21 +313,139 @@ Page({
         };
     },
 
-    applySearchFilter(songs, importedSongs, rawQuery) {
+    mergeChoirScores(importedSongs, activeChoir, cloudScores, selectText) {
+        const localChoirSongs = importedSongs.filter((s) => s.isChoir);
+        if (!activeChoir || !Array.isArray(cloudScores) || !cloudScores.length) {
+            return localChoirSongs;
+        }
+        const choirId = activeChoir.choirId;
+        const localById = new Map(localChoirSongs.map((s) => [s.id, s]));
+        const matchedLocalIds = new Set();
+        const merged = [];
+
+        for (const cs of cloudScores) {
+            if (!cs || !cs.scoreId) continue;
+            const localId = cloudLibrary.choirScoreLocalId(choirId, cs.scoreId);
+            const localHit = localById.get(localId);
+            if (localHit) {
+                matchedLocalIds.add(localId);
+                merged.push({
+                    ...localHit,
+                    choirId,
+                    scoreId: cs.scoreId,
+                    cloudVersion: cs.version || 1,
+                    isCloudOnly: false,
+                });
+            } else {
+                const version = cs.version || 1;
+                merged.push({
+                    id: localId,
+                    title: cs.title || '未命名团谱',
+                    subtitle: `v${version} · ${selectText.choirCloudSyncHint || '点一下自动同步并选中'}`,
+                    pending: false,
+                    ambiguous: false,
+                    isDraft: false,
+                    isPinned: false,
+                    pinnedAt: 0,
+                    isChoir: true,
+                    isCloudOnly: true,
+                    choirId,
+                    scoreId: cs.scoreId,
+                    version,
+                    sourceBadge: selectText.choirBadge,
+                    canBackup: false,
+                    canShare: false,
+                });
+            }
+        }
+
+        for (const localSong of localChoirSongs) {
+            if (matchedLocalIds.has(localSong.id)) continue;
+            if (!localSong.choirId || localSong.choirId === choirId) {
+                merged.push(localSong);
+            }
+        }
+        return merged;
+    },
+
+    applySearchFilter(songs, importedSongs, rawQuery, activeChoir = this.data.activeChoir, cloudScores = this.data.activeChoirCloudScores) {
+        const selectText = (this.data.branding && this.data.branding.select) || defaultBranding.select;
         const q = String(rawQuery || '').trim().toLowerCase();
         const curatedImported = importedSongs.filter((s) => s.isCuratedDownload);
-        const choirSongs = importedSongs.filter((s) => s.isChoir);
+        const mergedChoirSongs = this.mergeChoirScores(importedSongs, activeChoir, cloudScores, selectText);
         const mySongs = importedSongs.filter((s) => !s.isCuratedDownload && !s.isChoir);
+        const allChoirCount = mergedChoirSongs.length;
+        const allMyCount = mySongs.length;
+        const demoFolded = computeDemoFolded({
+            choirScoreCount: allChoirCount,
+            localNonDemoCount: allMyCount + curatedImported.length,
+            validPracticeCount: readValidPracticeCount(),
+            foldPref: readStorageSafe(DEMO_FOLD_PREF_KEY, ''),
+        });
+        const totalScoreCount = allChoirCount + allMyCount + curatedImported.length + (demoFolded ? 0 : songs.length);
         return {
             filteredSongs: [...songs, ...curatedImported].filter((item) => matchesSearch(item, q)),
-            filteredChoirSongs: choirSongs.filter((item) => matchesSearch(item, q)),
+            filteredChoirSongs: mergedChoirSongs.filter((item) => matchesSearch(item, q)),
             filteredMySongs: mySongs.filter((item) => matchesSearch(item, q)),
+            demoFolded,
+            showSearchBar: Boolean(q) || totalScoreCount >= SEARCH_BAR_THRESHOLD,
         };
     },
 
-    onShow() {
+    recomputeSelectState({ imported, requestedId, activeChoir, activeChoirCloudScores, extraPatch = {} } = {}) {
         const branding = this.data.branding || resolveSelectBranding();
         const selectText = branding.select || defaultBranding.select;
+        const list = Array.isArray(imported) ? imported : sortImportedModels(listSongs());
+        const importedSongs = list.map((m) => this.buildImportedItem(m, selectText));
+        const nextActiveChoir = activeChoir !== undefined ? activeChoir : this.data.activeChoir;
+        const nextCloudScores = activeChoirCloudScores !== undefined ? activeChoirCloudScores : this.data.activeChoirCloudScores;
+        const filtered = this.applySearchFilter(this.data.songs, importedSongs, this.data.searchQuery, nextActiveChoir, nextCloudScores);
+
+        const allValidIds = new Set([
+            ...SONGS.map((s) => s.id),
+            ...list.map((m) => m.id),
+            ...filtered.filteredChoirSongs.map((s) => s.id),
+        ]);
+        const demoId = SONGS[0]?.id || '';
+        let validSelected = '';
+        if (requestedId && allValidIds.has(requestedId)) {
+            validSelected = requestedId;
+            this._autoSelectChoirPending = false;
+        } else if (
+            this._autoSelectChoirPending
+            && !this._userSelectedSong
+            && filtered.demoFolded
+            && (!this.data.selectedSongId || this.data.selectedSongId === demoId)
+            && (filtered.filteredChoirSongs.length || filtered.filteredMySongs.length)
+        ) {
+            validSelected = filtered.filteredChoirSongs[0]?.id || filtered.filteredMySongs[0]?.id || demoId;
+            if (filtered.filteredChoirSongs.length) {
+                this._autoSelectChoirPending = false;
+            }
+        } else if (this.data.selectedSongId && allValidIds.has(this.data.selectedSongId)) {
+            validSelected = this.data.selectedSongId;
+        } else {
+            validSelected = filtered.demoFolded
+                ? (filtered.filteredChoirSongs[0]?.id || filtered.filteredMySongs[0]?.id || demoId)
+                : demoId;
+        }
+
+        const parts = this.data.parts || [];
+        const profile = getUserProfile();
+        const nextPartPatch = !this._userSelectedPart && profile && parts.some((p) => p.id === profile.defaultPart)
+            ? { selectedPartId: profile.defaultPart }
+            : {};
+
+        this.setData({
+            importedSongs,
+            ...filtered,
+            selectedSongId: validSelected,
+            ...nextPartPatch,
+            ...extraPatch,
+        });
+    },
+
+    onShow() {
         const appInst = (typeof getApp === 'function' && getApp()) || app;
         const gd = appInst && appInst.globalData;
         const hasPendingDeepLinkOrSong = Boolean(gd && (gd.pendingDeepLink || gd.pendingSelectSongId));
@@ -222,27 +453,23 @@ Page({
         try { imported = sortImportedModels(listSongs()); } catch (err) { imported = []; }
         const requestedId = this.consumePendingSongId() || this.requestedSongId;
         this.requestedSongId = undefined;
-        const importedSongs = imported.map((m) => this.buildImportedItem(m, selectText));
-        const filtered = this.applySearchFilter(this.data.songs, importedSongs, this.data.searchQuery);
-        const validSelected = imported.some((model) => model.id === requestedId) || SONGS.some((song) => song.id === requestedId)
-            ? requestedId
-            : (imported.some((model) => model.id === this.data.selectedSongId) || SONGS.some((song) => song.id === this.data.selectedSongId)
-                ? this.data.selectedSongId
-                : (SONGS[0]?.id || ''));
-        const parts = this.data.parts || [];
-        const profile = getUserProfile();
-        const nextPartPatch = !this._userSelectedPart && profile && parts.some((p) => p.id === profile.defaultPart)
-            ? { selectedPartId: profile.defaultPart }
-            : {};
-        this.setData({
-            importedSongs,
-            ...filtered,
-            selectedSongId: validSelected,
-            ...nextPartPatch,
-            choirEnabled: cloudConfig.TIER_MODE === 'tier1' && !!cloudConfig.ENABLE_CHOIR_WORKSPACE,
-            shareEnabled: cloudConfig.TIER_MODE !== 'tier3' && !!cloudConfig.ENABLE_CLOUD_SHARE,
-            notice: '',
+        const choirEnabled = cloudConfig.TIER_MODE === 'tier1' && !!cloudConfig.ENABLE_CHOIR_WORKSPACE;
+        const shareEnabled = cloudConfig.TIER_MODE !== 'tier3' && !!cloudConfig.ENABLE_CLOUD_SHARE;
+
+        this.recomputeSelectState({
+            imported,
+            requestedId,
+            extraPatch: {
+                choirEnabled,
+                shareEnabled,
+                notice: '',
+            },
         });
+
+        if (choirEnabled && (this._choirApi || hasCloudRuntime())) {
+            this.pendingChoirRefresh = this.refreshHomeChoir();
+        }
+
         if (!hasPendingDeepLinkOrSong && !this._wave4GuideChecked) {
             this._wave4GuideChecked = true;
             const onboarding = appInst?.onboarding || gd?.onboarding;
@@ -252,6 +479,147 @@ Page({
                 changelog?.showChangelogModal?.({ onlyIfUnseen: true });
             }
         }
+    },
+
+    async refreshHomeChoir(options = {}) {
+        const api = options.choirApi || this._choirApi;
+        if (!api && (!this.data.choirEnabled || !hasCloudRuntime())) return [];
+        const seq = (this._choirRefreshSeq || 0) + 1;
+        this._choirRefreshSeq = seq;
+        const branding = this.data.branding || resolveSelectBranding();
+        this.setData({ choirLoading: true });
+        try {
+            const rawChoirs = api && typeof api.listMyChoirs === 'function'
+                ? await api.listMyChoirs()
+                : await cloudLibrary.listMyChoirs();
+            if (seq !== this._choirRefreshSeq) return [];
+            const list = Array.isArray(rawChoirs) ? rawChoirs : (Array.isArray(rawChoirs?.items) ? rawChoirs.items : []);
+            const myChoirs = formatChoirItems(list, branding);
+            const preferredId = options.choirId || this.data.activeChoirId;
+            const activeChoir = myChoirs.find((c) => c.choirId === preferredId) || myChoirs[0] || null;
+            const activeChoirId = activeChoir ? activeChoir.choirId : '';
+            const prevCache = readChoirHomeCache();
+            const scoresByChoir = { ...(prevCache.scoresByChoir || {}) };
+            let activeChoirCloudScores = [];
+            if (activeChoirId) {
+                try {
+                    const rawScores = api && typeof api.listChoirScores === 'function'
+                        ? await api.listChoirScores(activeChoirId)
+                        : await cloudLibrary.listChoirScores(activeChoirId);
+                    if (seq !== this._choirRefreshSeq) return myChoirs;
+                    activeChoirCloudScores = Array.isArray(rawScores) ? rawScores : [];
+                    scoresByChoir[activeChoirId] = activeChoirCloudScores;
+                } catch (_) {
+                    activeChoirCloudScores = Array.isArray(scoresByChoir[activeChoirId]) ? scoresByChoir[activeChoirId] : [];
+                }
+            }
+            writeChoirHomeCache({ choirs: myChoirs, activeChoirId, scoresByChoir });
+            this.recomputeSelectState({
+                activeChoir,
+                activeChoirCloudScores,
+                extraPatch: {
+                    myChoirs,
+                    activeChoirId,
+                    activeChoir,
+                    activeChoirCloudScores,
+                    choirLoading: false,
+                },
+            });
+            return myChoirs;
+        } catch (_) {
+            if (seq === this._choirRefreshSeq) {
+                this.setData({ choirLoading: false });
+            }
+            return [];
+        }
+    },
+
+    async syncCloudChoirScore({ choirId, scoreId }) {
+        if (!choirId || !scoreId) return null;
+        if (this.data.syncingScoreId) return null;
+        const selectText = (this.data.branding && this.data.branding.select) || defaultBranding.select;
+        this.setData({ syncingScoreId: scoreId, notice: '' });
+        try {
+            const api = this._choirApi;
+            const result = api && typeof api.getChoirScore === 'function'
+                ? await api.getChoirScore(choirId, scoreId)
+                : await cloudLibrary.getChoirScore(choirId, scoreId);
+            const model = result?.model || result;
+            const localId = model?.id || cloudLibrary.choirScoreLocalId(choirId, scoreId);
+            this.setData({ syncingScoreId: '' });
+            this.recomputeSelectState({ requestedId: localId });
+            return localId;
+        } catch (error) {
+            const message = {
+                LIBRARY_RIGHTS_REVOKED: selectText.cloud.rightsRevoked,
+                LIBRARY_RIGHTS_FORBIDDEN: selectText.cloud.rightsForbidden,
+                LIBRARY_TIER_DISABLED: selectText.cloud.tierDisabled,
+            }[error?.code] || selectText.cloud.offline;
+            this.setData({ syncingScoreId: '', notice: message });
+            return null;
+        }
+    },
+
+    handleSwitchChoir() {
+        const myChoirs = this.data.myChoirs || [];
+        if (myChoirs.length <= 1) {
+            this.handleOpenActiveChoir();
+            return;
+        }
+        if (typeof wx !== 'undefined' && typeof wx.showActionSheet === 'function') {
+            wx.showActionSheet({
+                itemList: myChoirs.map((c) => `${c.name}（${c.roleLabel}）`),
+                success: (res) => {
+                    const picked = myChoirs[res?.tapIndex];
+                    if (!picked || picked.choirId === this.data.activeChoirId) return;
+                    const cached = readChoirHomeCache();
+                    const cachedScores = Array.isArray(cached.scoresByChoir[picked.choirId])
+                        ? cached.scoresByChoir[picked.choirId]
+                        : [];
+                    writeChoirHomeCache({ ...cached, activeChoirId: picked.choirId });
+                    this._autoSelectChoirPending = true;
+                    this._userSelectedSong = false;
+                    this.recomputeSelectState({
+                        activeChoir: picked,
+                        activeChoirCloudScores: cachedScores,
+                        extraPatch: {
+                            activeChoirId: picked.choirId,
+                            activeChoir: picked,
+                            activeChoirCloudScores: cachedScores,
+                        },
+                    });
+                    if (this._choirApi || hasCloudRuntime()) {
+                        this.refreshHomeChoir({ choirId: picked.choirId });
+                    }
+                },
+            });
+        }
+    },
+
+    handleOpenActiveChoir() {
+        if (cloudConfig.TIER_MODE !== 'tier1' || !cloudConfig.ENABLE_CHOIR_WORKSPACE) {
+            this.setData({ notice: this.data.branding.select.cloud.tierDisabled });
+            return;
+        }
+        const choirId = this.data.activeChoirId;
+        const url = choirId
+            ? `/subpackages/choir/workspace/workspace?choirId=${encodeURIComponent(choirId)}`
+            : '/subpackages/choir/workspace/workspace';
+        wx.navigateTo({ url });
+    },
+
+    handleFoldDemo() {
+        writeStorageSafe(DEMO_FOLD_PREF_KEY, 'folded');
+        this.recomputeSelectState({ extraPatch: { demoDrawerOpen: false } });
+    },
+
+    handleRestoreDemo() {
+        writeStorageSafe(DEMO_FOLD_PREF_KEY, 'pinned');
+        this.recomputeSelectState({ extraPatch: { demoDrawerOpen: false } });
+    },
+
+    handleToggleDemoDrawer() {
+        this.setData({ demoDrawerOpen: !this.data.demoDrawerOpen });
     },
 
     handleSearchInput(event) {
@@ -266,7 +634,15 @@ Page({
     },
 
     handleSongTap(event) {
-        this.setData({ selectedSongId: event.currentTarget.dataset.id, notice: '' });
+        const ds = (event && event.currentTarget && event.currentTarget.dataset) || {};
+        const id = ds.id;
+        if (!id) return;
+        this._userSelectedSong = true;
+        this._autoSelectChoirPending = false;
+        this.setData({ selectedSongId: id, notice: '' });
+        if (ds.cloudOnly === '1' && ds.choirId && ds.scoreId) {
+            return this.syncCloudChoirScore({ choirId: ds.choirId, scoreId: ds.scoreId });
+        }
     },
 
     handlePartTap(event) {
@@ -346,6 +722,8 @@ Page({
         const doDelete = () => {
             removeSong(id);
             if (this.data.selectedSongId === id) {
+                this._autoSelectChoirPending = false;
+                this._userSelectedSong = true;
                 this.setData({ selectedSongId: SONGS[0]?.id || '' });
             }
             this.onShow();
@@ -544,27 +922,30 @@ Page({
         wx.navigateTo({ url: '/subpackages/omr/mapping/mapping?id=' + encodeURIComponent(event.currentTarget.dataset.id) });
     },
 
-    /** 混排总谱与试听练唱：已有可用声部绑定的 OMR 草稿可直接进工作台试听/练唱；缺映射或零音符才拦截。 */
-    handleScore() {
-        const { selectedSongId, importedSongs } = this.data;
-        if (!selectedSongId) return;
-        const imported = importedSongs.find((s) => s.id === selectedSongId);
+    findSelectedCloudOnly() {
+        const { selectedSongId, filteredChoirSongs } = this.data;
+        if (!selectedSongId) return null;
+        return (filteredChoirSongs || []).find((s) => s.id === selectedSongId && s.isCloudOnly) || null;
+    },
+
+    openScoreById(readyId) {
+        if (!readyId) return;
+        const imported = this.data.importedSongs.find((s) => s.id === readyId);
         if (imported && imported.ambiguous && (!imported.isDraft || !imported.hasPlayableNotes)) {
             const selectText = (this.data.branding && this.data.branding.select) || defaultBranding.select;
             this.setData({ notice: selectText.ambiguityBlocked });
             return;
         }
         if (imported && (imported.pending || imported.cloudDraft) && !imported.isDraft) {
-            wx.navigateTo({ url: '/subpackages/omr/mapping/mapping?id=' + selectedSongId });
+            wx.navigateTo({ url: '/subpackages/omr/mapping/mapping?id=' + readyId });
             return;
         }
-        wx.navigateTo({ url: '/subpackages/score/workbench/workbench?mode=view&songId=' + selectedSongId + (imported?.isDraft ? '&draft=1' : '') });
+        wx.navigateTo({ url: '/subpackages/score/workbench/workbench?mode=view&songId=' + readyId + (imported?.isDraft ? '&draft=1' : '') });
     },
 
-    handleStart() {
-        const { selectedSongId, selectedPartId, importedSongs } = this.data;
-        if (!selectedSongId || !selectedPartId) return;
-        const imported = importedSongs.find((s) => s.id === selectedSongId);
+    openPracticeById(readyId, selectedPartId) {
+        if (!readyId || !selectedPartId) return;
+        const imported = this.data.importedSongs.find((s) => s.id === readyId);
         if (imported && imported.ambiguous && (!imported.isDraft || !imported.hasPlayableNotes)) {
             const selectText = (this.data.branding && this.data.branding.select) || defaultBranding.select;
             this.setData({ notice: selectText.ambiguityBlocked });
@@ -572,12 +953,35 @@ Page({
         }
         if (imported && ((imported.pending || imported.cloudDraft) && !imported.isDraft
             || imported.isDraft && (!imported.hasDraftBindings || imported.unisonDraft || !getSong(imported.id)?.mapping))) {
-            wx.navigateTo({ url: '/subpackages/omr/mapping/mapping?id=' + selectedSongId });
+            wx.navigateTo({ url: '/subpackages/omr/mapping/mapping?id=' + readyId });
             return;
         }
         wx.navigateTo({
-            url: '/subpackages/score/workbench/workbench?mode=practice&songId=' + selectedSongId + '&role=' + selectedPartId
+            url: '/subpackages/score/workbench/workbench?mode=practice&songId=' + readyId + '&role=' + selectedPartId
                 + (imported?.isDraft ? '&draft=1' : ''),
         });
+    },
+
+    /** 混排总谱与试听练唱：已有可用声部绑定的 OMR 草稿可直接进工作台试听/练唱；缺映射或零音符才拦截。 */
+    handleScore() {
+        const { selectedSongId } = this.data;
+        if (!selectedSongId) return;
+        const cloudOnly = this.findSelectedCloudOnly();
+        if (cloudOnly) {
+            return this.syncCloudChoirScore({ choirId: cloudOnly.choirId, scoreId: cloudOnly.scoreId })
+                .then((readyId) => { if (readyId) this.openScoreById(readyId); });
+        }
+        this.openScoreById(selectedSongId);
+    },
+
+    handleStart() {
+        const { selectedSongId, selectedPartId } = this.data;
+        if (!selectedSongId || !selectedPartId) return;
+        const cloudOnly = this.findSelectedCloudOnly();
+        if (cloudOnly) {
+            return this.syncCloudChoirScore({ choirId: cloudOnly.choirId, scoreId: cloudOnly.scoreId })
+                .then((readyId) => { if (readyId) this.openPracticeById(readyId, selectedPartId); });
+        }
+        this.openPracticeById(selectedSongId, selectedPartId);
     },
 });

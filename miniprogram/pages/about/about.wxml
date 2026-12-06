@@ -46,28 +46,12 @@
             </view>
         </view>
 
-        <view class="profile-block choir-block">
-            <text class="field-label">{{branding.about.choirSectionLabel || '所属合唱团'}}</text>
-            <view wx:if="{{myChoirs.length}}" class="choir-list">
-                <view
-                    wx:for="{{myChoirs}}"
-                    wx:key="choirId"
-                    class="choir-item"
-                    data-choir-id="{{item.choirId}}"
-                    bindtap="handleOpenChoirItem"
-                >
-                    <view class="choir-item-main">
-                        <text class="choir-item-name">{{item.name}}</text>
-                        <view class="choir-item-meta">
-                            <text class="role-badge {{item.role === 'leader' ? 'role-badge-leader' : (item.role === 'section_leader' ? 'role-badge-section' : 'role-badge-member')}}">{{item.roleLabel}}</text>
-                            <text wx:if="{{item.partRoleLabel}}" class="part-badge">{{item.partRoleLabel}}</text>
-                        </view>
-                    </view>
-                    <text class="entry-arrow">›</text>
-                </view>
+        <view class="profile-row choir-compact-row" bindtap="handleOpenChoirWorkspace">
+            <text class="field-label choir-compact-label">{{branding.about.choirSectionLabel || '所属合唱团'}}</text>
+            <view class="choir-compact-right">
+                <text class="choir-compact-value">{{choirSummaryText || (branding.about.choirCompactEmpty || '加入或创建')}}</text>
+                <text class="entry-arrow">›</text>
             </view>
-            <text wx:else class="empty-choir-text">{{branding.about.noChoirText || '暂未加入合唱团，不影响个人练唱。'}}</text>
-            <button class="btn-secondary enter-choir-btn" bindtap="handleOpenChoirWorkspace">{{branding.about.enterChoirButton || '进入合唱团工作区'}}</button>
         </view>
 
         <text class="profile-optional-hint">{{branding.about.profileOptionalHint || '个人爱好者不填资料、不加合唱团也能正常使用全部功能。'}}</text>

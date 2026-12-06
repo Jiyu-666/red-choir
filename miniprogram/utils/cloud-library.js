@@ -292,6 +292,10 @@ function resolveDownloadedRights(record, kind) {
   });
 }
 
+function choirScoreLocalId(choirId, scoreId) {
+  return 'imp-choir-' + sha256Text(String(choirId || '') + '\0' + String(scoreId || '')).slice(0, 16);
+}
+
 function importDownloadedScore(record, options = {}) {
   assertNoAudioPayload(record);
   if (typeof record.xmlInline !== 'string' || utf8ByteLength(record.xmlInline) > FILE_LIMIT) {
@@ -322,7 +326,7 @@ function importDownloadedScore(record, options = {}) {
   }
 
   if (kind === 'choir') {
-    model.id = 'imp-choir-' + sha256Text(String(record.choirId || '') + '\0' + String(record.scoreId)).slice(0, 16);
+    model.id = choirScoreLocalId(record.choirId, record.scoreId);
   } else if (kind === 'share') {
     model.id = 'imp-share-' + sha256Text(String(record.shareToken || record.revision)).slice(0, 16);
   } else if (kind === 'user') {
@@ -878,6 +882,7 @@ module.exports = {
   CLOUD_ENV_ID,
   FUNCTION_NAME,
   buildSafeUserScorePayload,
+  choirScoreLocalId,
   importDownloadedScore,
   listCuratedScores,
   downloadCuratedScore,

@@ -1,3 +1,235 @@
+.choir-top-wrap {
+    margin: 4rpx 0 16rpx;
+}
+
+.choir-top-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16rpx;
+    margin-bottom: 0;
+}
+
+.choir-top-joined {
+    padding: 22rpx 24rpx;
+    background: linear-gradient(135deg, #fff9f7 0%, #fdf2ee 100%);
+    border: 2rpx solid #efd5cc;
+    box-shadow: 0 6rpx 18rpx rgba(152, 45, 61, 0.08);
+}
+
+.choir-top-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8rpx;
+}
+
+.choir-top-eyebrow-row {
+    display: flex;
+    align-items: center;
+    gap: 12rpx;
+}
+
+.choir-top-eyebrow {
+    font-size: 22rpx;
+    color: #8a7d74;
+    font-weight: 500;
+}
+
+.choir-switch-chip {
+    font-size: 21rpx;
+    color: #982d3d;
+    background: #fbeae7;
+    padding: 2rpx 12rpx;
+    border-radius: 10rpx;
+    font-weight: 600;
+}
+
+.choir-top-title-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10rpx;
+}
+
+.choir-top-name {
+    font-size: 34rpx;
+    font-weight: 700;
+    color: #7b241c;
+    line-height: 1.3;
+}
+
+.choir-role-badge {
+    font-size: 20rpx;
+    font-weight: 600;
+    padding: 4rpx 12rpx;
+    border-radius: 10rpx;
+}
+
+.choir-role-leader {
+    background: #982d3d;
+    color: #ffffff;
+}
+
+.choir-role-section {
+    background: #eaf4fb;
+    color: #1f5f8b;
+}
+
+.choir-role-member {
+    background: #f3ebe6;
+    color: #5d4a3f;
+}
+
+.choir-part-badge {
+    font-size: 20rpx;
+    padding: 4rpx 12rpx;
+    border-radius: 10rpx;
+    background: #ffffff;
+    color: #6d4c41;
+    border: 1rpx solid #e7d8ce;
+}
+
+.choir-manage-btn {
+    margin: 0;
+    flex-shrink: 0;
+    height: 58rpx;
+    line-height: 56rpx;
+    padding: 0 20rpx;
+    border-radius: 29rpx;
+    font-size: 24rpx;
+    font-weight: 600;
+    background: #ffffff;
+    color: #7b241c;
+    border: 2rpx solid #e4cfc4;
+}
+
+.choir-top-solo {
+    padding: 18rpx 24rpx;
+    background: #fbf7f4;
+    border: 2rpx dashed #e2d4ca;
+    box-shadow: none;
+}
+
+.choir-solo-main {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 10rpx;
+    flex: 1;
+    min-width: 0;
+}
+
+.choir-solo-title {
+    font-size: 26rpx;
+    font-weight: 600;
+    color: #5d4a3f;
+}
+
+.choir-solo-hint {
+    font-size: 22rpx;
+    color: #8a7d74;
+}
+
+.choir-solo-action {
+    font-size: 24rpx;
+    font-weight: 600;
+    color: #982d3d;
+    flex-shrink: 0;
+}
+
+.section-header-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: 22rpx 4rpx 14rpx;
+}
+
+.section-header-row .section-label {
+    margin: 0;
+}
+
+.section-meta-hint {
+    font-size: 22rpx;
+    color: #9c8f86;
+}
+
+.section-link {
+    font-size: 23rpx;
+    color: #8a7d74;
+    padding: 4rpx 8rpx;
+}
+
+.choir-empty-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16rpx;
+    padding: 24rpx 26rpx;
+    border: 2rpx dashed #e2d4ca;
+    background: #fcf9f6;
+    box-shadow: none;
+}
+
+.badge-cloud {
+    color: #5d4a3f;
+    background: #f3ebe6;
+}
+
+.demo-drawer {
+    margin: 0 0 24rpx;
+    padding: 20rpx 26rpx;
+    border: 2rpx solid #efe6df;
+    background: #fcfaf8;
+    box-shadow: none;
+}
+
+.demo-drawer-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12rpx;
+}
+
+.demo-drawer-title {
+    font-size: 26rpx;
+    color: #7c6f68;
+    font-weight: 500;
+}
+
+.demo-drawer-toggle {
+    font-size: 24rpx;
+    color: #8a7d74;
+}
+
+.demo-drawer-body {
+    margin-top: 16rpx;
+    padding-top: 16rpx;
+    border-top: 1rpx solid #efe6df;
+}
+
+.demo-drawer-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16rpx;
+    padding: 20rpx 22rpx;
+    border-radius: 18rpx;
+    background: #ffffff;
+    border: 2rpx solid #f1e7e0;
+}
+
+.demo-drawer-item-active {
+    border-color: #c0392b;
+    background: #fdf3f1;
+}
+
+.demo-drawer-footer {
+    margin-top: 12rpx;
+    text-align: right;
+}
+
 .page-header {
     padding: 8rpx 4rpx 4rpx;
 }

@@ -278,3 +278,127 @@ test('W3-M2A: 分享按钮遵守 Contract A Exit 1a，仅已确认且授权可�
     host.cleanup();
   }
 });
+
+test('主页顶部所属合唱团、云端团谱一键同步与《茉莉花》智能收起规则', async () => {
+  const fs = require('node:fs');
+  const { getDemoSong } = require(path.join(MP, 'data', 'songs.js'));
+  const { putSong } = require(path.join(MP, 'utils', 'songstore.js'));
+  const { choirScoreLocalId } = require(path.join(MP, 'utils', 'cloud-library.js'));
+  const { createWxHost } = require('./e2e/helpers/wx-runtime.cjs');
+
+  // 1) 新手独唱用户：无合唱团、无本地谱、练习少于 3 次时展示《茉莉花》，不展示多余搜索栏
+  const soloHost = createWxHost();
+  try {
+    soloHost.bootApp();
+    const soloPage = soloHost.loadPage('select', { autoLoad: true });
+    soloPage.show();
+    assert.equal(soloPage.data.demoFolded, false);
+    assert.equal(soloPage.data.showSearchBar, false);
+    assert.equal(soloPage.data.selectedSongId, 'demo-jasmine-flower');
+
+    // 手动收起与恢复
+    soloPage.handleFoldDemo();
+    assert.equal(soloPage.data.demoFolded, true);
+    soloPage.handleToggleDemoDrawer();
+    assert.equal(soloPage.data.demoDrawerOpen, true);
+    soloPage.handleRestoreDemo();
+    assert.equal(soloPage.data.demoFolded, false);
+  } finally {
+    soloHost.cleanup();
+  }
+
+  // 2) 有效练唱满 3 次自动收起《茉莉花》
+  const practicedHost = createWxHost();
+  try {
+    practicedHost.bootApp();
+    practicedHost.stub.setStorageSync('dolce_practice_history_v1', [{ id: 'a' }, { id: 'b' }, { id: 'c' }]);
+    const practicedPage = practicedHost.loadPage('select', { autoLoad: true });
+    practicedPage.show();
+    assert.equal(practicedPage.data.demoFolded, true);
+  } finally {
+    practicedHost.cleanup();
+  }
+
+  // 3) 已加入合唱团且团内有云端乐谱：顶部显示合唱团，下面直接展示云端团谱，点一下自动同步到本地并自动收起《茉莉花》
+  const choirHost = createWxHost();
+  try {
+    choirHost.bootApp();
+    const demo = getDemoSong();
+    const expectedLocalId = choirScoreLocalId('choir-slz', 'score-bm');
+    let downloadedCount = 0;
+    const choirApi = {
+      async listMyChoirs() {
+        return [{ choirId: 'choir-slz', name: '石榴籽合唱团', role: 'leader', partRole: 'T' }];
+      },
+      async listChoirScores(choirId) {
+        assert.equal(choirId, 'choir-slz');
+        return [{ scoreId: 'score-bm', title: '身骑白马', version: 1 }];
+      },
+      async getChoirScore(choirId, scoreId) {
+        downloadedCount += 1;
+        const model = {
+          ...demo,
+          id: choirScoreLocalId(choirId, scoreId),
+          title: '身骑白马',
+          rights: {
+            licenseSource: 'choir_authorized',
+            visibility: 'choir_only',
+            allowForwardAndBackup: false,
+            allowVectorPdfExport: false,
+            choirId,
+            contentStatus: 'active',
+            rightsConfirmedByUser: true,
+          },
+        };
+        putSong(model);
+        return { model };
+      },
+    };
+    const choirPage = choirHost.loadPage('select', { autoLoad: true, query: { choirApi } });
+    choirPage.show();
+    await choirPage.pendingChoirRefresh;
+
+    assert.equal(choirPage.data.activeChoir.name, '石榴籽合唱团');
+    assert.equal(choirPage.data.activeChoir.roleLabel, '团长');
+    assert.equal(choirPage.data.filteredChoirSongs.length, 1);
+    assert.equal(choirPage.data.filteredChoirSongs[0].isCloudOnly, true);
+    assert.equal(choirPage.data.demoFolded, true);
+    assert.equal(choirPage.data.selectedSongId, expectedLocalId);
+
+    // 点一下未同步的云端团谱，自动下载并转为本地已同步状态
+    await choirPage.handleSongTap({
+      currentTarget: {
+        dataset: {
+          id: expectedLocalId,
+          cloudOnly: '1',
+          choirId: 'choir-slz',
+          scoreId: 'score-bm',
+        },
+      },
+    });
+    assert.equal(downloadedCount, 1);
+    assert.equal(choirPage.data.filteredChoirSongs[0].isCloudOnly, false);
+    assert.equal(choirPage.data.selectedSongId, expectedLocalId);
+
+    // 点击作业与管理直接带上 choirId 跳转
+    choirPage.handleOpenActiveChoir();
+    assert.deepEqual(choirHost.lastNav(), {
+      type: 'navigate',
+      url: '/subpackages/choir/workspace/workspace?choirId=choir-slz',
+    });
+  } finally {
+    choirHost.cleanup();
+  }
+
+  // 4) 全站文案清理：不再出现「排练工作区」或「合唱团工作区」
+  const checkedFiles = [
+    path.join(MP, 'config/branding.js'),
+    path.join(MP, 'pages/select/select.wxml'),
+    path.join(MP, 'pages/about/about.wxml'),
+    path.join(MP, 'subpackages/choir/workspace/workspace.json'),
+  ];
+  for (const fp of checkedFiles) {
+    const content = fs.readFileSync(fp, 'utf8');
+    assert.doesNotMatch(content, /排练工作区|排练同步工作区|合唱团工作区/, `${fp} 不应残留工作区旧称呼`);
+  }
+});

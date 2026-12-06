@@ -131,6 +131,33 @@
     font-size: 26rpx;
 }
 
+.choir-compact-row {
+    margin-top: 20rpx;
+    padding: 18rpx 4rpx 6rpx;
+    border-top: 1rpx solid #f3ebe6;
+    border-bottom: none;
+}
+
+.choir-compact-label {
+    margin-bottom: 0;
+}
+
+.choir-compact-right {
+    display: flex;
+    align-items: center;
+    gap: 10rpx;
+    max-width: 68%;
+}
+
+.choir-compact-value {
+    font-size: 26rpx;
+    font-weight: 600;
+    color: #7b241c;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .choir-block {
     padding-top: 16rpx;
     border-top: 1rpx solid #f3ebe6;

@@ -74,12 +74,12 @@ function mapCloudError(error, text) {
     const code = error?.code;
     if (code === 'LIBRARY_TIER_DISABLED') return text.tierDisabled;
     if (code === 'LIBRARY_VERSION_CONFLICT') return text.versionConflict;
-    if (code === 'LIBRARY_RIGHTS_REVOKED') return '授权已被撤回、作业已关闭或该工作区已下架。';
+    if (code === 'LIBRARY_RIGHTS_REVOKED') return '授权已被撤回、作业已关闭或该合唱团已下架。';
     if (code === 'LIBRARY_RIGHTS_FORBIDDEN') return '当前账号无权执行该操作或曲目授权不允许发布。';
     if (code === 'LIBRARY_SHARE_EXPIRED') return '邀请码或作业音频已过期，请刷新或联系团长。';
     if (code === 'LIBRARY_MODERATION_REJECTED') return '提交的文本未通过安全校验，请修改后重试。';
-    if (code === 'LIBRARY_NOT_FOUND') return '未找到对应排练工作区、曲目或作业记录。';
-    if (code === 'LIBRARY_CHOIR_FULL') return '该排练工作区人数已达上限。';
+    if (code === 'LIBRARY_NOT_FOUND') return '未找到对应合唱团、曲目或作业记录。';
+    if (code === 'LIBRARY_CHOIR_FULL') return '该合唱团人数已达上限。';
     if (code === 'LIBRARY_SCORE_TOO_LARGE') return '上传的语音文件超过 3 MB 上限。';
     if (code === 'LIBRARY_STORAGE_FORBIDDEN') return '上传凭证无效或已过期，请重新录制提交。';
     if (code === 'LIBRARY_INVALID_SCORE') return error?.message || '输入内容格式不正确，请核对后重试。';
@@ -358,9 +358,19 @@ Page({
                 ...(background ? {} : { busy: false }),
             });
             if (activeChoir) {
+                try {
+                    if (typeof wx !== 'undefined' && typeof wx.setNavigationBarTitle === 'function') {
+                        wx.setNavigationBarTitle({ title: activeChoir.name || text.title });
+                    }
+                } catch (_) { /* noop */ }
                 this.syncHomeworkTargetPartsForChoir(activeChoir);
                 await this.loadActiveChoirDetails(activeChoir);
             } else {
+                try {
+                    if (typeof wx !== 'undefined' && typeof wx.setNavigationBarTitle === 'function') {
+                        wx.setNavigationBarTitle({ title: text.title });
+                    }
+                } catch (_) { /* noop */ }
                 this.setData({ choirScores: [], members: [], assignments: [] });
             }
             return choirs;
@@ -411,6 +421,11 @@ Page({
             notice: '',
         });
         this.syncHomeworkTargetPartsForChoir(activeChoir);
+        try {
+            if (typeof wx !== 'undefined' && typeof wx.setNavigationBarTitle === 'function') {
+                wx.setNavigationBarTitle({ title: activeChoir.name || (this.data.branding || resolveChoirBranding()).choir.title });
+            }
+        } catch (_) { /* noop */ }
         return this.loadActiveChoirDetails(activeChoir);
     },
 
