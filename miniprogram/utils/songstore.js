@@ -67,6 +67,10 @@ function normalizeOptionalId(value) {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
+function normalizePinnedAt(value) {
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
 function legacyFailClosedRights() {
   return {
     licenseSource: 'user_imported',
@@ -109,15 +113,19 @@ function normalizeSongRights(entry) {
   }
 
   const fallbackDemo = demoId && DEMO_RIGHTS_BY_ID[demoId] ? DEMO_RIGHTS_BY_ID[demoId] : null;
+  const rawIsShareReadonly = raw.licenseSource === 'share_readonly' || raw.visibility === 'share_readonly';
   const licenseSource = LICENSE_SOURCES.includes(raw.licenseSource)
     ? raw.licenseSource
     : (fallbackDemo ? fallbackDemo.licenseSource : 'user_imported');
   const isPrivateRehearsal = licenseSource === 'private_rehearsal';
+  const isChoirOnly = licenseSource === 'choir_authorized' || raw.visibility === 'choir_only';
   const visibility = isPrivateRehearsal
     ? 'private_local'
-    : (VISIBILITY_SCOPES.includes(raw.visibility)
-      ? raw.visibility
-      : (fallbackDemo ? fallbackDemo.visibility : defaultVisibilityForSource(licenseSource)));
+    : (rawIsShareReadonly
+      ? 'share_readonly'
+      : (VISIBILITY_SCOPES.includes(raw.visibility)
+        ? raw.visibility
+        : (fallbackDemo ? fallbackDemo.visibility : defaultVisibilityForSource(licenseSource))));
   const contentStatus = CONTENT_STATUSES.includes(raw.contentStatus)
     ? raw.contentStatus
     : 'active';
@@ -125,7 +133,7 @@ function normalizeSongRights(entry) {
     ? raw.rightsConfirmedByUser
     : (fallbackDemo ? fallbackDemo.rightsConfirmedByUser : false);
 
-  const allowForwardAndBackup = isPrivateRehearsal
+  const allowForwardAndBackup = (isPrivateRehearsal || rawIsShareReadonly || isChoirOnly)
     ? false
     : (typeof raw.allowForwardAndBackup === 'boolean'
       ? raw.allowForwardAndBackup
@@ -151,7 +159,11 @@ function normalizeSongRights(entry) {
 
 function withNormalizedRights(model) {
   if (!model || typeof model !== 'object') return null;
-  return { ...model, rights: normalizeSongRights(model) };
+  const pinnedAt = normalizePinnedAt(model.pinnedAt);
+  const next = { ...model, rights: normalizeSongRights(model) };
+  if (pinnedAt) next.pinnedAt = pinnedAt;
+  else delete next.pinnedAt;
+  return next;
 }
 
 function checkSongExportRights(entry) {
@@ -176,6 +188,8 @@ function canForwardAndBackup(entry) {
   const rights = normalizeSongRights(entry);
   if (rights.contentStatus !== 'active') return false;
   if (rights.licenseSource === 'private_rehearsal') return false;
+  if (rights.licenseSource === 'choir_authorized' || rights.visibility === 'choir_only') return false;
+  if (rights.visibility === 'share_readonly') return false;
   return rights.allowForwardAndBackup === true;
 }
 
@@ -300,6 +314,37 @@ function confirmSongRights(id, options = {}) {
   return getSong(id);
 }
 
+function updateSongRights(id, options = {}) {
+  return confirmSongRights(id, options);
+}
+
+function renameSong(id, newTitle) {
+  const current = getSong(id);
+  if (!current) {
+    throw Object.assign(new Error('未找到歌曲，无法重命名'), { code: 'SONG_NOT_FOUND' });
+  }
+  const title = typeof newTitle === 'string' ? newTitle.trim() : '';
+  if (!title || title.length > 128) {
+    throw Object.assign(new Error('曲目名称需为 1 至 128 个字符'), { code: 'SONG_INVALID_TITLE' });
+  }
+  putSong({ ...current, title, updatedAt: Date.now() });
+  return getSong(id);
+}
+
+function togglePinSong(id, pinned) {
+  const current = getSong(id);
+  if (!current) {
+    throw Object.assign(new Error('未找到歌曲，无法置顶'), { code: 'SONG_NOT_FOUND' });
+  }
+  const currentlyPinned = !!normalizePinnedAt(current.pinnedAt);
+  const nextPinned = typeof pinned === 'boolean' ? pinned : !currentlyPinned;
+  const nextModel = { ...current };
+  if (nextPinned) nextModel.pinnedAt = Date.now();
+  else delete nextModel.pinnedAt;
+  putSong(nextModel);
+  return getSong(id);
+}
+
 function unlinkSongFile(path) {
   if (!path) return;
   try { wx.getFileSystemManager().unlinkSync(path); } catch (_) { /* 文件已不在 */ }
@@ -322,8 +367,11 @@ module.exports = {
   getSong,
   putSong,
   removeSong,
+  renameSong,
+  togglePinSong,
   normalizeSongRights,
   confirmSongRights,
+  updateSongRights,
   checkSongExportRights,
   canExportVectorPdf,
   canForwardAndBackup,

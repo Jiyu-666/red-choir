@@ -1,0 +1,114 @@
+.header {
+    margin: 12rpx 0 20rpx;
+}
+
+.page-title {
+    display: block;
+    font-size: 38rpx;
+    font-weight: 700;
+    color: #7b241c;
+}
+
+.page-sub {
+    display: block;
+    font-size: 24rpx;
+    color: #8c7b72;
+    margin-top: 6rpx;
+}
+
+.card-title {
+    font-size: 30rpx;
+    font-weight: 600;
+    color: #2f2623;
+}
+
+.field-label {
+    display: block;
+    font-size: 24rpx;
+    color: #7c6f68;
+    margin: 16rpx 0 8rpx;
+}
+
+.row-between {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12rpx;
+}
+
+.btn-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10rpx;
+    align-items: center;
+    margin-bottom: 8rpx;
+}
+
+.inline-btn {
+    margin: 0;
+}
+
+.input,
+.textarea {
+    width: 100%;
+    box-sizing: border-box;
+    border: 2rpx solid #eadfd8;
+    border-radius: 16rpx;
+    padding: 14rpx 18rpx;
+    background: #ffffff;
+    font-size: 28rpx;
+}
+
+.input-inline {
+    flex: 1;
+    min-width: 240rpx;
+}
+
+.textarea {
+    height: 140rpx;
+    margin-bottom: 16rpx;
+}
+
+.errata-row {
+    padding: 16rpx 0;
+    border-bottom: 1rpx solid #eadfd8;
+    display: flex;
+    flex-direction: column;
+    gap: 8rpx;
+}
+
+.errata-head {
+    font-size: 28rpx;
+    font-weight: 600;
+}
+
+.badge {
+    font-size: 20rpx;
+    padding: 4rpx 12rpx;
+    border-radius: 12rpx;
+    background: #fef5e7;
+    color: #b9770e;
+}
+
+.muted {
+    font-size: 24rpx;
+    color: #8c7b72;
+    line-height: 1.5;
+}
+
+.notice {
+    font-size: 24rpx;
+    line-height: 1.6;
+    color: #a93226;
+    background: #fdecea;
+    border: 2rpx solid #f5c6cb;
+    border-radius: 16rpx;
+    padding: 16rpx 20rpx;
+    margin-bottom: 18rpx;
+}
+
+.notice-info {
+    color: #1f618d;
+    background: #ebf5fb;
+    border-color: #aed6f1;
+}

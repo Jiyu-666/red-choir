@@ -1,58 +1,11 @@
 const app = getApp();
 const { SONGS } = require('../../data/songs.js');
-const { listSongs, getSong } = require('../../utils/songstore.js');
+const {
+    listSongs, getSong, removeSong, renameSong, togglePinSong, canForwardAndBackup, normalizeSongRights,
+} = require('../../utils/songstore.js');
+const cloudConfig = require('../../utils/cloud-config.js');
 const cloudLibrary = require('../../utils/cloud-library.js');
 const defaultBranding = require('../../config/branding.js');
-
-const DEFAULT_SELECT_ZH = {
-    title: '选择曲目与声部',
-    songSection: '曲目',
-    importedSection: '导入的曲目',
-    partSection: '声部',
-    startPractice: '进入练唱',
-    pendingMapping: '待确认声部',
-    ambiguityBadge: '待校对歧义',
-    ambiguityBlocked: '这首谱面仍有未解决的识谱或分部歧义，请先完成校对确认，暂不能打开总谱或进入练唱。',
-    importEntry: '导入谱子（MusicXML）',
-    omrEntry: '拍照 / 选图识谱',
-    scoreEntry: '看四声部混排谱面',
-    measureUnit: '小节',
-    assumedSuffix: '（假定）',
-    pianoBadge: '含钢琴伴奏',
-    draftBadge: '草稿',
-    reviewParts: '核对声部',
-    parts: [
-        { id: 'S', name: '女高音 S', hint: '旋律最高声部' },
-        { id: 'A', name: '女低音 A', hint: '女声内声部' },
-        { id: 'T', name: '男高音 T', hint: '男声内声部' },
-        { id: 'B', name: '男低音 B', hint: '最低声部' },
-    ],
-};
-
-const DEFAULT_SELECT_EN = {
-    title: 'Select Song & Part',
-    songSection: 'Songs',
-    importedSection: 'Imported Scores',
-    partSection: 'Voice Part',
-    startPractice: 'Start Practice',
-    pendingMapping: 'Confirm Parts',
-    ambiguityBadge: 'Needs Review',
-    ambiguityBlocked: 'This score still has unresolved OMR or voice-assignment ambiguities. Resolve them before viewing or practicing.',
-    importEntry: 'Import Score (MusicXML)',
-    omrEntry: 'Scan / Photo OMR',
-    scoreEntry: 'View Full SATB Score',
-    measureUnit: 'measures',
-    assumedSuffix: ' (assumed)',
-    pianoBadge: 'Piano accompaniment',
-    draftBadge: 'Draft',
-    reviewParts: 'Review parts',
-    parts: [
-        { id: 'S', name: 'Soprano S', hint: 'Highest melody part' },
-        { id: 'A', name: 'Alto A', hint: 'Lower treble part' },
-        { id: 'T', name: 'Tenor T', hint: 'Upper bass/tenor part' },
-        { id: 'B', name: 'Bass B', hint: 'Lowest part' },
-    ],
-};
 
 function isUnconfirmedUnisonDraft(model) {
     const bindings = model && model.mapping && model.mapping.bindings;
@@ -74,26 +27,57 @@ function isEnglishLocale() {
 function resolveSelectBranding() {
     const raw = (app && app.globalData && app.globalData.branding) || {};
     const en = isEnglishLocale();
+    const baseSelect = defaultBranding.select;
+    const baseEnSelect = defaultBranding.en.select;
     const rawSelect = raw.select || {};
     const rawEnSelect = (raw.en && raw.en.select) || {};
+
     const select = {};
-    for (const k of Object.keys(DEFAULT_SELECT_ZH)) {
-        if (k === 'parts') continue;
+    const keys = new Set([...Object.keys(baseSelect), ...Object.keys(rawSelect)]);
+    for (const k of keys) {
+        if (k === 'parts' || k === 'cloud') continue;
         if (en) {
             if (rawEnSelect[k]) select[k] = rawEnSelect[k];
-            else if (rawSelect[k] && rawSelect[k] !== DEFAULT_SELECT_ZH[k]) select[k] = rawSelect[k];
-            else select[k] = DEFAULT_SELECT_EN[k];
+            else if (rawSelect[k] && rawSelect[k] !== baseSelect[k]) select[k] = rawSelect[k];
+            else select[k] = baseEnSelect[k] ?? baseSelect[k];
         } else {
-            select[k] = rawSelect[k] || DEFAULT_SELECT_ZH[k];
+            select[k] = rawSelect[k] ?? baseSelect[k];
         }
     }
-    if (en) {
-        select.parts = rawEnSelect.parts || DEFAULT_SELECT_EN.parts;
-    } else {
-        select.parts = rawSelect.parts || DEFAULT_SELECT_ZH.parts;
-    }
-    select.cloud = en ? rawEnSelect.cloud || defaultBranding.en.select.cloud : rawSelect.cloud || defaultBranding.select.cloud;
+    select.parts = en ? (rawEnSelect.parts || baseEnSelect.parts) : (rawSelect.parts || baseSelect.parts);
+    select.cloud = en
+        ? { ...baseEnSelect.cloud, ...(rawEnSelect.cloud || {}) }
+        : { ...baseSelect.cloud, ...(rawSelect.cloud || {}) };
     return { ...raw, select };
+}
+
+function matchesSearch(item, query) {
+    if (!query) return true;
+    const haystack = `${item.title || ''} ${item.subtitle || ''} ${item.sourceBadge || ''}`.toLowerCase();
+    return haystack.includes(query);
+}
+
+function sortImportedModels(models) {
+    return models
+        .map((model, idx) => ({ model, idx }))
+        .sort((a, b) => {
+            const pa = Number.isFinite(a.model.pinnedAt) && a.model.pinnedAt > 0 ? a.model.pinnedAt : 0;
+            const pb = Number.isFinite(b.model.pinnedAt) && b.model.pinnedAt > 0 ? b.model.pinnedAt : 0;
+            if (pa !== pb) return pb - pa;
+            return a.idx - b.idx;
+        })
+        .map((entry) => entry.model);
+}
+
+function isConfirmedForShare(model) {
+    if (!model) return false;
+    const meta = model.meta || {};
+    if (meta.reviewStatus === 'draft' || model.hasAmbiguity || meta.hasAmbiguity) return false;
+    const bindings = model.mapping?.bindings;
+    if (!Array.isArray(bindings) || bindings.length !== 4 || !bindings.every((b) => b && b.confirmed === true)) {
+        return false;
+    }
+    return canForwardAndBackup(model);
 }
 
 Page({
@@ -101,10 +85,17 @@ Page({
         branding: null,
         songs: [],
         importedSongs: [],
+        filteredSongs: [],
+        filteredChoirSongs: [],
+        filteredMySongs: [],
         parts: [],
         selectedSongId: '',
         selectedPartId: '',
+        searchQuery: '',
         notice: '',
+        choirEnabled: false,
+        shareEnabled: false,
+        activeShare: null,
         cloudOpen: false,
         cloudBusy: false,
         cloudLoaded: false,
@@ -117,16 +108,20 @@ Page({
         const branding = resolveSelectBranding();
         const first = SONGS[0];
         const parts = (branding.select && branding.select.parts) || [];
+        const baseSongs = isEnglishLocale() ? SONGS.map((song) => ({
+            ...song, title: song.titleEn || song.title, subtitle: song.subtitleEn || song.subtitle,
+        })) : SONGS;
         this.requestedSongId = this.consumePendingSongId() || options?.songId;
         this.setData({
             branding,
-            songs: isEnglishLocale() ? SONGS.map((song) => ({
-                ...song, title: song.titleEn || song.title, subtitle: song.subtitleEn || song.subtitle,
-            })) : SONGS,
+            songs: baseSongs,
+            filteredSongs: baseSongs,
             parts,
             selectedSongId: this.requestedSongId && getSong(this.requestedSongId)
                 ? this.requestedSongId : first?.id || '',
             selectedPartId: parts[0] ? parts[0].id : '',
+            choirEnabled: cloudConfig.TIER_MODE === 'tier1' && !!cloudConfig.ENABLE_CHOIR_WORKSPACE,
+            shareEnabled: cloudConfig.TIER_MODE !== 'tier3' && !!cloudConfig.ENABLE_CLOUD_SHARE,
             notice: '',
         });
         try {
@@ -142,56 +137,107 @@ Page({
         return id;
     },
 
+    buildImportedItem(m, selectText) {
+        const meta = m.meta || {};
+        const rights = normalizeSongRights(m);
+        const ambiguous = Boolean(m.hasAmbiguity || meta.hasAmbiguity);
+        const stale = Boolean(
+            m.revision && m.mapping && m.mapping.revision && m.mapping.revision !== m.revision,
+        );
+        const bindings = m.mapping && Array.isArray(m.mapping.bindings) ? m.mapping.bindings : null;
+        const unconfirmed = Boolean(
+            m.mapping
+            && (!bindings
+                || (bindings.length > 0 && bindings.some((b) => !b || b.confirmed !== true))
+                || (m.revision && bindings.length !== 4)),
+        );
+        const pending = !m.mapping || stale || unconfirmed;
+        const cloudDraft = meta.reviewStatus === 'draft';
+        const hasDraftBindings = Boolean(
+            !stale && Array.isArray(bindings) && bindings.length === 4 && bindings.every(Boolean),
+        );
+        const unisonDraft = isUnconfirmedUnisonDraft(m);
+        const omrDraft = Boolean(m.source === 'omr' && hasDraftBindings && unconfirmed);
+        const isDraft = (cloudDraft || omrDraft) && !stale;
+        const hasPlayableNotes = typeof m.xml !== 'string' || /<pitch\b/i.test(m.xml);
+        const bpmText = meta.bpmDefault !== undefined ? meta.bpmDefault : 90;
+        const isPinned = Number.isFinite(m.pinnedAt) && m.pinnedAt > 0;
+        const isChoir = rights.licenseSource === 'choir_authorized' || rights.visibility === 'choir_only';
+        const isShareReadonly = rights.visibility === 'share_readonly';
+        const isCuratedDownload = rights.visibility === 'public_curated';
+        const sourceBadge = isChoir
+            ? selectText.choirBadge
+            : (isShareReadonly ? selectText.shareBadge : '');
+        return {
+            id: m.id,
+            title: m.title,
+            subtitle: (meta.measureCount || '?') + ' ' + selectText.measureUnit + ' · ' + bpmText + ' BPM'
+                + (meta.bpmAssumed ? selectText.assumedSuffix : ''),
+            pending,
+            ambiguous,
+            cloudDraft,
+            hasDraftBindings,
+            unisonDraft,
+            hasPlayableNotes,
+            isDraft,
+            isPinned,
+            pinnedAt: isPinned ? m.pinnedAt : 0,
+            isChoir,
+            isShareReadonly,
+            isCuratedDownload,
+            sourceBadge,
+            canBackup: canForwardAndBackup(m),
+            canShare: isConfirmedForShare(m),
+            visibility: rights.visibility,
+            licenseSource: rights.licenseSource,
+        };
+    },
+
+    applySearchFilter(songs, importedSongs, rawQuery) {
+        const q = String(rawQuery || '').trim().toLowerCase();
+        const curatedImported = importedSongs.filter((s) => s.isCuratedDownload);
+        const choirSongs = importedSongs.filter((s) => s.isChoir);
+        const mySongs = importedSongs.filter((s) => !s.isCuratedDownload && !s.isChoir);
+        return {
+            filteredSongs: [...songs, ...curatedImported].filter((item) => matchesSearch(item, q)),
+            filteredChoirSongs: choirSongs.filter((item) => matchesSearch(item, q)),
+            filteredMySongs: mySongs.filter((item) => matchesSearch(item, q)),
+        };
+    },
+
     onShow() {
-        // 导入/确认声部后返回时刷新导入曲列表
         const branding = this.data.branding || resolveSelectBranding();
-        const selectText = branding.select || DEFAULT_SELECT_ZH;
+        const selectText = branding.select || defaultBranding.select;
         let imported = [];
-        try { imported = listSongs(); } catch (err) { imported = []; }
+        try { imported = sortImportedModels(listSongs()); } catch (err) { imported = []; }
         const requestedId = this.consumePendingSongId() || this.requestedSongId;
         this.requestedSongId = undefined;
+        const importedSongs = imported.map((m) => this.buildImportedItem(m, selectText));
+        const filtered = this.applySearchFilter(this.data.songs, importedSongs, this.data.searchQuery);
+        const validSelected = imported.some((model) => model.id === requestedId) || SONGS.some((song) => song.id === requestedId)
+            ? requestedId
+            : (imported.some((model) => model.id === this.data.selectedSongId) || SONGS.some((song) => song.id === this.data.selectedSongId)
+                ? this.data.selectedSongId
+                : (SONGS[0]?.id || ''));
         this.setData({
-            importedSongs: imported.map((m) => {
-                const meta = m.meta || {};
-                const ambiguous = Boolean(m.hasAmbiguity || meta.hasAmbiguity);
-                const stale = Boolean(
-                    m.revision && m.mapping && m.mapping.revision && m.mapping.revision !== m.revision,
-                );
-                const bindings = m.mapping && Array.isArray(m.mapping.bindings) ? m.mapping.bindings : null;
-                const unconfirmed = Boolean(
-                    m.mapping
-                    && (!bindings
-                        || (bindings.length > 0 && bindings.some((b) => !b || b.confirmed !== true))
-                        || (m.revision && bindings.length !== 4)),
-                );
-                const pending = !m.mapping || stale || unconfirmed;
-                const cloudDraft = meta.reviewStatus === 'draft';
-                const hasDraftBindings = Boolean(
-                    !stale && Array.isArray(bindings) && bindings.length === 4 && bindings.every(Boolean),
-                );
-                const unisonDraft = isUnconfirmedUnisonDraft(m);
-                const omrDraft = Boolean(m.source === 'omr' && hasDraftBindings && unconfirmed);
-                const isDraft = (cloudDraft || omrDraft) && !stale;
-                const hasPlayableNotes = typeof m.xml !== 'string' || /<pitch\b/i.test(m.xml);
-                const bpmText = meta.bpmDefault !== undefined ? meta.bpmDefault : 90;
-                return {
-                    id: m.id,
-                    title: m.title,
-                    subtitle: (meta.measureCount || '?') + ' ' + selectText.measureUnit + ' · ' + bpmText + ' BPM'
-                        + (meta.bpmAssumed ? selectText.assumedSuffix : ''),
-                    pending,
-                    ambiguous,
-                    cloudDraft,
-                    hasDraftBindings,
-                    unisonDraft,
-                    hasPlayableNotes,
-                    isDraft,
-                };
-            }),
-            selectedSongId: imported.some((model) => model.id === requestedId) || SONGS.some((song) => song.id === requestedId)
-                ? requestedId : this.data.selectedSongId,
+            importedSongs,
+            ...filtered,
+            selectedSongId: validSelected,
+            choirEnabled: cloudConfig.TIER_MODE === 'tier1' && !!cloudConfig.ENABLE_CHOIR_WORKSPACE,
+            shareEnabled: cloudConfig.TIER_MODE !== 'tier3' && !!cloudConfig.ENABLE_CLOUD_SHARE,
             notice: '',
         });
+    },
+
+    handleSearchInput(event) {
+        const searchQuery = event?.detail?.value ?? '';
+        const filtered = this.applySearchFilter(this.data.songs, this.data.importedSongs, searchQuery);
+        this.setData({ searchQuery, ...filtered });
+    },
+
+    handleClearSearch() {
+        const filtered = this.applySearchFilter(this.data.songs, this.data.importedSongs, '');
+        this.setData({ searchQuery: '', ...filtered });
     },
 
     handleSongTap(event) {
@@ -208,6 +254,187 @@ Page({
 
     handleOmr() {
         wx.navigateTo({ url: '/subpackages/omr/omr/omr' });
+    },
+
+    handleOpenChoirWorkspace() {
+        if (cloudConfig.TIER_MODE !== 'tier1' || !cloudConfig.ENABLE_CHOIR_WORKSPACE) {
+            this.setData({ notice: this.data.branding.select.cloud.tierDisabled });
+            return;
+        }
+        wx.navigateTo({ url: '/subpackages/choir/workspace/workspace' });
+    },
+
+    handlePinSong(event) {
+        const id = event?.currentTarget?.dataset?.id || this.data.selectedSongId;
+        if (!id) return;
+        try {
+            togglePinSong(id);
+            this.onShow();
+        } catch (err) {
+            this.setData({ notice: err?.message || '' });
+        }
+    },
+
+    handleRenameSong(event) {
+        const id = event?.currentTarget?.dataset?.id || this.data.selectedSongId;
+        const directTitle = event?.currentTarget?.dataset?.title ?? event?.detail?.value;
+        if (!id) return;
+        const current = getSong(id);
+        if (!current) return;
+        const selectText = this.data.branding.select;
+        if (typeof directTitle === 'string') {
+            try {
+                renameSong(id, directTitle);
+                this.requestedSongId = id;
+                this.onShow();
+            } catch (err) {
+                this.setData({ notice: selectText.renameEmptyError });
+            }
+            return;
+        }
+        if (typeof wx !== 'undefined' && typeof wx.showModal === 'function') {
+            wx.showModal({
+                title: selectText.renamePromptTitle,
+                editable: true,
+                placeholderText: current.title,
+                content: current.title,
+                success: (res) => {
+                    if (!res?.confirm) return;
+                    const nextTitle = typeof res.content === 'string' ? res.content : '';
+                    try {
+                        renameSong(id, nextTitle);
+                        this.requestedSongId = id;
+                        this.onShow();
+                    } catch (_) {
+                        this.setData({ notice: selectText.renameEmptyError });
+                    }
+                },
+            });
+        }
+    },
+
+    handleDeleteLocalSong(event) {
+        const id = event?.currentTarget?.dataset?.id || this.data.selectedSongId;
+        if (!id || SONGS.some((s) => s.id === id)) return;
+        const selectText = this.data.branding.select;
+        const doDelete = () => {
+            removeSong(id);
+            if (this.data.selectedSongId === id) {
+                this.setData({ selectedSongId: SONGS[0]?.id || '' });
+            }
+            this.onShow();
+        };
+        if (event?.currentTarget?.dataset?.confirm === true || typeof wx?.showModal !== 'function') {
+            doDelete();
+            return;
+        }
+        wx.showModal({
+            title: selectText.deleteConfirmTitle,
+            content: selectText.deleteConfirmContent,
+            success: (res) => {
+                if (res?.confirm) doDelete();
+            },
+        });
+    },
+
+    async handleShareSong(event) {
+        const id = event?.currentTarget?.dataset?.id || this.data.selectedSongId;
+        const selectText = this.data.branding.select;
+        if (!this.data.shareEnabled) {
+            this.setData({ notice: selectText.cloud.tierDisabled });
+            return null;
+        }
+        const model = id ? getSong(id) : null;
+        if (!isConfirmedForShare(model)) {
+            this.setData({ notice: selectText.shareBlockedNotice });
+            return null;
+        }
+        if (this.data.cloudBusy) return null;
+        this.setData({ cloudBusy: true, notice: '', activeShare: null });
+        try {
+            const mode = cloudConfig.TIER_MODE === 'tier2' ? 'snapshot' : 'token';
+            const res = await cloudLibrary.createShareToken(model, { mode });
+            const activeShare = {
+                shareToken: res.shareToken,
+                mode: res.mode,
+                expiresAt: res.expiresAt,
+                title: model.title,
+                allowVectorPdfExport: res.allowVectorPdfExport === true,
+            };
+            this.setData({ activeShare, notice: '' });
+            return activeShare;
+        } catch (error) {
+            const message = {
+                LIBRARY_RIGHTS_FORBIDDEN: selectText.shareBlockedNotice,
+                LIBRARY_RIGHTS_REVOKED: selectText.cloud.rightsRevoked,
+                LIBRARY_TIER_DISABLED: selectText.cloud.tierDisabled,
+                LIBRARY_AUDIO_FORBIDDEN: selectText.cloud.audioForbidden,
+            }[error?.code] || selectText.cloud.offline;
+            this.setData({ notice: message });
+            return null;
+        } finally {
+            this.setData({ cloudBusy: false });
+        }
+    },
+
+    handleCopyShareToken() {
+        const token = this.data.activeShare?.shareToken;
+        if (!token) return;
+        const selectText = this.data.branding.select;
+        if (typeof wx !== 'undefined' && typeof wx.setClipboardData === 'function') {
+            wx.setClipboardData({
+                data: token,
+                success: () => this.setData({ notice: selectText.shareCopied }),
+            });
+        } else {
+            this.setData({ notice: selectText.shareCopied });
+        }
+    },
+
+    handleCloseSharePanel() {
+        this.setData({ activeShare: null });
+    },
+
+    handleManageSong(event) {
+        const id = event?.currentTarget?.dataset?.id;
+        const item = this.data.importedSongs.find((s) => s.id === id);
+        if (!item) return;
+        const selectText = this.data.branding.select;
+        const actions = [
+            { label: item.isPinned ? selectText.unpinAction : selectText.pinAction, run: () => this.handlePinSong({ currentTarget: { dataset: { id } } }) },
+            { label: selectText.renameAction, run: () => this.handleRenameSong({ currentTarget: { dataset: { id } } }) },
+        ];
+        if (this.data.shareEnabled && item.canShare) {
+            actions.push({ label: selectText.shareAction, run: () => this.handleShareSong({ currentTarget: { dataset: { id } } }) });
+        }
+        if (item.canBackup) {
+            actions.push({ label: selectText.cloud.sync, run: () => this.handleSyncCloudScore({ currentTarget: { dataset: { id } } }) });
+        }
+        actions.push({ label: selectText.deleteAction, run: () => this.handleDeleteLocalSong({ currentTarget: { dataset: { id } } }) });
+        if (typeof wx !== 'undefined' && typeof wx.showActionSheet === 'function') {
+            wx.showActionSheet({
+                itemList: actions.map((a) => a.label),
+                success: (res) => {
+                    const picked = actions[res?.tapIndex];
+                    if (picked) picked.run();
+                },
+            });
+        }
+    },
+
+    onShareAppMessage() {
+        const share = this.data.activeShare;
+        const appName = this.data.branding?.appName || defaultBranding.appName;
+        if (share?.shareToken) {
+            return {
+                title: `${appName} · ${share.title}`,
+                path: `/pages/share-landing/index?shareToken=${encodeURIComponent(share.shareToken)}`,
+            };
+        }
+        return {
+            title: appName,
+            path: '/pages/select/select',
+        };
     },
 
     handleToggleCloudPanel() {
@@ -257,6 +484,9 @@ Page({
                 LIBRARY_INVALID_SCORE: text.invalid,
                 LIBRARY_INVALID_XML: text.invalid,
                 LIBRARY_REVISION_MISMATCH: text.invalid,
+                LIBRARY_RIGHTS_FORBIDDEN: text.rightsForbidden,
+                LIBRARY_RIGHTS_REVOKED: text.rightsRevoked,
+                LIBRARY_TIER_DISABLED: text.tierDisabled,
             }[error?.code] || text.offline;
             this.setData({ cloudNotice: message });
         } finally {
@@ -294,7 +524,7 @@ Page({
         if (!selectedSongId) return;
         const imported = importedSongs.find((s) => s.id === selectedSongId);
         if (imported && imported.ambiguous && (!imported.isDraft || !imported.hasPlayableNotes)) {
-            const selectText = (this.data.branding && this.data.branding.select) || DEFAULT_SELECT_ZH;
+            const selectText = (this.data.branding && this.data.branding.select) || defaultBranding.select;
             this.setData({ notice: selectText.ambiguityBlocked });
             return;
         }
@@ -310,13 +540,12 @@ Page({
         if (!selectedSongId || !selectedPartId) return;
         const imported = importedSongs.find((s) => s.id === selectedSongId);
         if (imported && imported.ambiguous && (!imported.isDraft || !imported.hasPlayableNotes)) {
-            const selectText = (this.data.branding && this.data.branding.select) || DEFAULT_SELECT_ZH;
+            const selectText = (this.data.branding && this.data.branding.select) || defaultBranding.select;
             this.setData({ notice: selectText.ambiguityBlocked });
             return;
         }
         if (imported && ((imported.pending || imported.cloudDraft) && !imported.isDraft
             || imported.isDraft && (!imported.hasDraftBindings || imported.unisonDraft || !getSong(imported.id)?.mapping))) {
-            // 未确认声部或未成四声部：先去映射页
             wx.navigateTo({ url: '/subpackages/omr/mapping/mapping?id=' + selectedSongId });
             return;
         }

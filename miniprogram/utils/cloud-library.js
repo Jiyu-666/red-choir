@@ -1,26 +1,60 @@
-const { CLOUD_ENV_ID } = require('./cloud-config.js');
+const cloudConfig = require('./cloud-config.js');
 const { getSync, loadAsync } = require('./subpkg.js');
 const { getDemoSongById } = require('../data/songs.js');
 const { songFromMusicXml } = require('./songmodel.js');
-const { getSong, putSong } = require('./songstore.js');
+const {
+  getSong, putSong, normalizeSongRights, checkSongExportRights, canForwardAndBackup,
+} = require('./songstore.js');
 const { getOmr, utf8ByteLength, invalidateIfRevisionChanged } = require('./omrstore.js');
 const { sourceDocOf } = require('./songplan.js');
 const { projectChoir } = require('../vendor/performance.js');
 const scoreParser = require('../vendor/score.js');
 const { unzlibSync } = require('../vendor/inflate.js');
 const { sha256Text } = require('./sha256.js');
-const { assertNoAudioPayload, fields, validateBackup, reviewFields, mappingToWire, mappingFromWire,
-  reviewItemToWire, readLibraryXml, validateCuratedReview } = require('./library-payload.js');
+const {
+  assertNoAudioPayload, fields, validateBackup, reviewFields, assertRightsForBackup,
+  mappingToWire, mappingFromWire, reviewItemToWire, readLibraryXml, validateCuratedReview,
+} = require('./library-payload.js');
 
 const MICROEDIT_MODULE = ['subpackages/omr/utils/omr-microedit.js'];
 const FUNCTION_NAME = 'score-library';
 const INLINE_LIMIT = 450 * 1024;
 const FILE_LIMIT = 2 * 1024 * 1024;
+const CLOUD_ENV_ID = cloudConfig.CLOUD_ENV_ID;
 const config = { env: CLOUD_ENV_ID };
 const initialized = new WeakMap();
 
+const DEFINITIVE_SERVER_ERROR_CODES = new Set([
+  'LIBRARY_RIGHTS_REVOKED',
+  'LIBRARY_RIGHTS_FORBIDDEN',
+  'LIBRARY_SHARE_EXPIRED',
+  'LIBRARY_SHARE_CLAIMED',
+  'LIBRARY_VERSION_CONFLICT',
+  'LIBRARY_TIER_DISABLED',
+  'LIBRARY_NOT_FOUND',
+  'LIBRARY_INVALID_SCORE',
+  'LIBRARY_AUTH_REQUIRED',
+  'LIBRARY_FORBIDDEN_APP',
+  'LIBRARY_FORBIDDEN_ENV',
+]);
+
 function failure(code, message) {
   return Object.assign(new Error(message), { code });
+}
+
+function assertChoirEnabled() {
+  if (cloudConfig.TIER_MODE !== 'tier1' || !cloudConfig.ENABLE_CHOIR_WORKSPACE) {
+    throw failure('LIBRARY_TIER_DISABLED', 'Choir rehearsal workspace is disabled in the current tier.');
+  }
+}
+
+function assertShareEnabled(mode) {
+  if (cloudConfig.TIER_MODE === 'tier3' || !cloudConfig.ENABLE_CLOUD_SHARE) {
+    throw failure('LIBRARY_TIER_DISABLED', 'Cross-user cloud sharing is disabled in the current tier.');
+  }
+  if (mode === 'token' && cloudConfig.TIER_MODE === 'tier2') {
+    throw failure('LIBRARY_TIER_DISABLED', 'Multi-claim share tokens are disabled in Tier 2.');
+  }
 }
 
 async function cloudForTap() {
@@ -37,27 +71,63 @@ async function cloudForTap() {
   return cloud;
 }
 
-async function call(cloud, action, fields = {}) {
-  const data = { ...fields, action };
-  assertNoAudioPayload(data);
+async function call(cloud, action, payloadFields = {}) {
+  const data = { ...payloadFields, action };
+  if (action === 'reportAbuse') {
+    if (payloadFields.detail !== undefined && typeof payloadFields.detail !== 'string') {
+      throw failure('LIBRARY_INVALID_SCORE', 'Invalid abuse report detail.');
+    }
+    assertNoAudioPayload({ ...data, detail: undefined });
+  } else {
+    assertNoAudioPayload(data);
+  }
   const { result } = await cloud.callFunction({ name: FUNCTION_NAME, data, config });
   if (!result?.ok) throw failure(result?.code || 'LIBRARY_UNAVAILABLE', result?.message || 'Cloud library unavailable.');
   return result;
 }
 
-function buildSafeUserScorePayload(model) {
+function extractWireRights(model) {
+  const rights = normalizeSongRights(model);
+  return {
+    licenseSource: rights.licenseSource,
+    visibility: rights.visibility,
+    allowForwardAndBackup: rights.allowForwardAndBackup,
+    allowVectorPdfExport: rights.allowVectorPdfExport,
+    choirId: rights.choirId,
+    ownerOpenId: rights.ownerOpenId,
+    contentStatus: rights.contentStatus,
+  };
+}
+
+function buildSafeScoreCore(model, options = {}) {
   assertNoAudioPayload(model);
-  if (!model?.id || typeof model.title !== 'string' || typeof model.xml !== 'string' || sha256Text(model.xml) !== model.revision) {
+  if (!model?.id || typeof model.title !== 'string' || !model.title.trim() || typeof model.xml !== 'string' || sha256Text(model.xml) !== model.revision) {
     throw failure('LIBRARY_INVALID_SCORE', 'Invalid score revision.');
   }
   const knownLocal = () => true;
-  fields(model, { id: knownLocal, title: knownLocal, xml: knownLocal, revision: knownLocal },
-    { source: knownLocal, createdAt: knownLocal, lanes: knownLocal, mapping: knownLocal, meta: knownLocal, hasAmbiguity: knownLocal, rights: knownLocal });
+  fields(model, { id: knownLocal, title: knownLocal, xml: knownLocal, revision: knownLocal }, {
+    source: knownLocal,
+    createdAt: knownLocal,
+    updatedAt: knownLocal,
+    pinnedAt: knownLocal,
+    lanes: knownLocal,
+    mapping: knownLocal,
+    meta: knownLocal,
+    hasAmbiguity: knownLocal,
+    rights: knownLocal,
+  });
   if (utf8ByteLength(model.xml) > FILE_LIMIT) throw failure('LIBRARY_SCORE_TOO_LARGE', 'MusicXML exceeds 2 MiB.');
   const doc = readLibraryXml(model.xml, scoreParser);
   const meta = model.meta || {};
   const sidecar = getOmr(model.id, model.revision).data;
-  const { reviewItemsOf, measureIndexOf } = getSync('omr-microedit', MICROEDIT_MODULE);
+  let omrMicroedit = getSync('omr-microedit', MICROEDIT_MODULE);
+  if (!omrMicroedit && options.allowOmrFallback) {
+    omrMicroedit = {
+      reviewItemsOf: (m, s) => (Array.isArray(m?.meta?.reviewItems) ? m.meta.reviewItems : (Array.isArray(s?.ambiguities) ? s.ambiguities : [])),
+      measureIndexOf: (item) => (Number.isSafeInteger(item?.measureIndex) ? item.measureIndex : (Number.isSafeInteger(item?.measure) ? item.measure : 0)),
+    };
+  }
+  const { reviewItemsOf, measureIndexOf } = omrMicroedit;
   for (const key of ['reviewItems', 'reviewStatus', 'lowConfidenceCount', 'hasAmbiguity', 'pianoPartIds']) {
     if (key in meta && !(key === 'reviewItems' ? Array.isArray(meta[key]) : reviewFields[key](meta[key]))) {
       throw failure('LIBRARY_INVALID_SCORE', 'Invalid local review metadata.');
@@ -71,15 +141,43 @@ function buildSafeUserScorePayload(model) {
     const part = doc.songs[0].parts.find(({ id }) => id === item.partId) || doc.songs[0].parts[0];
     return reviewItemToWire(item, measureIndexOf(item, part));
   });
-  const lowConfidenceCount = Math.max(meta.lowConfidenceCount || 0, reviewItems.filter((item) => !item.resolved).length,
-    model.hasAmbiguity || meta.hasAmbiguity || sidecar?.hasAmbiguity ? 1 : 0);
+  const lowConfidenceCount = Math.max(
+    meta.lowConfidenceCount || 0,
+    reviewItems.filter((item) => !item.resolved).length,
+    model.hasAmbiguity || meta.hasAmbiguity || sidecar?.hasAmbiguity ? 1 : 0,
+  );
   const reviewStatus = meta.reviewStatus === 'draft' || lowConfidenceCount || !confirmedProjection(model) ? 'draft' : 'confirmed';
+  return {
+    title: model.title.trim(),
+    source: model.source || 'musicxml',
+    revision: model.revision,
+    xmlInline: model.xml,
+    mapping: mappingToWire(model.mapping),
+    pianoPartIds: meta.pianoPartIds || [],
+    reviewStatus,
+    lowConfidenceCount,
+    reviewItems,
+    wireRights: extractWireRights(model),
+  };
+}
+
+function buildSafeUserScorePayload(model, options = {}) {
+  const core = buildSafeScoreCore(model, options);
+  const { wireRights, ...rest } = core;
   const safe = {
-    localId: model.id, title: model.title, source: model.source || 'musicxml', revision: model.revision,
-    xmlInline: model.xml, mapping: mappingToWire(model.mapping), pianoPartIds: meta.pianoPartIds || [],
-    reviewStatus, lowConfidenceCount, reviewItems,
+    localId: model.id,
+    ...rest,
+    ...wireRights,
   };
   validateBackup(safe);
+  const mustEnforceRights = options.enforceRights === true
+    || wireRights.licenseSource === 'private_rehearsal'
+    || wireRights.visibility === 'choir_only'
+    || wireRights.visibility === 'share_readonly'
+    || wireRights.contentStatus !== 'active';
+  if (mustEnforceRights) {
+    assertRightsForBackup(safe);
+  }
   return safe;
 }
 
@@ -129,6 +227,63 @@ function unpackXml(record) {
   return { ...metadata, xmlInline: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) };
 }
 
+function resolveDownloadedRights(record, kind) {
+  if (kind === 'choir') {
+    return normalizeSongRights({
+      rights: {
+        licenseSource: 'choir_authorized',
+        visibility: 'choir_only',
+        allowForwardAndBackup: false,
+        allowVectorPdfExport: record.allowVectorPdfExport === true,
+        choirId: record.choirId || null,
+        ownerOpenId: record.ownerOpenId || null,
+        contentStatus: record.contentStatus || 'active',
+        rightsConfirmedByUser: true,
+      },
+    });
+  }
+  if (kind === 'share') {
+    return normalizeSongRights({
+      rights: {
+        licenseSource: record.licenseSource || 'user_imported',
+        visibility: 'share_readonly',
+        allowForwardAndBackup: false,
+        allowVectorPdfExport: record.allowVectorPdfExport === true,
+        choirId: null,
+        ownerOpenId: null,
+        contentStatus: record.contentStatus || 'active',
+        rightsConfirmedByUser: true,
+      },
+    });
+  }
+  if (kind === 'user') {
+    return normalizeSongRights({
+      rights: {
+        licenseSource: record.licenseSource || 'user_imported',
+        visibility: record.visibility || 'private_local',
+        allowForwardAndBackup: record.allowForwardAndBackup ?? true,
+        allowVectorPdfExport: record.allowVectorPdfExport === true,
+        choirId: null,
+        ownerOpenId: record.ownerOpenId || null,
+        contentStatus: record.contentStatus || 'active',
+        rightsConfirmedByUser: true,
+      },
+    });
+  }
+  return normalizeSongRights({
+    rights: {
+      licenseSource: record.licenseSource || (record.slug === 'jasmine-flower' || record.demoSongId === 'demo-jasmine-flower' ? 'public_domain' : 'original_cc0'),
+      visibility: record.visibility || 'public_curated',
+      allowForwardAndBackup: record.allowForwardAndBackup ?? true,
+      allowVectorPdfExport: record.allowVectorPdfExport ?? true,
+      choirId: null,
+      ownerOpenId: null,
+      contentStatus: record.contentStatus || 'active',
+      rightsConfirmedByUser: true,
+    },
+  });
+}
+
 function importDownloadedScore(record, options = {}) {
   assertNoAudioPayload(record);
   if (typeof record.xmlInline !== 'string' || utf8ByteLength(record.xmlInline) > FILE_LIMIT) {
@@ -138,45 +293,98 @@ function importDownloadedScore(record, options = {}) {
     throw failure('LIBRARY_REVISION_MISMATCH', 'Downloaded score does not match its revision.');
   }
   const doc = readLibraryXml(record.xmlInline, scoreParser);
-  if (!record.localId) validateCuratedReview(record, doc, projectChoir);
+
+  const isChoirScore = !!(record.scoreId && (record.choirId || record.licenseSource === 'choir_authorized'));
+  const isSharedReadonly = !!(record.shareToken || record.visibility === 'share_readonly' || record.licenseSource === 'share_readonly');
+  const isUserBackup = !isChoirScore && !isSharedReadonly && !!record.localId;
+  const kind = isChoirScore ? 'choir' : (isSharedReadonly ? 'share' : (isUserBackup ? 'user' : 'curated'));
+
+  if (kind === 'curated' || kind === 'choir' || kind === 'share') {
+    validateCuratedReview(record, doc, projectChoir);
+  }
+
   const model = songFromMusicXml(record.xmlInline, {
-    fallbackTitle: record.title, source: ['omr', 'musicxml', 'dolcechoir'].includes(record.source) ? record.source : 'musicxml',
-    allowTempoReview: !!record.localId && record.reviewStatus !== 'confirmed',
+    fallbackTitle: record.title,
+    source: ['omr', 'musicxml', 'dolcechoir'].includes(record.source) ? record.source : 'musicxml',
+    allowTempoReview: kind === 'user' && record.reviewStatus !== 'confirmed',
   });
-  if (record.localId && !/^imp-[A-Za-z0-9_-]{1,124}$/.test(record.localId)) {
+
+  if (isUserBackup && !/^imp-[A-Za-z0-9_-]{1,124}$/.test(record.localId)) {
     throw failure('LIBRARY_INVALID_SCORE', 'Invalid local score ID.');
   }
-  model.id = record.localId || model.id;
+
+  if (kind === 'choir') {
+    model.id = 'imp-choir-' + sha256Text(String(record.choirId || '') + '\0' + String(record.scoreId)).slice(0, 16);
+  } else if (kind === 'share') {
+    model.id = 'imp-share-' + sha256Text(String(record.shareToken || record.revision)).slice(0, 16);
+  } else if (kind === 'user') {
+    model.id = record.localId;
+  }
+
   model.title = record.title || model.title;
   for (const [key, valid] of Object.entries(reviewFields)) {
     if (key in record && !valid(record[key])) throw failure('LIBRARY_INVALID_SCORE', 'Invalid downloaded review metadata.');
   }
   model.mapping = mappingFromWire(record.mapping);
   const reviewItems = Array.isArray(record.reviewItems) ? record.reviewItems : [];
-  const lowConfidenceCount = Math.max(record.lowConfidenceCount || 0, reviewItems.filter((item) => item?.resolved !== true).length,
-    record.hasAmbiguity ? 1 : 0);
+  const lowConfidenceCount = Math.max(
+    record.lowConfidenceCount || 0,
+    reviewItems.filter((item) => item?.resolved !== true).length,
+    record.hasAmbiguity ? 1 : 0,
+  );
   model.hasAmbiguity = lowConfidenceCount > 0;
-  model.meta = { ...model.meta,
+  model.rights = resolveDownloadedRights(record, kind);
+  model.meta = {
+    ...model.meta,
     pianoPartIds: record.pianoPartIds ?? model.mapping?.pianoPartIds ?? [],
-    reviewStatus: (record.localId && record.reviewStatus !== 'confirmed') || model.hasAmbiguity || !confirmedProjection(model) ? 'draft' : 'confirmed',
-    lowConfidenceCount, reviewItems, hasAmbiguity: model.hasAmbiguity,
+    reviewStatus: (kind === 'user' && record.reviewStatus !== 'confirmed') || model.hasAmbiguity || !confirmedProjection(model) ? 'draft' : 'confirmed',
+    lowConfidenceCount,
+    reviewItems,
+    hasAmbiguity: model.hasAmbiguity,
+    ...(kind === 'user' ? {
+      cloudBacked: true,
+      cloudLocalId: record.localId,
+    } : {}),
+    ...(kind === 'choir' ? {
+      cloudBacked: true,
+      cloudScoreId: record.scoreId,
+      choirId: record.choirId,
+      cloudVersion: record.version || 1,
+    } : {}),
+    ...(kind === 'share' ? {
+      cloudBacked: true,
+      shareToken: record.shareToken,
+      shareMode: record.mode || 'token',
+    } : {}),
+    ...(kind === 'curated' ? {
+      cloudCuratedSlug: record.slug || record.id || null,
+    } : {}),
   };
+
   const existing = getSong(model.id);
-  if (!record.localId && existing) return existing;
-  const localBindings = existing?.mapping?.bindings;
-  const localConfirmed = existing?.meta?.reviewStatus === 'confirmed' ||
-    (localBindings?.length === 4 && localBindings.every((binding) => binding?.confirmed === true));
-  const conflictDetected = !!existing && (existing.revision !== model.revision || (localConfirmed &&
-    (model.meta.reviewStatus !== 'confirmed' || mappingIdentity(existing.mapping) !== mappingIdentity(model.mapping))));
-  const restoredAsCopy = conflictDetected && options.conflictPolicy !== 'overwrite';
-  if (restoredAsCopy) {
-    const prefix = 'imp-cloud-' + sha256Text(record.localId + '\0' + record.revision).slice(0, 16);
-    model.id = prefix;
-    for (let suffix = 2; getSong(model.id); suffix++) model.id = prefix + '-' + suffix;
+  if (kind === 'curated' && existing) return existing;
+
+  let conflictDetected = false;
+  let restoredAsCopy = false;
+  if (kind === 'user') {
+    const localBindings = existing?.mapping?.bindings;
+    const localConfirmed = existing?.meta?.reviewStatus === 'confirmed' ||
+      (localBindings?.length === 4 && localBindings.every((binding) => binding?.confirmed === true));
+    conflictDetected = !!existing && (existing.revision !== model.revision || (localConfirmed &&
+      (model.meta.reviewStatus !== 'confirmed' || mappingIdentity(existing.mapping) !== mappingIdentity(model.mapping))));
+    restoredAsCopy = conflictDetected && options.conflictPolicy !== 'overwrite';
+    if (restoredAsCopy) {
+      const prefix = 'imp-cloud-' + sha256Text(record.localId + '\0' + record.revision).slice(0, 16);
+      model.id = prefix;
+      for (let suffix = 2; getSong(model.id); suffix++) model.id = prefix + '-' + suffix;
+    }
+  } else if (existing?.pinnedAt) {
+    model.pinnedAt = existing.pinnedAt;
   }
+
   putSong(model);
   invalidateIfRevisionChanged(model.id, model.revision);
-  if (record.localId) return { restoredAsCopy, conflictDetected, model };
+  if (kind === 'user') return { restoredAsCopy, conflictDetected, model };
   return model;
 }
 
@@ -192,30 +400,41 @@ async function downloadCuratedScore(entry) {
   return importDownloadedScore(unpackXml(record));
 }
 
-async function syncLocalScoreToCloud(model) {
-  await loadAsync('omr-microedit', () => require.async('../subpackages/omr/utils/omr-microedit.js'), MICROEDIT_MODULE);
-  const payload = buildSafeUserScorePayload(model);
-  const cloud = await cloudForTap();
-  if (utf8ByteLength(payload.xmlInline) <= INLINE_LIMIT) return call(cloud, 'syncUpsertUserScore', payload);
-  const { uploadPath } = await call(cloud, 'reserveUpload', { localId: payload.localId, revision: payload.revision });
+async function uploadLargeScoreIfNeeded(cloud, scopeId, payload) {
+  const { xmlInline, ...metadata } = payload;
+  if (utf8ByteLength(xmlInline) <= INLINE_LIMIT) {
+    return { inline: true, payload };
+  }
+  const { uploadPath } = await call(cloud, 'reserveUpload', { localId: scopeId, revision: payload.revision });
   const match = /^user-scores\/[\w-]+\/([\w-]+)\/([a-f0-9]{64})-[a-f0-9]{32}\.xml$/.exec(uploadPath || '');
-  if (!match || match[1] !== payload.localId || match[2] !== payload.revision) {
+  if (!match || match[1] !== scopeId || match[2] !== payload.revision) {
     throw failure('LIBRARY_STORAGE_FORBIDDEN', 'Cloud upload path could not be verified.');
   }
   const fs = wx.getFileSystemManager();
   const nonce = uploadPath.split('/').pop();
   const filePath = wx.env.USER_DATA_PATH + '/library-' + nonce;
-  const { xmlInline, ...metadata } = payload;
   try {
     fs.writeFileSync(filePath, xmlInline, 'utf8');
     const { fileID } = await cloud.uploadFile({ cloudPath: uploadPath, filePath, config });
     if (typeof fileID !== 'string' || !fileID.endsWith('/' + uploadPath)) {
       throw failure('LIBRARY_STORAGE_FORBIDDEN', 'Cloud file ID could not be verified.');
     }
-    return await call(cloud, 'syncUpsertUserScore', { ...metadata, xmlFileID: fileID });
+    return { inline: false, payload: { ...metadata, xmlFileID: fileID } };
   } finally {
     try { fs.unlinkSync(filePath); } catch (_) { /* Already removed by the host. */ }
   }
+}
+
+async function syncLocalScoreToCloud(model) {
+  assertNoAudioPayload(model);
+  if (!canForwardAndBackup(model)) {
+    throw failure('LIBRARY_RIGHTS_FORBIDDEN', 'Cloud backup is blocked by the score rights settings.');
+  }
+  await loadAsync('omr-microedit', () => require.async('../subpackages/omr/utils/omr-microedit.js'), MICROEDIT_MODULE);
+  const payload = buildSafeUserScorePayload(model, { enforceRights: true });
+  const cloud = await cloudForTap();
+  const prepared = await uploadLargeScoreIfNeeded(cloud, payload.localId, payload);
+  return call(cloud, 'syncUpsertUserScore', prepared.payload);
 }
 
 async function restoreCloudUserScore(entry, options) {
@@ -231,8 +450,332 @@ async function deleteCloudUserScore(entry) {
   return call(await cloudForTap(), 'deleteUserScore', { localId, deleteFile: true });
 }
 
+async function invokeVerifyExportRights(payload, cloudApi) {
+  if (cloudApi) {
+    let result;
+    if (typeof cloudApi.verifyExportRights === 'function') {
+      result = await cloudApi.verifyExportRights(payload);
+    } else if (typeof cloudApi.call === 'function') {
+      result = await cloudApi.call('verifyExportRights', payload);
+    } else if (typeof cloudApi.callFunction === 'function') {
+      const res = await cloudApi.callFunction({ name: FUNCTION_NAME, data: { ...payload, action: 'verifyExportRights' }, config });
+      result = res?.result ?? res;
+    } else {
+      throw failure('LIBRARY_UNAVAILABLE', 'Cloud API adapter unavailable.');
+    }
+    if (result && result.ok === false) {
+      throw failure(result.code || 'LIBRARY_UNAVAILABLE', result.message || 'Export verification failed.');
+    }
+    return result || { ok: true };
+  }
+  const cloud = await cloudForTap();
+  return call(cloud, 'verifyExportRights', payload);
+}
+
+async function verifyOnlineOrFailClosed(origin, payload, cloudApi) {
+  try {
+    await invokeVerifyExportRights({ origin, ...payload }, cloudApi);
+    return { ok: true, origin };
+  } catch (err) {
+    if (err && DEFINITIVE_SERVER_ERROR_CODES.has(err.code)) {
+      throw err;
+    }
+    throw failure('LIBRARY_EXPORT_OFFLINE_DENIED', 'Cloud verification unavailable; export requires an online connection.');
+  }
+}
+
+async function verifyModelExportRights(model, { cloudApi } = {}) {
+  if (!model || typeof model !== 'object') {
+    throw failure('LIBRARY_INVALID_SCORE', 'Invalid score model.');
+  }
+  const check = checkSongExportRights(model);
+  if (!check.allowed) {
+    if (check.reason === 'RIGHTS_REVOKED') {
+      throw failure('LIBRARY_RIGHTS_REVOKED', 'Score rights have been revoked or taken down.');
+    }
+    throw failure('LIBRARY_RIGHTS_FORBIDDEN', 'Vector PDF export is not permitted for this score.');
+  }
+  if (model.meta?.reviewStatus === 'draft' || model.hasAmbiguity === true || model.meta?.hasAmbiguity === true) {
+    throw failure('LIBRARY_RIGHTS_FORBIDDEN', 'Complete score review confirmation before exporting PDF.');
+  }
+
+  const rights = check.rights;
+  if (rights.licenseSource === 'choir_authorized' || rights.choirId) {
+    const choirId = rights.choirId || model.meta?.choirId;
+    const scoreId = model.meta?.cloudScoreId || model.id;
+    return verifyOnlineOrFailClosed('choir_authorized', { choirId, scoreId, revision: model.revision }, cloudApi);
+  }
+  if (rights.visibility === 'share_readonly' || model.meta?.shareToken) {
+    return verifyOnlineOrFailClosed('share_readonly', { shareToken: model.meta?.shareToken }, cloudApi);
+  }
+  if (model.meta?.cloudBacked || rights.ownerOpenId) {
+    return verifyOnlineOrFailClosed('user_scores', { localId: model.meta?.cloudLocalId || model.id }, cloudApi);
+  }
+  if (rights.visibility === 'public_curated' || /^demo-/.test(String(model.id || ''))) {
+    if (cloudApi) {
+      try {
+        await invokeVerifyExportRights({
+          origin: 'curated_scores',
+          slug: model.meta?.cloudCuratedSlug || model.id,
+          id: model.id,
+        }, cloudApi);
+      } catch (err) {
+        if (err && DEFINITIVE_SERVER_ERROR_CODES.has(err.code) && err.code !== 'LIBRARY_NOT_FOUND') throw err;
+      }
+    }
+    return { ok: true, origin: 'public_curated' };
+  }
+  if (rights.allowVectorPdfExport === true && rights.licenseSource !== 'private_rehearsal' && rights.contentStatus === 'active') {
+    return { ok: true, origin: 'private_local' };
+  }
+  throw failure('LIBRARY_RIGHTS_FORBIDDEN', 'Vector PDF export is not permitted for this score.');
+}
+
+// --- Tier 1: Private Rehearsal Choir Workspace Endpoints ---
+
+async function createChoir(params = {}) {
+  assertChoirEnabled();
+  assertNoAudioPayload(params);
+  return call(await cloudForTap(), 'createChoir', params);
+}
+
+async function joinChoir(params = {}) {
+  assertChoirEnabled();
+  assertNoAudioPayload(params);
+  return call(await cloudForTap(), 'joinChoir', params);
+}
+
+async function listMyChoirs() {
+  assertChoirEnabled();
+  const res = await call(await cloudForTap(), 'listMyChoirs');
+  return res.items || [];
+}
+
+async function leaveChoir(choirIdOrParams) {
+  assertChoirEnabled();
+  const payload = typeof choirIdOrParams === 'string' ? { choirId: choirIdOrParams } : (choirIdOrParams || {});
+  assertNoAudioPayload(payload);
+  return call(await cloudForTap(), 'leaveChoir', payload);
+}
+
+async function listChoirMembers(choirIdOrParams) {
+  assertChoirEnabled();
+  const payload = typeof choirIdOrParams === 'string' ? { choirId: choirIdOrParams } : (choirIdOrParams || {});
+  assertNoAudioPayload(payload);
+  const res = await call(await cloudForTap(), 'listChoirMembers', payload);
+  return res.items || [];
+}
+
+async function revokeChoirMember(params = {}) {
+  assertChoirEnabled();
+  assertNoAudioPayload(params);
+  return call(await cloudForTap(), 'revokeChoirMember', params);
+}
+
+async function rotateInviteCode(choirIdOrParams) {
+  assertChoirEnabled();
+  const payload = typeof choirIdOrParams === 'string' ? { choirId: choirIdOrParams } : (choirIdOrParams || {});
+  assertNoAudioPayload(payload);
+  return call(await cloudForTap(), 'rotateInviteCode', payload);
+}
+
+function assertConfirmedLocalScoreForCloud(model, core) {
+  if (core.reviewStatus !== 'confirmed' || core.lowConfidenceCount > 0 || model.hasAmbiguity || model.meta?.hasAmbiguity) {
+    throw failure('LIBRARY_RIGHTS_FORBIDDEN', 'Only fully confirmed scores with zero ambiguity can be published or shared.');
+  }
+  if (core.wireRights.licenseSource === 'private_rehearsal') {
+    throw failure('LIBRARY_RIGHTS_FORBIDDEN', 'Private rehearsal scores cannot be published or shared.');
+  }
+  if (core.wireRights.contentStatus !== 'active') {
+    throw failure('LIBRARY_RIGHTS_REVOKED', 'Score rights are not active.');
+  }
+}
+
+async function publishChoirScore(choirIdOrParams, modelArg, options = {}) {
+  assertChoirEnabled();
+  const params = typeof choirIdOrParams === 'string'
+    ? { choirId: choirIdOrParams, model: modelArg, ...options }
+    : (choirIdOrParams || {});
+  const { choirId, model, scoreId, allowVectorPdfExport } = params;
+  const targetModel = model || (params.xml ? params : null);
+  assertNoAudioPayload(params);
+  if (!choirId) throw failure('LIBRARY_INVALID_SCORE', 'Choir ID is required.');
+  await loadAsync('omr-microedit', () => require.async('../subpackages/omr/utils/omr-microedit.js'), MICROEDIT_MODULE).catch(() => null);
+  const core = buildSafeScoreCore(targetModel, { allowOmrFallback: true });
+  assertConfirmedLocalScoreForCloud(targetModel, core);
+  const { wireRights, ...scoreData } = core;
+  if (wireRights.visibility === 'choir_only' || wireRights.visibility === 'share_readonly') {
+    throw failure('LIBRARY_RIGHTS_FORBIDDEN', 'Read-only or external choir scores cannot be re-published.');
+  }
+  const effectiveScoreId = scoreId || 'cs-' + sha256Text(choirId + '\0' + targetModel.id + '\0' + Date.now()).slice(0, 12);
+  const cloud = await cloudForTap();
+  const prepared = await uploadLargeScoreIfNeeded(cloud, effectiveScoreId, scoreData);
+  return call(cloud, 'publishChoirScore', {
+    choirId,
+    scoreId: effectiveScoreId,
+    allowVectorPdfExport: allowVectorPdfExport === true || wireRights.allowVectorPdfExport === true,
+    ...prepared.payload,
+  });
+}
+
+async function updateChoirScore(choirIdOrParams, scoreIdArg, modelArg, options = {}) {
+  assertChoirEnabled();
+  const params = typeof choirIdOrParams === 'string'
+    ? { choirId: choirIdOrParams, scoreId: scoreIdArg, model: modelArg, ...options }
+    : (choirIdOrParams || {});
+  const { choirId, scoreId, model, expectedVersion, expectedRevision, allowVectorPdfExport } = params;
+  assertNoAudioPayload(params);
+  if (!choirId || !scoreId) throw failure('LIBRARY_INVALID_SCORE', 'Choir ID and score ID are required.');
+  await loadAsync('omr-microedit', () => require.async('../subpackages/omr/utils/omr-microedit.js'), MICROEDIT_MODULE).catch(() => null);
+  const core = buildSafeScoreCore(model, { allowOmrFallback: true });
+  assertConfirmedLocalScoreForCloud(model, core);
+  const { wireRights, ...scoreData } = core;
+  const cloud = await cloudForTap();
+  const prepared = await uploadLargeScoreIfNeeded(cloud, scoreId, scoreData);
+  return call(cloud, 'updateChoirScore', {
+    choirId,
+    scoreId,
+    ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+    ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+    allowVectorPdfExport: allowVectorPdfExport === true || wireRights.allowVectorPdfExport === true,
+    ...prepared.payload,
+  });
+}
+
+async function listChoirScores(choirIdOrParams) {
+  assertChoirEnabled();
+  const payload = typeof choirIdOrParams === 'string' ? { choirId: choirIdOrParams } : (choirIdOrParams || {});
+  assertNoAudioPayload(payload);
+  const res = await call(await cloudForTap(), 'listChoirScores', payload);
+  return res.items || [];
+}
+
+async function getChoirScore(choirIdOrParams, scoreIdArg, options = {}) {
+  assertChoirEnabled();
+  const params = typeof choirIdOrParams === 'string'
+    ? { choirId: choirIdOrParams, scoreId: scoreIdArg, ...options }
+    : (choirIdOrParams || {});
+  const { choirId, scoreId, importLocal = true } = params;
+  assertNoAudioPayload({ choirId, scoreId });
+  const record = await call(await cloudForTap(), 'getChoirScore', { choirId, scoreId });
+  const unpacked = unpackXml(record);
+  if (!importLocal) return unpacked;
+  return importDownloadedScore(unpacked);
+}
+
+// --- Share Tokens (Tier 1) & Single-Claim Snapshots (Tier 1/2) ---
+
+async function createShareToken(modelOrParams, options = {}) {
+  const params = modelOrParams && modelOrParams.xml
+    ? { model: modelOrParams, ...options }
+    : (modelOrParams || {});
+  const mode = params.mode || (cloudConfig.TIER_MODE === 'tier2' ? 'snapshot' : 'token');
+  assertShareEnabled(mode);
+  assertNoAudioPayload(params);
+  const targetModel = params.model;
+  await loadAsync('omr-microedit', () => require.async('../subpackages/omr/utils/omr-microedit.js'), MICROEDIT_MODULE).catch(() => null);
+  const core = buildSafeScoreCore(targetModel, { allowOmrFallback: true });
+  assertConfirmedLocalScoreForCloud(targetModel, core);
+  const rights = core.wireRights;
+  if (rights.visibility === 'choir_only' || rights.licenseSource === 'choir_authorized') {
+    throw failure('LIBRARY_RIGHTS_FORBIDDEN', 'Choir-only scores cannot be shared externally.');
+  }
+  if (rights.visibility === 'share_readonly') {
+    throw failure('LIBRARY_RIGHTS_FORBIDDEN', 'Read-only shared scores cannot be re-forwarded.');
+  }
+  if (rights.allowForwardAndBackup !== true) {
+    throw failure('LIBRARY_RIGHTS_FORBIDDEN', 'Sharing requires explicit forward/backup authorization.');
+  }
+  const { wireRights, ...scoreData } = core;
+  const cloud = await cloudForTap();
+  const scopeId = targetModel.id;
+  const prepared = await uploadLargeScoreIfNeeded(cloud, scopeId, scoreData);
+  return call(cloud, 'createShareToken', {
+    mode,
+    localId: targetModel.id,
+    ...(params.note ? { note: params.note } : {}),
+    ...(params.ttlHours !== undefined ? { ttlHours: params.ttlHours } : {}),
+    ...wireRights,
+    ...prepared.payload,
+  });
+}
+
+async function claimShareToken(shareTokenOrParams, options = {}) {
+  assertShareEnabled();
+  const params = typeof shareTokenOrParams === 'string'
+    ? { shareToken: shareTokenOrParams, ...options }
+    : (shareTokenOrParams || {});
+  const { shareToken, importLocal = true } = params;
+  assertNoAudioPayload({ shareToken });
+  const record = await call(await cloudForTap(), 'claimShareToken', { shareToken });
+  const unpacked = unpackXml(record);
+  if (!importLocal) return unpacked;
+  return {
+    record: unpacked,
+    model: importDownloadedScore(unpacked),
+  };
+}
+
+async function revokeShareToken(shareTokenOrParams) {
+  assertShareEnabled();
+  const payload = typeof shareTokenOrParams === 'string' ? { shareToken: shareTokenOrParams } : (shareTokenOrParams || {});
+  assertNoAudioPayload(payload);
+  return call(await cloudForTap(), 'revokeShareToken', payload);
+}
+
+// --- Musical Errata Inbox (Tier 1) & Independent Abuse Reporting (All Cloud Tiers) ---
+
+async function submitErrata(params = {}) {
+  assertChoirEnabled();
+  assertNoAudioPayload(params);
+  return call(await cloudForTap(), 'submitErrata', params);
+}
+
+async function listErrata(params = {}) {
+  assertChoirEnabled();
+  assertNoAudioPayload(params);
+  const res = await call(await cloudForTap(), 'listErrata', params);
+  return res.items || [];
+}
+
+async function resolveErrata(params = {}) {
+  assertChoirEnabled();
+  assertNoAudioPayload(params);
+  return call(await cloudForTap(), 'resolveErrata', params);
+}
+
+async function reportAbuse(params = {}) {
+  return call(await cloudForTap(), 'reportAbuse', params);
+}
+
 module.exports = {
-  CLOUD_ENV_ID, FUNCTION_NAME, buildSafeUserScorePayload, importDownloadedScore,
-  listCuratedScores, downloadCuratedScore, listCloudUserScores, syncLocalScoreToCloud,
-  restoreCloudUserScore, deleteCloudUserScore,
+  CLOUD_ENV_ID,
+  FUNCTION_NAME,
+  buildSafeUserScorePayload,
+  importDownloadedScore,
+  listCuratedScores,
+  downloadCuratedScore,
+  listCloudUserScores,
+  syncLocalScoreToCloud,
+  restoreCloudUserScore,
+  deleteCloudUserScore,
+  verifyModelExportRights,
+  createChoir,
+  joinChoir,
+  listMyChoirs,
+  leaveChoir,
+  listChoirMembers,
+  revokeChoirMember,
+  rotateInviteCode,
+  publishChoirScore,
+  updateChoirScore,
+  listChoirScores,
+  getChoirScore,
+  createShareToken,
+  claimShareToken,
+  revokeShareToken,
+  submitErrata,
+  listErrata,
+  resolveErrata,
+  reportAbuse,
 };

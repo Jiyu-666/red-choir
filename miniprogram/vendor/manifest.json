@@ -1,6 +1,6 @@
 {
-  "builtAt": "2026-12-06T08:56:02.316Z",
-  "commit": "6464fc52",
+  "builtAt": "2026-12-06T10:45:04.386Z",
+  "commit": "81c79f8a",
   "bundles": {
     "score": {
       "entry": "src/wechat/entries/score.ts",

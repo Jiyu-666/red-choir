@@ -318,6 +318,8 @@ test('scoreview highlights two uncertain measures, rolls back failed storage, th
     page.handleQuickConfirmDraft();
     assert.equal(page.data.isDraft, false);
     assert.equal(page.data.exportedPdfPath, '');
+    assert.equal(await page.handleExportPdf(), null);
+    page.handleConfirmExportRights();
     const pdf = await page.handleExportPdf();
     assert.equal(Buffer.from(pdf.bytes.subarray(0, 5)).toString(), '%PDF-');
     page.handleOpenPdf();
@@ -372,7 +374,19 @@ test('select is offline at launch, then supports curated practice, authenticated
     assert.ok(score.plan.measures.length > 0);
     score.unload();
 
-    const model = draft([pitchItem], seed.xmlInline + '\n');
+    const model = {
+      ...draft([pitchItem], seed.xmlInline + '\n'),
+      rights: {
+        licenseSource: 'user_imported',
+        visibility: 'private_local',
+        allowForwardAndBackup: true,
+        allowVectorPdfExport: false,
+        choirId: null,
+        ownerOpenId: null,
+        contentStatus: 'active',
+        rightsConfirmedByUser: true,
+      },
+    };
     putSong(model);
     const unsafe = { ...model, meta: { ...model.meta, input: { rawPCM: [0.25, 0.5] } } };
     const before = calls.length;
@@ -382,10 +396,11 @@ test('select is offline at launch, then supports curated practice, authenticated
     const safe = library.buildSafeUserScorePayload(model);
     assert.equal('arbitraryLocalField' in safe, false);
     assert.equal('lanes' in safe, false);
+    assert.equal(safe.allowForwardAndBackup, true);
     await page.handleSyncCloudScore(event({ id: model.id }));
     assert.equal(page.data.cloudBackups[0].localId, model.id);
     assert.equal(page.data.cloudBackups[0].reviewStatus, 'draft');
-    const localChange = { ...draft([pitchItem], model.xml + '\n'), id: model.id };
+    const localChange = { ...draft([pitchItem], model.xml + '\n'), id: model.id, rights: model.rights };
     const originalPdf = host.stub.env.USER_DATA_PATH + '/omr-pdfs/' + model.id + '-0123456789abcdef.pdf';
     host.stub.getFileSystemManager().writeFileSync(originalPdf, 'pdf bytes');
     putSong(localChange, extractOmrSidecar(sourceGeometry(localChange), localChange, originalPdf));
@@ -416,7 +431,19 @@ test('select is offline at launch, then supports curated practice, authenticated
     assert.deepEqual(page.data.cloudBackups, []);
     assert.ok(getSong(model.id));
 
-    const largeModel = draft([], seed.xmlInline + ' '.repeat(460 * 1024));
+    const largeModel = {
+      ...draft([], seed.xmlInline + ' '.repeat(460 * 1024)),
+      rights: {
+        licenseSource: 'user_imported',
+        visibility: 'private_local',
+        allowForwardAndBackup: true,
+        allowVectorPdfExport: true,
+        choirId: null,
+        ownerOpenId: null,
+        contentStatus: 'active',
+        rightsConfirmedByUser: true,
+      },
+    };
     await library.syncLocalScoreToCloud(largeModel);
     const fileSync = calls.findLast(({ action }) => action === 'syncUpsertUserScore');
     assert.equal(fileSync.xmlInline, undefined);
@@ -915,4 +942,141 @@ test('dismissSoftReminders and applyTopVoiceDraftChoices enable draft preview wi
   assert.equal(projectChoir(doc, drafted.model.mapping, drafted.model.revision, { draftPreview: false }).doc, null);
   const preview = projectChoir(doc, drafted.model.mapping, drafted.model.revision, { draftPreview: true });
   assert.ok(preview.doc);
+});
+
+test('Contract A: Wave 2 reviewItems pass validateBackup, unauthorized sync rejects locally, and verifyModelExportRights enforces all 5 origins', async () => {
+  const host = createWxHost();
+  try {
+    host.bootApp();
+    let cloudCalls = 0;
+    host.stub.cloud = {
+      init() {},
+      async callFunction() {
+        cloudCalls++;
+        return { result: { ok: true } };
+      },
+    };
+
+    const wave2Item = {
+      id: 'bar:0:0:0',
+      kind: 'bar-duration',
+      partId: 'S',
+      measure: 0,
+      severity: 'soft',
+      dismissed: true,
+      noteId: 'n-1',
+      resolved: false,
+    };
+    const unconfirmed = {
+      ...draft([wave2Item], seed.xmlInline),
+      rights: {
+        licenseSource: 'user_imported',
+        visibility: 'private_local',
+        allowForwardAndBackup: false,
+        allowVectorPdfExport: true,
+        contentStatus: 'active',
+        rightsConfirmedByUser: true,
+      },
+    };
+    const payload = library.buildSafeUserScorePayload(unconfirmed);
+    assert.equal(payload.reviewItems[0].severity, 'soft');
+    assert.equal(payload.reviewItems[0].dismissed, true);
+    assert.equal('noteId' in payload.reviewItems[0], false);
+    assert.equal(payload.licenseSource, 'user_imported');
+    assert.equal(payload.allowForwardAndBackup, false);
+
+    // syncLocalScoreToCloud must reject locally before touching cloud when allowForwardAndBackup=false or private_rehearsal
+    await assert.rejects(library.syncLocalScoreToCloud(unconfirmed), { code: 'LIBRARY_RIGHTS_FORBIDDEN' });
+    await assert.rejects(
+      library.syncLocalScoreToCloud({
+        ...unconfirmed,
+        rights: { ...unconfirmed.rights, licenseSource: 'private_rehearsal', allowForwardAndBackup: true },
+      }),
+      { code: 'LIBRARY_RIGHTS_FORBIDDEN' },
+    );
+    assert.equal(cloudCalls, 0);
+
+    // verifyModelExportRights synchronous rejections (draft, ambiguity, private_rehearsal, revoked, unconfirmed export)
+    const confirmedLocal = {
+      ...songFromMusicXml(seed.xmlInline, { source: 'musicxml' }),
+      mapping: { ...seed.mapping, revision: sha256Text(seed.xmlInline) },
+      meta: { reviewStatus: 'confirmed', lowConfidenceCount: 0, hasAmbiguity: false, pianoPartIds: ['Pno'] },
+      hasAmbiguity: false,
+      rights: {
+        licenseSource: 'user_imported',
+        visibility: 'private_local',
+        allowForwardAndBackup: false,
+        allowVectorPdfExport: true,
+        choirId: null,
+        ownerOpenId: null,
+        contentStatus: 'active',
+        rightsConfirmedByUser: true,
+      },
+    };
+    await assert.rejects(library.verifyModelExportRights({ ...confirmedLocal, meta: { ...confirmedLocal.meta, reviewStatus: 'draft' } }), { code: 'LIBRARY_RIGHTS_FORBIDDEN' });
+    await assert.rejects(library.verifyModelExportRights({ ...confirmedLocal, hasAmbiguity: true }), { code: 'LIBRARY_RIGHTS_FORBIDDEN' });
+    await assert.rejects(library.verifyModelExportRights({ ...confirmedLocal, rights: { ...confirmedLocal.rights, licenseSource: 'private_rehearsal' } }), { code: 'LIBRARY_RIGHTS_FORBIDDEN' });
+    await assert.rejects(library.verifyModelExportRights({ ...confirmedLocal, rights: { ...confirmedLocal.rights, contentStatus: 'takedown' } }), { code: 'LIBRARY_RIGHTS_REVOKED' });
+    await assert.rejects(library.verifyModelExportRights({ ...confirmedLocal, rights: { ...confirmedLocal.rights, allowVectorPdfExport: false } }), { code: 'LIBRARY_RIGHTS_FORBIDDEN' });
+
+    // Pure private_local allows offline cleanly when allowVectorPdfExport === true
+    assert.deepEqual(await library.verifyModelExportRights(confirmedLocal), { ok: true, origin: 'private_local' });
+
+    // Demo / public_curated allows cleanly offline
+    const demo = require('../../miniprogram/data/songs.js').getDemoSong();
+    assert.deepEqual(await library.verifyModelExportRights(demo), { ok: true, origin: 'public_curated' });
+
+    // Cloud-linked origins fail closed when offline, succeed when online, and propagate server revocation
+    const offlineAdapter = {
+      async verifyExportRights() {
+        throw new Error('network timeout');
+      },
+    };
+    const choirModel = {
+      ...confirmedLocal,
+      meta: { ...confirmedLocal.meta, cloudBacked: true, cloudScoreId: 'cs-1', choirId: 'choir-1' },
+      rights: { ...confirmedLocal.rights, licenseSource: 'choir_authorized', visibility: 'choir_only', choirId: 'choir-1' },
+    };
+    const shareModel = {
+      ...confirmedLocal,
+      meta: { ...confirmedLocal.meta, cloudBacked: true, shareToken: 'shr-12345678' },
+      rights: { ...confirmedLocal.rights, visibility: 'share_readonly', allowForwardAndBackup: false },
+    };
+    const userCloudModel = {
+      ...confirmedLocal,
+      meta: { ...confirmedLocal.meta, cloudBacked: true, cloudLocalId: confirmedLocal.id },
+      rights: { ...confirmedLocal.rights, ownerOpenId: 'alice' },
+    };
+
+    await assert.rejects(library.verifyModelExportRights(choirModel, { cloudApi: offlineAdapter }), { code: 'LIBRARY_EXPORT_OFFLINE_DENIED' });
+    await assert.rejects(library.verifyModelExportRights(shareModel, { cloudApi: offlineAdapter }), { code: 'LIBRARY_EXPORT_OFFLINE_DENIED' });
+    await assert.rejects(library.verifyModelExportRights(userCloudModel, { cloudApi: offlineAdapter }), { code: 'LIBRARY_EXPORT_OFFLINE_DENIED' });
+
+    const seenPayloads = [];
+    const onlineAdapter = {
+      async verifyExportRights(req) {
+        seenPayloads.push(req);
+        return { ok: true, allowed: true };
+      },
+    };
+    assert.deepEqual(await library.verifyModelExportRights(choirModel, { cloudApi: onlineAdapter }), { ok: true, origin: 'choir_authorized' });
+    assert.deepEqual(await library.verifyModelExportRights(shareModel, { cloudApi: onlineAdapter }), { ok: true, origin: 'share_readonly' });
+    assert.deepEqual(await library.verifyModelExportRights(userCloudModel, { cloudApi: onlineAdapter }), { ok: true, origin: 'user_scores' });
+    assert.equal(seenPayloads[0].origin, 'choir_authorized');
+    assert.equal(seenPayloads[0].choirId, 'choir-1');
+    assert.equal(seenPayloads[0].scoreId, 'cs-1');
+    assert.equal(seenPayloads[1].origin, 'share_readonly');
+    assert.equal(seenPayloads[1].shareToken, 'shr-12345678');
+    assert.equal(seenPayloads[2].origin, 'user_scores');
+    assert.equal(seenPayloads[2].localId, confirmedLocal.id);
+
+    const revokedAdapter = {
+      async verifyExportRights() {
+        return { ok: false, code: 'LIBRARY_RIGHTS_REVOKED', message: 'Revoked' };
+      },
+    };
+    await assert.rejects(library.verifyModelExportRights(choirModel, { cloudApi: revokedAdapter }), { code: 'LIBRARY_RIGHTS_REVOKED' });
+  } finally {
+    host.cleanup();
+  }
 });

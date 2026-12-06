@@ -255,6 +255,9 @@ test('T4-01: 11-page scanned choir score (身骑白马) full local offline inges
     sv.handleViewChange({ currentTarget: { dataset: { view: 'mixed' } } });
     assert.equal(sv.data.view, 'mixed');
 
+    // Contract A Exit 3: newly OMR-imported score blocks PDF export until explicit rights confirmation
+    assert.equal(await sv.handleExportPdf(), null);
+    assert.ok(sv.handleConfirmExportRights());
     await sv.handleExportPdf();
     const pdfOut = [...host.files.keys()].find((k) => k.toLowerCase().endsWith('.pdf') && k !== pdfPath);
     assert.ok(pdfOut, 'Exported PDF must be written to USER_DATA_PATH');
@@ -745,5 +748,170 @@ test('T4-07: Source revision edit & re-proofing invalidation across OMR sidecar,
     assert.equal(prOk.plan.notes[0].pitch, 74); // D5 after source edit
   } finally {
     host.cleanup();
+  }
+});
+
+// ============================================================================
+// T4-08: 3-Role CC0 Choir + Share + Revocation + Takedown E2E Scenario
+// ============================================================================
+
+test('T4-08: 3-role CC0 choir workspace + share-landing + Contract A + revocation + takedown E2E', async () => {
+  const { createLibraryHost } = require('../../cloud/score-library.node16.test.cjs');
+  const server = createLibraryHost({ openid: 'leader_alice', autoQuarantineThreshold: 3 });
+
+  const makeCloudStub = () => ({
+    init() {},
+    async callFunction({ data }) {
+      return { result: await server.handler(data) };
+    },
+  });
+
+  // 1. Leader (Alice): imports CC0 score, confirms SATB, creates choir, publishes choir score, and creates share token
+  const leaderHost = createWxHost();
+  let choirId;
+  let inviteCode;
+  let scoreId;
+  let shareToken;
+  try {
+    leaderHost.stub.cloud = makeCloudStub();
+    leaderHost.bootApp();
+    const { songFromMusicXml, confirmMapping } = freshRequire('utils/songmodel.js');
+    const { putSong } = freshRequire('utils/songstore.js');
+    const cloudLibrary = freshRequire('utils/cloud-library.js');
+
+    const xml = loadDemoMusicXml();
+    const base = songFromMusicXml(xml, { source: 'musicxml', fallbackTitle: 'CC0 合唱新编' });
+    const bindings = ['S', 'A', 'T', 'B'].map((role) => ({
+      role, partId: role, staff: 1, voice: 1, name: role, confirmed: true,
+    }));
+    const confirmed = {
+      ...confirmMapping(base, bindings),
+      rights: {
+        licenseSource: 'original_cc0',
+        visibility: 'private_local',
+        allowForwardAndBackup: true,
+        allowVectorPdfExport: true,
+        choirId: null,
+        ownerOpenId: null,
+        contentStatus: 'active',
+        rightsConfirmedByUser: true,
+      },
+    };
+    putSong(confirmed);
+
+    const leaderWs = leaderHost.loadPage('subpackages/choir/workspace/workspace.js', { query: {} });
+    leaderWs.handleCreateNameInput({ detail: { value: '晨光测试团' } });
+    const createdChoir = await leaderWs.handleCreateChoir();
+    choirId = createdChoir.choirId;
+    inviteCode = createdChoir.inviteCode;
+
+    leaderWs.handleSelectPublishSong({ currentTarget: { dataset: { id: confirmed.id } } });
+    leaderWs.handleToggleAllowPdf({ detail: { value: true } });
+    const published = await leaderWs.handlePublishScore();
+    scoreId = published.scoreId;
+    assert.equal(published.licenseSource, 'choir_authorized');
+    assert.equal(published.visibility, 'choir_only');
+    assert.equal(published.allowForwardAndBackup, false);
+
+    const selectPage = leaderHost.loadPage('pages/select/select.js', { autoLoad: true });
+    selectPage.show();
+    const shareRes = await selectPage.handleShareSong({ currentTarget: { dataset: { id: confirmed.id } } });
+    shareToken = shareRes.shareToken;
+    assert.ok(shareToken);
+
+    // 2. Member (Bob): joins choir via share-landing?choirId=...&inviteCode=..., opens choir score, submits errata, exports online only
+    server.user('member_bob');
+    const bobHost = createWxHost();
+    try {
+      bobHost.stub.cloud = makeCloudStub();
+      bobHost.bootApp();
+      const { getSong } = freshRequire('utils/songstore.js');
+      const bobLib = freshRequire('utils/cloud-library.js');
+
+      const inviteLanding = bobHost.loadPage('pages/share-landing/index.js', {
+        query: { choirId, inviteCode },
+      });
+      assert.equal(inviteLanding.data.mode, 'invite');
+      await inviteLanding.handleJoinChoir();
+      assert.equal(bobHost.lastNav().type, 'redirect');
+      assert.match(bobHost.lastNav().url, /^\/subpackages\/choir\/workspace\/workspace\?choirId=/);
+
+      const bobWs = bobHost.loadPage('subpackages/choir/workspace/workspace.js', { query: { choirId } });
+      await bobWs.pendingLoad;
+      const bobModel = await bobWs.handleOpenChoirScore({ currentTarget: { dataset: { scoreId } } });
+      const bobSaved = getSong(bobModel.id);
+      assert.equal(bobSaved.rights.licenseSource, 'choir_authorized');
+      assert.equal(bobSaved.rights.visibility, 'choir_only');
+      assert.equal(bobSaved.rights.allowForwardAndBackup, false);
+
+      // Online Exit 3 check passes while active member; offline fails closed
+      assert.deepEqual(await bobLib.verifyModelExportRights(bobSaved), { ok: true, origin: 'choir_authorized' });
+      bobHost.stub.cloud = null;
+      await assert.rejects(bobLib.verifyModelExportRights(bobSaved), { code: 'LIBRARY_EXPORT_OFFLINE_DENIED' });
+      bobHost.stub.cloud = makeCloudStub();
+
+      // Bob cannot re-share or backup choir_only score
+      await assert.rejects(bobLib.createShareToken(bobSaved), { code: 'LIBRARY_RIGHTS_FORBIDDEN' });
+      await assert.rejects(bobLib.syncLocalScoreToCloud(bobSaved), { code: 'LIBRARY_RIGHTS_FORBIDDEN' });
+
+      // Bob submits structured errata
+      const bobErrata = bobHost.loadPage('subpackages/choir/errata/errata.js', {
+        query: { choirId, scoreId, role: 'member', measureNumber: '2', partRole: 'T' },
+      });
+      await bobErrata.pendingLoad;
+      bobErrata.handleNoteInput({ detail: { value: '第 2 小节男高音节奏需确认' } });
+      const errataRes = await bobErrata.handleSubmitErrata();
+      assert.ok(errataRes && errataRes.errataId);
+
+      // 3. External User (Carol): claims shareToken via share-landing?shareToken=...
+      server.user('external_carol');
+      const carolHost = createWxHost();
+      try {
+        carolHost.stub.cloud = makeCloudStub();
+        carolHost.bootApp();
+        const carolStore = freshRequire('utils/songstore.js');
+        const carolLib = freshRequire('utils/cloud-library.js');
+
+        const shareLanding = carolHost.loadPage('pages/share-landing/index.js', { query: { shareToken } });
+        const claimedModel = await shareLanding.pendingTask;
+        const carolSaved = carolStore.getSong(claimedModel.id);
+        assert.equal(carolSaved.rights.visibility, 'share_readonly');
+        assert.equal(carolSaved.rights.allowForwardAndBackup, false);
+        assert.deepEqual(await carolLib.verifyModelExportRights(carolSaved), { ok: true, origin: 'share_readonly' });
+        await assert.rejects(carolLib.createShareToken(carolSaved), { code: 'LIBRARY_RIGHTS_FORBIDDEN' });
+        await assert.rejects(carolLib.syncLocalScoreToCloud(carolSaved), { code: 'LIBRARY_RIGHTS_FORBIDDEN' });
+
+        // 4. Revocation & Auto-Quarantine Takedown
+        server.user('leader_alice');
+        await leaderWs.refreshWorkspaces();
+        const bobMember = leaderWs.data.members.find((m) => m.role === 'member');
+        await leaderWs.handleRevokeMember({ currentTarget: { dataset: { id: bobMember.memberId } } });
+        await cloudLibrary.revokeShareToken(shareToken);
+
+        server.user('member_bob');
+        await assert.rejects(bobLib.verifyModelExportRights(bobSaved), { code: 'LIBRARY_RIGHTS_REVOKED' });
+        server.user('external_carol');
+        await assert.rejects(carolLib.verifyModelExportRights(carolSaved), { code: 'LIBRARY_RIGHTS_REVOKED' });
+
+        // 3 abuse reports trigger choir_score takedown
+        for (const reporter of ['rep_1', 'rep_2', 'rep_3']) {
+          server.user(reporter);
+          await carolLib.reportAbuse({
+            targetType: 'choir_score',
+            targetId: scoreId,
+            choirId,
+            reasonCode: 'copyright',
+          });
+        }
+        server.user('leader_alice');
+        await assert.rejects(cloudLibrary.getChoirScore(choirId, scoreId), { code: 'LIBRARY_RIGHTS_REVOKED' });
+      } finally {
+        carolHost.cleanup();
+      }
+    } finally {
+      bobHost.cleanup();
+    }
+  } finally {
+    leaderHost.cleanup();
   }
 });

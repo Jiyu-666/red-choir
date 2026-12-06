@@ -135,3 +135,146 @@ test('W2-FIX-2: 已带四声部绑定的 OMR 草稿（即使未确认且有歧�
   assert.equal(urls.length, 4, '缺映射且有歧义的谱面仍应被拦截');
   assert.equal(page.data.notice, branding.select.ambiguityBlocked);
 });
+
+test('W3-M2A: 本地曲库搜索、分组、重命名、置顶、删除与合唱团工作区入口', () => {
+  const { getDemoSong } = require(path.join(MP, 'data', 'songs.js'));
+  const { putSong, getSong } = require(path.join(MP, 'utils', 'songstore.js'));
+  const { createWxHost } = require('./e2e/helpers/wx-runtime.cjs');
+  const host = createWxHost();
+  try {
+    host.bootApp();
+    const demo = getDemoSong();
+    const mine = {
+      ...demo,
+      id: 'imp-mine-1',
+      title: '我的练唱曲',
+      rights: {
+        licenseSource: 'user_imported',
+        visibility: 'private_local',
+        allowForwardAndBackup: true,
+        allowVectorPdfExport: true,
+        contentStatus: 'active',
+        rightsConfirmedByUser: true,
+      },
+    };
+    const choir = {
+      ...demo,
+      id: 'imp-choir-1',
+      title: '红星合唱团排练谱',
+      rights: {
+        licenseSource: 'choir_authorized',
+        visibility: 'choir_only',
+        allowForwardAndBackup: false,
+        allowVectorPdfExport: false,
+        choirId: 'choir-1',
+        contentStatus: 'active',
+        rightsConfirmedByUser: true,
+      },
+    };
+    putSong(mine);
+    putSong(choir);
+
+    const page = host.loadPage('select', { autoLoad: true });
+    page.show();
+    assert.equal(page.data.choirEnabled, true);
+    assert.equal(page.data.filteredSongs.length, 1);
+    assert.equal(page.data.filteredChoirSongs.length, 1);
+    assert.equal(page.data.filteredMySongs.length, 1);
+
+    // Search filters across sections
+    page.handleSearchInput({ detail: { value: '红星' } });
+    assert.equal(page.data.filteredSongs.length, 0);
+    assert.equal(page.data.filteredChoirSongs.length, 1);
+    assert.equal(page.data.filteredMySongs.length, 0);
+    page.handleClearSearch();
+    assert.equal(page.data.filteredMySongs.length, 1);
+
+    // Pin sorts choir song first inside importedSongs
+    page.handlePinSong({ currentTarget: { dataset: { id: choir.id } } });
+    assert.equal(page.data.importedSongs[0].id, choir.id);
+    assert.equal(page.data.importedSongs[0].isPinned, true);
+    page.handlePinSong({ currentTarget: { dataset: { id: mine.id } } });
+    assert.equal(getSong(mine.id).pinnedAt > 0, true);
+
+    // Rename preserves XML/revision/mapping/rights
+    page.handleRenameSong({ currentTarget: { dataset: { id: mine.id, title: '改名后的练唱曲' } } });
+    assert.equal(getSong(mine.id).title, '改名后的练唱曲');
+    assert.equal(getSong(mine.id).revision, mine.revision);
+
+    // Choir entry navigates to 4th subpackage workspace
+    page.handleOpenChoirWorkspace();
+    assert.deepEqual(host.lastNav(), { type: 'navigate', url: '/subpackages/choir/workspace/workspace' });
+
+    // Delete removes local score cleanly
+    host.setModalConfirm(true);
+    page.handleSongTap({ currentTarget: { dataset: { id: mine.id } } });
+    page.handleDeleteLocalSong({ currentTarget: { dataset: { id: mine.id } } });
+    assert.equal(getSong(mine.id), null);
+    assert.equal(page.data.selectedSongId, 'demo-jasmine-flower');
+  } finally {
+    host.cleanup();
+  }
+});
+
+test('W3-M2A: 分享按钮遵守 Contract A Exit 1a，仅已确认且授权可转发的个人曲目可生成分享', async () => {
+  const { getDemoSong } = require(path.join(MP, 'data', 'songs.js'));
+  const { putSong } = require(path.join(MP, 'utils', 'songstore.js'));
+  const { createWxHost } = require('./e2e/helpers/wx-runtime.cjs');
+  const { createLibraryHost } = require('../cloud/score-library.node16.test.cjs');
+  const host = createWxHost();
+  try {
+    const server = createLibraryHost();
+    let calls = 0;
+    host.stub.cloud = {
+      init() {},
+      async callFunction({ data }) {
+        calls++;
+        return { result: await server.handler(data) };
+      },
+    };
+    host.bootApp();
+    const demo = getDemoSong();
+    const blocked = {
+      ...demo,
+      id: 'imp-rehearsal-blocked',
+      title: '私有排练曲',
+      rights: {
+        licenseSource: 'private_rehearsal',
+        visibility: 'private_local',
+        allowForwardAndBackup: false,
+        allowVectorPdfExport: false,
+        contentStatus: 'active',
+        rightsConfirmedByUser: true,
+      },
+    };
+    const shareable = {
+      ...demo,
+      id: 'imp-shareable-ok',
+      title: '可分享原创 CC0',
+      rights: {
+        licenseSource: 'original_cc0',
+        visibility: 'private_local',
+        allowForwardAndBackup: true,
+        allowVectorPdfExport: true,
+        contentStatus: 'active',
+        rightsConfirmedByUser: true,
+      },
+    };
+    putSong(blocked);
+    putSong(shareable);
+    const page = host.loadPage('select', { autoLoad: true });
+    page.show();
+
+    assert.equal(await page.handleShareSong({ currentTarget: { dataset: { id: blocked.id } } }), null);
+    assert.equal(calls, 0);
+    assert.equal(page.data.notice, page.data.branding.select.shareBlockedNotice);
+
+    const created = await page.handleShareSong({ currentTarget: { dataset: { id: shareable.id } } });
+    assert.ok(created && created.shareToken);
+    assert.equal(page.data.activeShare.shareToken, created.shareToken);
+    const sharePayload = page.onShareAppMessage();
+    assert.match(sharePayload.path, /^\/pages\/share-landing\/index\?shareToken=/);
+  } finally {
+    host.cleanup();
+  }
+});

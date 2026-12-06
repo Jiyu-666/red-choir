@@ -48,6 +48,14 @@
         "omr/omr",
         "mapping/mapping"
       ]
+    },
+    {
+      "root": "subpackages/choir",
+      "name": "choir",
+      "pages": [
+        "workspace/workspace",
+        "errata/errata"
+      ]
     }
   ],
   "window": {

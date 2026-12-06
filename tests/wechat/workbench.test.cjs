@@ -594,3 +594,287 @@ test("W2-FIX-2: OMR draft with confirmed:false & hasAmbiguity opens directly in 
     practicePage.unload();
   }
 });
+
+
+test("W3-M2B: Exit-3 export gate blocks private_rehearsal & unconfirmed user_imported, allows offline private_local after confirmation, and locks choir/share toggles", async (t) => {
+  const host = createWxHost({ throwOnNetwork: true });
+  t.after(() => host.cleanup());
+  host.bootApp();
+
+  const songId = saveScore(makeMultiTempoXml());
+  const page = host.loadPage(route, { query: { songId, mode: "view" } });
+  try {
+    // 1. Unconfirmed user_imported blocked with calm drawer prompt
+    assert.equal(page.data.needsRightsConfirm, true);
+    assert.equal(page.data.rightsLocked, false);
+    assert.equal(page.data.exportRightsAllowed, false);
+    assert.equal(await page.handleExportPdf(), null);
+    assert.equal(page.data.exporting, false);
+    assert.equal(page.data.exportedPdfPath, "");
+    assert.match(page.data.exportNotice, /确认作者或已获授权/);
+
+    // 2. Confirm rights in drawer -> unlocks offline private_local export + open + share with zero network
+    const updated = page.handleConfirmExportRights();
+    assert.equal(updated.rights.allowVectorPdfExport, true);
+    assert.equal(updated.rights.allowForwardAndBackup, true);
+    assert.equal(page.data.needsRightsConfirm, false);
+    assert.equal(page.data.exportRightsAllowed, true);
+
+    const opened = [];
+    const shared = [];
+    host.stub.openDocument = (opts) => { opened.push(opts); opts.success?.(); };
+    host.stub.shareFileMessage = (opts) => { shared.push(opts); opts.success?.(); };
+    const exported = await page.handleExportPdf();
+    assert.ok(exported && exported.filePath);
+    assert.equal(page.data.exportedPdfPath, exported.filePath);
+    assert.equal(page.handleOpenPdf(), true);
+    assert.equal(page.handleSharePdf(), true);
+    assert.equal(opened.length, 1);
+    assert.equal(shared.length, 1);
+    assert.deepEqual(host.networkCalls, []);
+
+    // 3. Marking another user_imported as private_rehearsal permanently locks & blocks export
+    const rehearsalId = saveScore(makeMultiTempoXml(), "imp-rehearsal-only");
+    const rehearsalPage = host.loadPage(route, { query: { songId: rehearsalId, mode: "view" } });
+    try {
+      const locked = rehearsalPage.handleMarkPrivateRehearsal();
+      assert.equal(locked.rights.licenseSource, "private_rehearsal");
+      assert.equal(locked.rights.allowVectorPdfExport, false);
+      assert.equal(rehearsalPage.data.needsRightsConfirm, false);
+      assert.equal(rehearsalPage.data.rightsLocked, true);
+      // Attempting client-side elevation via handleConfirmExportRights must fail
+      assert.equal(rehearsalPage.handleConfirmExportRights(), null);
+      assert.equal(await rehearsalPage.handleExportPdf(), null);
+      assert.match(rehearsalPage.data.exportNotice, /个人离线练习/);
+      assert.equal(rehearsalPage.handleOpenPdf(), null);
+      assert.equal(rehearsalPage.handleSharePdf(), null);
+    } finally {
+      rehearsalPage.unload();
+    }
+  } finally {
+    page.unload();
+  }
+});
+
+test("W3-M2B: choir_authorized & share_readonly fail closed offline/revoked/conflict/expired and allow only on live server OK", async (t) => {
+  const host = createWxHost();
+  t.after(() => host.cleanup());
+  host.bootApp();
+
+  const base = songFromMusicXml(makeMultiTempoXml());
+  const confirmed = confirmMapping(base, roles.map((role) => ({
+    ...base.lanes.find((l) => l.partId === role), role, name: role, confirmed: true,
+  })));
+
+  // A. choir_authorized score
+  const choirSongId = "imp-choir-score-1";
+  putSong({
+    ...confirmed,
+    id: choirSongId,
+    meta: { ...confirmed.meta, cloudScoreId: "score-choir-1" },
+    rights: {
+      licenseSource: "choir_authorized",
+      visibility: "choir_only",
+      allowForwardAndBackup: false,
+      allowVectorPdfExport: true,
+      choirId: "choir-abc",
+      contentStatus: "active",
+      rightsConfirmedByUser: true,
+    },
+  });
+
+  // Offline (no wx.cloud.callFunction) -> fail closed
+  const prevCloud = host.stub.cloud;
+  host.stub.cloud = {};
+  const choirOfflinePage = host.loadPage(route, { query: { songId: choirSongId, mode: "view" } });
+  try {
+    assert.equal(choirOfflinePage.data.needsRightsConfirm, false);
+    assert.equal(choirOfflinePage.data.rightsLocked, true);
+    assert.equal(choirOfflinePage.handleConfirmExportRights(), null);
+    assert.equal(await choirOfflinePage.handleExportPdf(), null);
+    assert.equal(choirOfflinePage.data.exportedPdfPath, "");
+    assert.match(choirOfflinePage.data.exportNotice, /联网核验/);
+  } finally {
+    choirOfflinePage.unload();
+    host.stub.cloud = prevCloud;
+  }
+
+  // Online server allow -> export/open/share succeed; then server revokes -> open/share & export fail closed
+  let serverResponse = { ok: true, allowed: true, origin: "choir_authorized", contentStatus: "active", allowVectorPdfExport: true };
+  const cloudCalls = [];
+  host.stub.cloud = {
+    init: async () => {},
+    callFunction: async ({ name, data }) => {
+      cloudCalls.push({ name, data });
+      return { result: serverResponse };
+    },
+  };
+  const opened = [];
+  host.stub.openDocument = (opts) => { opened.push(opts); opts.success?.(); };
+
+  const choirPage = host.loadPage(route, { query: { songId: choirSongId, mode: "view" } });
+  try {
+    const res = await choirPage.handleExportPdf();
+    assert.ok(res && res.filePath);
+    assert.equal(cloudCalls[0].data.action, "verifyExportRights");
+    assert.equal(cloudCalls[0].data.origin, "choir_authorized");
+    assert.equal(cloudCalls[0].data.choirId, "choir-abc");
+    assert.equal(await choirPage.handleOpenPdf(), true);
+    assert.equal(opened.length, 1);
+
+    // Server version conflict -> fail closed & clears exportedPdfPath
+    serverResponse = { ok: false, code: "LIBRARY_VERSION_CONFLICT", message: "Choir score revision changed" };
+    assert.equal(await choirPage.handleExportPdf(), null);
+    assert.equal(choirPage.data.exportedPdfPath, "");
+    assert.match(choirPage.data.exportNotice, /版本已更新/);
+
+    // Server revoked -> fail closed
+    serverResponse = { ok: false, code: "LIBRARY_RIGHTS_REVOKED", message: "Revoked" };
+    assert.equal(await choirPage.handleExportPdf(), null);
+    assert.match(choirPage.data.exportNotice, /已撤销/);
+  } finally {
+    choirPage.unload();
+  }
+
+  // B. share_readonly score: online allow vs LIBRARY_SHARE_EXPIRED & offline fail closed
+  const shareSongId = "imp-share-readonly-1";
+  putSong({
+    ...confirmed,
+    id: shareSongId,
+    meta: { ...confirmed.meta, shareToken: "tok-xyz-123" },
+    rights: {
+      licenseSource: "user_imported",
+      visibility: "share_readonly",
+      allowForwardAndBackup: false,
+      allowVectorPdfExport: true,
+      contentStatus: "active",
+      rightsConfirmedByUser: true,
+    },
+  });
+  const sharePage = host.loadPage(route, { query: { songId: shareSongId, mode: "view" } });
+  try {
+    assert.equal(sharePage.data.needsRightsConfirm, false);
+    assert.equal(sharePage.data.rightsLocked, true);
+    serverResponse = { ok: true, allowed: true, origin: "share_readonly", contentStatus: "active", allowVectorPdfExport: true };
+    const ok = await sharePage.handleExportPdf();
+    assert.ok(ok && ok.filePath);
+    assert.equal(cloudCalls[cloudCalls.length - 1].data.origin, "share_readonly");
+    assert.equal(cloudCalls[cloudCalls.length - 1].data.shareToken, "tok-xyz-123");
+
+    serverResponse = { ok: false, code: "LIBRARY_SHARE_EXPIRED", message: "Expired" };
+    assert.equal(await sharePage.handleExportPdf(), null);
+    assert.equal(sharePage.data.exportedPdfPath, "");
+    assert.match(sharePage.data.exportNotice, /已过期/);
+  } finally {
+    sharePage.unload();
+  }
+
+  // C. cloudLibrary.verifyModelExportRights interface for cloud-backed user_scores
+  const userCloudId = "imp-user-cloud-1";
+  putSong({
+    ...confirmed,
+    id: userCloudId,
+    rights: {
+      licenseSource: "user_imported",
+      visibility: "private_local",
+      allowForwardAndBackup: true,
+      allowVectorPdfExport: true,
+      ownerOpenId: "openid-owner-1",
+      contentStatus: "active",
+      rightsConfirmedByUser: true,
+    },
+  });
+  const userCloudPage = host.loadPage(route, { query: { songId: userCloudId, mode: "view" } });
+  try {
+    let verifyCalls = 0;
+    userCloudPage.cloudLibrary = {
+      async verifyModelExportRights(modelArg) {
+        verifyCalls += 1;
+        assert.equal(modelArg.id, userCloudId);
+        return { ok: true, origin: "user_scores" };
+      },
+    };
+    const res = await userCloudPage.handleExportPdf();
+    assert.ok(res && res.filePath);
+    assert.equal(verifyCalls, 1);
+  } finally {
+    userCloudPage.unload();
+  }
+});
+
+test("W3-M2B: source-routed errata dispatches choir_authorized -> choir errata, user_imported -> local proofing/mapping, and public_curated/share_readonly -> reportAbuse", async (t) => {
+  const host = createWxHost();
+  t.after(() => host.cleanup());
+  host.bootApp();
+
+  const navUrls = [];
+  host.stub.navigateTo = (opts) => { navUrls.push(opts.url); opts.success?.(); };
+  const cloudCalls = [];
+  host.stub.cloud = {
+    init: async () => {},
+    callFunction: async ({ name, data }) => {
+      cloudCalls.push({ name, data });
+      return { result: { ok: true, reportId: "rpt-1", targetStatus: "active" } };
+    },
+  };
+
+  const base = songFromMusicXml(makeMultiTempoXml());
+  const confirmed = confirmMapping(base, roles.map((role) => ({
+    ...base.lanes.find((l) => l.partId === role), role, name: role, confirmed: true,
+  })));
+
+  // 1. choir_authorized -> /subpackages/choir/errata/errata
+  const choirSongId = "imp-errata-choir";
+  putSong({
+    ...confirmed,
+    id: choirSongId,
+    scoreId: "score-errata-1",
+    rights: {
+      licenseSource: "choir_authorized",
+      visibility: "choir_only",
+      allowForwardAndBackup: false,
+      allowVectorPdfExport: true,
+      choirId: "choir-errata-9",
+      contentStatus: "active",
+    },
+  });
+  const choirPage = host.loadPage(route, { query: { songId: choirSongId, mode: "view" } });
+  try {
+    const out = choirPage.handleOpenSourceErrata();
+    assert.equal(out.route, "choir_errata");
+    assert.equal(navUrls[0], "/subpackages/choir/errata/errata?choirId=choir-errata-9&scoreId=score-errata-1&songId=imp-errata-choir");
+  } finally {
+    choirPage.unload();
+  }
+
+  // 2. user_imported (confirmed) -> local mapping route with calm guidance
+  const localSongId = saveScore(makeMultiTempoXml(), "imp-errata-local");
+  const localPage = host.loadPage(route, { query: { songId: localSongId, mode: "view" } });
+  try {
+    const out = localPage.handleOpenSourceErrata();
+    assert.equal(out.route, "local_mapping");
+    assert.match(localPage.data.errataNotice, /声部/);
+    assert.equal(navUrls[1], "/subpackages/omr/mapping/mapping?id=imp-errata-local");
+  } finally {
+    localPage.unload();
+  }
+
+  // 3. public_curated -> structured report sheet + reportAbuse submission
+  const demoPage = host.loadPage(route, { query: { songId: "demo-satb-warmup", mode: "view" } });
+  try {
+    const out = demoPage.handleOpenSourceErrata();
+    assert.equal(out.route, "curated_report");
+    assert.equal(demoPage.data.reportSheetOpen, true);
+    demoPage.handleReportReasonChange({ detail: { value: 0 } });
+    demoPage.handleReportDetailInput({ detail: { value: "第 2 小节歌词缺字" } });
+    const submitted = await demoPage.handleSubmitAbuseReport();
+    assert.equal(submitted.ok, true);
+    assert.equal(demoPage.data.reportSheetOpen, false);
+    assert.equal(cloudCalls[0].data.action, "reportAbuse");
+    assert.equal(cloudCalls[0].data.targetType, "curated_score");
+    assert.equal(cloudCalls[0].data.targetId, "demo-satb-warmup");
+    assert.equal(cloudCalls[0].data.reasonCode, "copyright");
+  } finally {
+    demoPage.unload();
+  }
+});

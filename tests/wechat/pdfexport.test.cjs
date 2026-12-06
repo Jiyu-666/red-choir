@@ -420,3 +420,55 @@ test('矢量 PDF 导出权利门禁回归：旧版未确认 imp-* 拒绝，确�
     global.wx = prevWx;
   }
 });
+
+
+test('assertPdfExportRights 与 exportScorePdf({ model }) 门禁校验：未确认/private_rehearsal/revoked 阻断，向后兼容无 model 调用', async () => {
+  const { assertPdfExportRights } = require(path.join(MP, 'subpackages', 'score', 'utils', 'scorepdf.js'));
+  const { getSong, putSong, confirmSongRights } = require(path.join(MP, 'utils', 'songstore.js'));
+
+  const storage = new Map();
+  const prevWx = global.wx;
+  global.wx = {
+    getStorageSync: (key) => (storage.has(key) ? JSON.parse(JSON.stringify(storage.get(key))) : ''),
+    setStorageSync: (key, val) => storage.set(key, JSON.parse(JSON.stringify(val))),
+    removeStorageSync: (key) => storage.delete(key),
+  };
+
+  try {
+    // 1. Omitting model remains backward-compatible
+    assert.deepEqual(assertPdfExportRights(null), { allowed: true, reason: 'OK' });
+
+    const model = songFromMusicXml(MULTI_PAGE_CJK_XML, { source: 'musicxml' });
+    const bindings = ['S', 'A', 'T', 'B'].map((role) => ({
+      role, partId: role, staff: 1, voice: 1, name: role, confirmed: true,
+    }));
+    const confirmed = confirmMapping(model, bindings);
+    putSong(confirmed);
+
+    const src = buildFullScoreSource(confirmed.id);
+
+    // 2. Unconfirmed user_imported blocked both directly and via exportScorePdf({ model })
+    assert.throws(() => assertPdfExportRights(getSong(confirmed.id)), { code: 'EXPORT_RIGHTS_UNCONFIRMED' });
+    await assert.rejects(() => exportScorePdf(src, { view: 'staff', model: getSong(confirmed.id) }), {
+      code: 'EXPORT_RIGHTS_UNCONFIRMED',
+    });
+
+    // 3. Confirmed user_imported passes
+    const allowedModel = confirmSongRights(confirmed.id, { allowVectorPdfExport: true, allowForwardAndBackup: false });
+    assert.equal(assertPdfExportRights(allowedModel).allowed, true);
+    const okPdf = await exportScorePdf(src, { view: 'staff', model: allowedModel });
+    await verifyPdfBytes(okPdf.bytes, okPdf.pageCount);
+
+    // 4. Revoked content blocked
+    assert.throws(() => assertPdfExportRights({ ...allowedModel, rights: { ...allowedModel.rights, contentStatus: 'revoked' } }), {
+      code: 'RIGHTS_REVOKED',
+    });
+
+    // 5. Custom checkFn supported
+    assert.throws(() => assertPdfExportRights(allowedModel, () => ({ allowed: false, reason: 'PRIVATE_REHEARSAL_BLOCKED' })), {
+      code: 'PRIVATE_REHEARSAL_BLOCKED',
+    });
+  } finally {
+    global.wx = prevWx;
+  }
+});

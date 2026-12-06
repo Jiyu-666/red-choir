@@ -2,19 +2,42 @@
     font-size: 40rpx;
     font-weight: 700;
     color: #7b241c;
-    margin: 16rpx 0 24rpx;
+    margin: 16rpx 0 20rpx;
+}
+
+.search-bar {
+    display: flex;
+    align-items: center;
+    gap: 12rpx;
+    margin-bottom: 18rpx;
+}
+
+.search-input {
+    flex: 1;
+    background: #ffffff;
+    border: 2rpx solid #eadfd8;
+    border-radius: 20rpx;
+    padding: 16rpx 22rpx;
+    font-size: 28rpx;
+    color: #2f2623;
+}
+
+.search-clear {
+    margin: 0;
+    flex-shrink: 0;
 }
 
 .section-label {
     font-size: 26rpx;
     color: #a08d80;
-    margin: 16rpx 0 12rpx;
+    margin: 20rpx 0 12rpx;
 }
 
 .option {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 16rpx;
     border: 2rpx solid transparent;
 }
 
@@ -26,6 +49,15 @@
 .option-main {
     display: flex;
     flex-direction: column;
+    flex: 1;
+    min-width: 0;
+}
+
+.title-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10rpx;
 }
 
 .option-title {
@@ -37,6 +69,46 @@
     font-size: 24rpx;
     color: #a08d80;
     margin-top: 6rpx;
+}
+
+.option-actions {
+    display: flex;
+    align-items: center;
+    gap: 10rpx;
+    flex-shrink: 0;
+}
+
+.draft-inline {
+    display: flex;
+    align-items: center;
+    gap: 8rpx;
+}
+
+.manage-btn {
+    margin: 0;
+    padding: 0 18rpx;
+    line-height: 2;
+}
+
+.badge {
+    font-size: 20rpx;
+    border-radius: 12rpx;
+    padding: 4rpx 12rpx;
+}
+
+.badge-pin {
+    color: #982d3d;
+    background: #fbeae7;
+}
+
+.badge-choir {
+    color: #21618c;
+    background: #ebf5fb;
+}
+
+.badge-share {
+    color: #6c3483;
+    background: #f4ecf7;
 }
 
 .option-check {
@@ -54,6 +126,27 @@
     border-radius: 16rpx;
     padding: 16rpx 20rpx;
     margin-bottom: 20rpx;
+}
+
+.share-result {
+    margin: 16rpx 0;
+    padding: 20rpx 24rpx;
+}
+
+.share-result-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 8rpx;
+}
+
+.share-copy-btn {
+    margin-top: 14rpx;
+}
+
+.empty-search {
+    text-align: center;
+    padding: 24rpx;
 }
 
 .option-pending {
@@ -84,6 +177,19 @@ button.import-btn {
     margin-top: 0;
     font-size: 26rpx;
     padding: 18rpx 12rpx;
+}
+
+.choir-entry {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 20rpx;
+}
+
+.entry-arrow {
+    font-size: 40rpx;
+    color: #a08d80;
+    padding-left: 12rpx;
 }
 
 .part-grid {

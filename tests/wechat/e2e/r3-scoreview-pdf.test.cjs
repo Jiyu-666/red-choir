@@ -1066,6 +1066,7 @@ test('T3-02: Confirmed ScoreDoc -> R3 dual view (staff & mixed) -> PDF export', 
     const model = storeConfirmedSatbSong(makeFullSemanticsXml(), { title: 'Dual View Export' });
     const page = host.loadPage('subpackages/score/workbench/workbench.js');
     page.onLoad({ songId: model.id });
+    assert.ok(page.handleConfirmExportRights());
 
     toggleScoreViewMode(page, 'staff');
     assert.equal(resolveScoreViewMode(page), 'staff');
@@ -1093,6 +1094,7 @@ test('T3-03: Narrow-screen (360px) reflow + font-size change + 59-measure pagina
     const model = storeConfirmedSatbSong(loadRainMusicXml(), { title: '雨后轻风有香' });
     const page = host.loadPage('subpackages/score/workbench/workbench.js');
     page.onLoad({ songId: model.id });
+    assert.ok(page.handleConfirmExportRights());
     assert.equal(page.data.viewportWidth, 360);
     assert.equal(page.data.violations, 0);
 
@@ -1140,6 +1142,8 @@ test('T3-12: Real 59-measure fixture (雨后轻风有香.musicxml) -> mapping ->
     assert.equal(scorePage.data.measureCount, 59);
     assert.equal(scorePage.data.viewportWidth, 360);
     assert.equal(scorePage.data.violations, 0);
+    assert.equal(await scorePage.handleExportPdf(), null);
+    assert.ok(scorePage.handleConfirmExportRights());
 
     await triggerScorePdfExport(scorePage);
     const pdfFiles = [...host.files.keys()].filter((p) => p.toLowerCase().endsWith('.pdf'));

@@ -13,6 +13,26 @@ const {
   loadScoreCore,
   layoutFullScoreWithCore,
 } = require('./scorelayout.js');
+const { checkSongExportRights } = require('../../../utils/songstore.js');
+
+function assertPdfExportRights(model, checkFn) {
+  if (!model) return { allowed: true, reason: 'OK' };
+  const check = typeof checkFn === 'function' ? checkFn : checkSongExportRights;
+  const res = check(model);
+  if (!res || res.allowed !== true) {
+    const reason = (res && res.reason) || 'EXPORT_RIGHTS_BLOCKED';
+    const msg = reason === 'PRIVATE_REHEARSAL_BLOCKED'
+      ? '此曲谱为个人离线练习谱，禁止导出 PDF'
+      : reason === 'RIGHTS_REVOKED'
+        ? '曲谱权限已撤销或内容已下架，无法导出 PDF'
+        : '请先确认曲谱作者或已获授权权限，再导出 PDF';
+    const err = new Error(msg);
+    err.code = reason;
+    if (res && res.rights) err.rights = res.rights;
+    throw err;
+  }
+  return res;
+}
 
 function getPdfLibSync() {
   try {
@@ -322,6 +342,10 @@ async function exportScorePdf(sourceOrDoc, options) {
     throw err;
   }
   const opts = options || {};
+  const rightsTarget = opts.model || (sourceOrDoc && sourceOrDoc.rights ? sourceOrDoc : null);
+  if (rightsTarget) {
+    assertPdfExportRights(rightsTarget, opts.checkExportRights);
+  }
   const [core, pdflib] = await Promise.all([
     opts.core ? Promise.resolve(opts.core)
       : (getScoreCoreSync() ? Promise.resolve(getScoreCoreSync()) : loadScoreCore()),
@@ -615,6 +639,7 @@ async function exportScorePdf(sourceOrDoc, options) {
 }
 
 module.exports = {
+  assertPdfExportRights,
   exportScorePdf,
   loadPdfLib,
   getPdfLibSync,

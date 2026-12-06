@@ -5,21 +5,67 @@ const { deflateSync } = require('node:zlib');
 const { serialize, deserialize } = require('node:v8');
 // CloudBase Node 16.13 lacks structuredClone. Projection clones plain ScoreDoc data.
 if (!globalThis.structuredClone) globalThis.structuredClone = (value) => deserialize(serialize(value));
-const { assertNoAudioPayload, fields, localIdOf, revisionOf, validateBackup, readLibraryXml,
-  validateCuratedReview, mappingToWire, audioForbidden } = require('./lib/library-payload.js');
+
+const {
+  assertNoAudioPayload, fields, localIdOf, revisionOf, validateBackup, validateRightsMetadata,
+  assertRightsForBackup, mappingToWire, readLibraryXml, validateCuratedReview, audioForbidden,
+} = require('./lib/library-payload.js');
+const {
+  EXPECTED_ENV, assertAppAndEnv, assertActiveContent, evaluateExit1aShare, evaluateExit3VectorPdfExport,
+} = require('./lib/auth-guard.js');
+const {
+  resolveTierMode, assertTierFeature, checkTextModeration, extractScoreModerationText,
+} = require('./lib/moderation.js');
 const scoreParser = require('./lib/score.cjs');
 const { projectChoir } = require('./lib/performance.cjs');
 const BUILTIN_CURATED_SEED = require('./curated-seed.js');
 const demoScores = require('./lib/demo-scores.json');
-const ENV_ID = 'dolce-d0g4g643258589ae3';
+
+const ENV_ID = EXPECTED_ENV;
 const INLINE_LIMIT = 450 * 1024;
 const FILE_LIMIT = 2 * 1024 * 1024;
 const MAX_COMPRESSED_BYTES = 650 * 1024;
 const METADATA_LIMIT = 64 * 1024;
+const CURATED_COLLECTION = 'curated_scores';
+const USER_COLLECTION = 'user_scores';
 const RESERVATIONS = 'user_score_uploads';
+const CHOIRS = 'choirs';
+const CHOIR_MEMBERS = 'choir_members';
+const CHOIR_SCORES = 'choir_scores';
+const SHARE_TOKENS = 'share_tokens';
+const SHARE_SNAPSHOTS = 'share_snapshots';
+const ERRATA_INBOX = 'errata_inbox';
+const ABUSE_REPORTS = 'abuse_reports';
 const RESERVATION_TTL = 15 * 60 * 1000;
+const MAX_CHOIR_MEMBERS = 200;
+const MAX_CHOIR_SCORES = 100;
+const INVITE_CODE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const SHARE_TOKEN_MAX_TTL_HOURS = 168;
+const SHARE_SNAPSHOT_TTL_HOURS = 24;
+const DEFAULT_AUTO_QUARANTINE_THRESHOLD = 3;
+const INVITE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const storagePath = /^cloud:\/\/([a-zA-Z0-9._-]+)\/(.+)$/;
 const sha256 = (value) => createHash('sha256').update(value).digest('hex');
+
+const ANON_ACTIONS = new Set(['ping', 'listCurated', 'getCurated']);
+const PART_ROLES = new Set(['S', 'A', 'T', 'B']);
+const ERRATA_ISSUE_KINDS = new Set([
+  'wrong-pitch', 'wrong-rhythm', 'missing-note', 'lyrics-typo',
+  'repeat-order', 'tempo-mark', 'other',
+]);
+const ABUSE_TARGET_TYPES = new Set([
+  'choir', 'choir_score', 'share_token', 'share_snapshot',
+  'user_score', 'curated_score', 'errata',
+]);
+const ALLOWED_SCORE_SOURCES = new Set(['omr', 'musicxml', 'dolcechoir', 'curated']);
+const ABUSE_REASON_CODES = new Set([
+  'copyright', 'pornography', 'violence', 'harassment', 'illegal', 'spam', 'other',
+]);
+
+const SCORE_FIELDS = ['title', 'source', 'revision', 'mapping', 'pianoPartIds', 'reviewStatus', 'lowConfidenceCount', 'hasAmbiguity', 'reviewItems'];
+const RIGHTS_FIELD_NAMES = ['licenseSource', 'visibility', 'allowForwardAndBackup', 'allowVectorPdfExport', 'choirId', 'ownerOpenId', 'contentStatus'];
+const USER_FIELDS = ['localId', 'updatedAt', ...SCORE_FIELDS, ...RIGHTS_FIELD_NAMES];
+const USER_LIST_FIELDS = ['localId', 'title', 'revision', 'reviewStatus', 'lowConfidenceCount', 'updatedAt', ...RIGHTS_FIELD_NAMES];
 
 function fail(code, message) {
   throw Object.assign(new Error(message), { code });
@@ -34,17 +80,38 @@ function pick(record, keys) {
   return Object.fromEntries(keys.filter((key) => record[key] !== undefined).map((key) => [key, record[key]]));
 }
 
+function isPositiveInt(value) {
+  return Number.isSafeInteger(value) && value > 0;
+}
+
+function randomInviteCode(length = 8) {
+  const bytes = randomBytes(length);
+  let code = '';
+  for (let i = 0; i < length; i++) code += INVITE_ALPHABET[bytes[i] % INVITE_ALPHABET.length];
+  return code;
+}
+
+function memberDocId(choirId, openid) {
+  return sha256(choirId + '\0' + openid).slice(0, 32);
+}
+
+function choirScoreDocId(choirId, scoreId) {
+  return sha256(choirId + '\0' + scoreId).slice(0, 32);
+}
+
 function curatedMetadata(record) {
+  const isJasmine = record.slug === 'jasmine-flower' || record.demoSongId === 'demo-jasmine-flower';
   return {
     ...pick(record, ['slug', 'title', 'titleEn', 'composer', 'voicing', 'license', 'demoSongId', 'updatedAt']),
     id: record.id || record._id || record.slug,
+    licenseSource: record.licenseSource || (isJasmine ? 'public_domain' : 'original_cc0'),
+    visibility: record.visibility || 'public_curated',
+    allowForwardAndBackup: record.allowForwardAndBackup ?? true,
+    allowVectorPdfExport: record.allowVectorPdfExport ?? true,
+    choirId: null,
+    ownerOpenId: null,
+    contentStatus: record.contentStatus || 'active',
   };
-}
-
-function ownerOf(cloud) {
-  const openid = cloud.getWXContext()?.OPENID;
-  if (typeof openid !== 'string' || !/^[A-Za-z0-9_-]+$/.test(openid)) fail('LIBRARY_AUTH_REQUIRED', 'Sign in to use score backups.');
-  return openid;
 }
 
 function filePath(fileID) {
@@ -60,10 +127,6 @@ function validateXml(xml, limit, revision, revisionError = 'LIBRARY_INVALID_XML'
   if (!revisionOf(revision) || sha256(xml) !== revision) fail(revisionError, 'MusicXML does not match the score revision.');
   return doc;
 }
-
-const SCORE_FIELDS = ['title', 'source', 'revision', 'mapping', 'pianoPartIds', 'reviewStatus', 'lowConfidenceCount', 'hasAmbiguity', 'reviewItems'];
-const USER_FIELDS = ['localId', 'updatedAt', ...SCORE_FIELDS];
-const USER_LIST_FIELDS = ['localId', 'title', 'revision', 'reviewStatus', 'lowConfidenceCount', 'updatedAt'];
 
 async function downloadScoreFile(cloud, fileID) {
   const { fileContent } = await cloud.downloadFile({ fileID });
@@ -88,7 +151,59 @@ function xmlResponse(xml) {
   return compressed ? { xmlZlibBase64: compressed.toString('base64') } : { xmlInline: xml };
 }
 
-function createHandler({ cloud, db = cloud.database() }) {
+function createHandler({
+  cloud,
+  db = cloud.database(),
+  tierMode: configuredTierMode,
+  expectedEnv = EXPECTED_ENV,
+  hasInjectedCloud = true,
+  autoQuarantineThreshold = DEFAULT_AUTO_QUARANTINE_THRESHOLD,
+  operatorOpenIds = [],
+} = {}) {
+  const tierMode = resolveTierMode(configuredTierMode);
+  const operatorSet = new Set(Array.isArray(operatorOpenIds) ? operatorOpenIds : []);
+
+  async function ensureCollectionSet(name, id, data) {
+    try {
+      await db.collection(name).doc(id).set({ data });
+    } catch (error) {
+      if (!collectionMissing(error)) throw error;
+      if (typeof db.createCollection === 'function') {
+        try { await db.createCollection(name); } catch (_) { /* Concurrent creation. */ }
+        try {
+          await db.collection(name).doc(id).set({ data });
+          return;
+        } catch (retryError) {
+          if (!collectionMissing(retryError)) throw retryError;
+        }
+      }
+      fail('LIBRARY_COLLECTION_MISSING', `Create the ${name} collection in the CloudBase console and retry.`);
+    }
+  }
+
+  async function querySafe(name, fn, fallback = { data: [] }) {
+    try {
+      return await fn(db.collection(name));
+    } catch (error) {
+      if (collectionMissing(error)) return fallback;
+      throw error;
+    }
+  }
+
+  async function conditionalUpdate(name, filter, patch) {
+    const query = db.collection(name).where(filter);
+    if (typeof query.update === 'function') {
+      const res = await query.update({ data: patch });
+      return Number(res?.stats?.updated || 0);
+    }
+    const { data } = await query.limit(1).get();
+    const row = data?.[0];
+    if (!row) return 0;
+    const id = row._id;
+    await db.collection(name).doc(id).set({ data: { ...row, ...patch } });
+    return 1;
+  }
+
   async function deleteFile(fileID) {
     try {
       const result = await cloud.deleteFile({ fileList: [fileID] });
@@ -102,9 +217,7 @@ function createHandler({ cloud, db = cloud.database() }) {
   }
 
   function ownedPath(fileID, openid) {
-    const path = filePath(fileID);
-    return ['user-scores/', 'user-scores-verified/'].some((prefix) => path.startsWith(prefix + openid + '/')) &&
-      /^[\w-]+\/[\w-]+\/[\w-]+(?:\/[\w-]+)?\.(?:xml|musicxml)$/.test(path);
+    return filePath(fileID).startsWith('user-scores-verified/' + openid + '/');
   }
 
   async function pruneFile(openid, xmlFileID) {
@@ -119,11 +232,7 @@ function createHandler({ cloud, db = cloud.database() }) {
     const token = randomBytes(16).toString('hex');
     const expiresAt = new Date(Date.now() + RESERVATION_TTL);
     const data = { _openid: openid, localId, revision, expiresAt };
-    try { await db.collection(RESERVATIONS).doc(token).set({ data }); } catch (error) {
-      if (!collectionMissing(error)) throw error;
-      try { await db.createCollection(RESERVATIONS); } catch (_) { /* A concurrent request may have created it. */ }
-      await db.collection(RESERVATIONS).doc(token).set({ data });
-    }
+    await ensureCollectionSet(RESERVATIONS, token, data);
     return { ok: true, uploadPath: 'user-scores/' + openid + '/' + localId + '/' + revision + '-' + token + '.xml' };
   }
 
@@ -153,23 +262,27 @@ function createHandler({ cloud, db = cloud.database() }) {
     return result.data?.[0];
   }
 
-  async function upsert(data, openid) {
+  async function upsertUserScore(data, openid) {
     const collection = db.collection('user_scores');
     const existing = await collection.where({ _openid: openid, localId: data.localId }).limit(1).get();
+    const prev = existing.data?.[0];
+    if (prev?.contentStatus && prev.contentStatus !== 'active') {
+      fail('LIBRARY_RIGHTS_REVOKED', `Backup is locked due to content status: ${prev.contentStatus}.`);
+    }
     // A deterministic ID makes concurrent first writes use the same document.
-    const id = existing.data?.[0]?._id ||
+    const id = prev?._id ||
       createHash('sha256').update(openid + '\0' + data.localId).digest('hex').slice(0, 32);
     await collection.doc(id).set({ data });
-    return existing.data?.[0]?.xmlFileID;
+    return prev?.xmlFileID;
   }
 
   async function saveUserScore(data, openid) {
-    try { return await upsert(data, openid); } catch (error) {
+    try { return await upsertUserScore(data, openid); } catch (error) {
       if (!collectionMissing(error)) throw error;
       if (typeof db.createCollection === 'function') {
-        try { await db.createCollection('user_scores'); } catch (_) { /* A concurrent request may have created it. */ }
+        try { await db.createCollection('user_scores'); } catch (_) { /* Concurrent creation. */ }
         try {
-          return await upsert(data, openid);
+          return await upsertUserScore(data, openid);
         } catch (retryError) {
           if (!collectionMissing(retryError)) throw retryError;
         }
@@ -178,23 +291,186 @@ function createHandler({ cloud, db = cloud.database() }) {
     }
   }
 
+  async function getChoirAndMembership(choirId, openid) {
+    if (!localIdOf(choirId)) fail('LIBRARY_INVALID_SCORE', 'Invalid choir ID.');
+    const choirRes = await querySafe(CHOIRS, (col) => col.where({ choirId }).limit(1).get());
+    const choir = choirRes.data?.[0];
+    assertActiveContent(choir, 'choir workspace');
+    const memRes = await querySafe(CHOIR_MEMBERS, (col) => col.where({ choirId, _openid: openid }).limit(1).get());
+    const member = memRes.data?.[0];
+    if (!member || member.status !== 'active') {
+      fail('LIBRARY_RIGHTS_REVOKED', 'Active choir membership is required.');
+    }
+    return { choir, member };
+  }
+
+  async function syncChoirMemberCount(choirId, nowIso = new Date().toISOString()) {
+    const activeMembers = await querySafe(CHOIR_MEMBERS, (col) =>
+      col.where({ choirId, status: 'active' }).limit(MAX_CHOIR_MEMBERS + 1).get());
+    const count = activeMembers.data?.length || 0;
+    await conditionalUpdate(CHOIRS, { choirId }, { memberCount: count, updatedAt: nowIso });
+    return count;
+  }
+
+  async function resolveVerifiedScoreXml(openid, request, scopeId) {
+    const { revision, xmlInline, xmlFileID } = request;
+    if ((xmlInline !== undefined) === (xmlFileID !== undefined)) {
+      fail('LIBRARY_INVALID_SCORE', 'Provide exactly one of xmlInline or xmlFileID.');
+    }
+    const isStaged = xmlFileID !== undefined && filePath(xmlFileID).startsWith('user-scores/' + openid + '/');
+    const reservation = isStaged ? await findReservation(xmlFileID, openid, scopeId, revision) : null;
+    try {
+      let xml;
+      let fileContent;
+      if (reservation) {
+        ({ xml, fileContent } = await downloadScoreFile(cloud, xmlFileID));
+      } else if (xmlFileID !== undefined) {
+        if (!ownedPath(xmlFileID, openid)) fail('LIBRARY_STORAGE_FORBIDDEN', 'Score file is not owned by caller.');
+        ({ xml, fileContent } = await downloadScoreFile(cloud, xmlFileID));
+      } else {
+        xml = xmlInline;
+      }
+      const doc = validateXml(xml, reservation || xmlFileID ? FILE_LIMIT : INLINE_LIMIT, revision, 'LIBRARY_INVALID_SCORE');
+      compressScoreForTransport(xml);
+      return { xml, fileContent, doc };
+    } finally {
+      if (reservation) {
+        await deleteFile(xmlFileID);
+        if ((await reservation.remove()).stats?.removed !== 1) {
+          fail('LIBRARY_STORAGE_FORBIDDEN', 'A current upload reservation is required for this score revision.');
+        }
+      }
+    }
+  }
+
+  function validateConfirmedScoreReview(request, doc) {
+    const candidate = {
+      revision: request.revision,
+      mapping: request.mapping,
+      pianoPartIds: request.pianoPartIds ?? [],
+      reviewStatus: request.reviewStatus,
+      lowConfidenceCount: request.lowConfidenceCount ?? 0,
+      hasAmbiguity: request.hasAmbiguity ?? false,
+      reviewItems: request.reviewItems ?? [],
+    };
+    validateCuratedReview(candidate, doc, projectChoir);
+  }
+
+  async function moderateScoreTexts(openid, title, xml, extraNotes = [], reviewItems = []) {
+    await checkTextModeration({ cloud, openid, scene: 2, text: title, label: 'score title' });
+    for (const [idx, note] of extraNotes.entries()) {
+      if (note && String(note).trim()) {
+        await checkTextModeration({ cloud, openid, scene: 2, text: note, label: `note-${idx}` });
+      }
+    }
+    for (const [idx, item] of (Array.isArray(reviewItems) ? reviewItems : []).entries()) {
+      if (typeof item?.message === 'string' && item.message.trim()) {
+        await checkTextModeration({ cloud, openid, scene: 2, text: item.message, label: `review-item-${idx}` });
+      }
+    }
+    const xmlText = extractScoreModerationText(xml, scoreParser.parseXml);
+    if (xmlText) {
+      await checkTextModeration({ cloud, openid, scene: 2, text: xmlText, label: 'score lyrics and annotations' });
+    }
+  }
+
+  async function findShareRecord(token) {
+    if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{8,128}$/.test(token)) {
+      fail('LIBRARY_INVALID_SCORE', 'Invalid share token.');
+    }
+    const tokenRes = await querySafe(SHARE_TOKENS, (col) => col.where({ token }).limit(1).get());
+    if (tokenRes.data?.[0]) return { collection: SHARE_TOKENS, record: tokenRes.data[0] };
+    const snapRes = await querySafe(SHARE_SNAPSHOTS, (col) => col.where({ token }).limit(1).get());
+    if (snapRes.data?.[0]) return { collection: SHARE_SNAPSHOTS, record: snapRes.data[0] };
+    return null;
+  }
+
+  async function applyTargetTakedown(targetType, targetId, choirId, reason, targetOwnerOpenId) {
+    const nowIso = new Date().toISOString();
+    const patch = { contentStatus: 'takedown', takedownReason: reason || 'takedown', updatedAt: nowIso };
+    if (targetType === 'choir') {
+      const res = await querySafe(CHOIRS, (col) => col.where({ choirId: targetId }).limit(1).get());
+      if (!res.data?.[0]) fail('LIBRARY_NOT_FOUND', 'Choir not found.');
+      await conditionalUpdate(CHOIRS, { choirId: targetId }, { ...patch, status: 'takedown' });
+      return res.data[0];
+    }
+    if (targetType === 'choir_score') {
+      const filter = choirId ? { choirId, scoreId: targetId } : { scoreId: targetId };
+      const res = await querySafe(CHOIR_SCORES, (col) => col.where(filter).limit(1).get());
+      if (!res.data?.[0]) fail('LIBRARY_NOT_FOUND', 'Choir score not found.');
+      await conditionalUpdate(CHOIR_SCORES, { _id: res.data[0]._id }, patch);
+      return res.data[0];
+    }
+    if (targetType === 'share_token') {
+      const res = await querySafe(SHARE_TOKENS, (col) => col.where({ token: targetId }).limit(1).get());
+      if (!res.data?.[0]) fail('LIBRARY_NOT_FOUND', 'Share token not found.');
+      await conditionalUpdate(SHARE_TOKENS, { _id: res.data[0]._id }, patch);
+      return res.data[0];
+    }
+    if (targetType === 'share_snapshot') {
+      const res = await querySafe(SHARE_SNAPSHOTS, (col) => col.where({ token: targetId }).limit(1).get());
+      if (!res.data?.[0]) fail('LIBRARY_NOT_FOUND', 'Share snapshot not found.');
+      await conditionalUpdate(SHARE_SNAPSHOTS, { _id: res.data[0]._id }, patch);
+      return res.data[0];
+    }
+    if (targetType === 'user_score') {
+      if (!localIdOf(targetOwnerOpenId)) {
+        fail('LIBRARY_INVALID_SCORE', 'targetOwnerOpenId is required for user_score takedown.');
+      }
+      const res = await querySafe(USER_COLLECTION, (col) =>
+        col.where({ _openid: targetOwnerOpenId, localId: targetId }).limit(1).get());
+      if (!res.data?.[0]) fail('LIBRARY_NOT_FOUND', 'User score not found.');
+      await conditionalUpdate(USER_COLLECTION, { _id: res.data[0]._id }, patch);
+      return res.data[0];
+    }
+    if (targetType === 'curated_score') {
+      const res = await querySafe(CURATED_COLLECTION, (col) => col.where({ slug: targetId }).limit(1).get());
+      if (!res.data?.[0]) fail('LIBRARY_NOT_FOUND', 'Curated score not found.');
+      await conditionalUpdate(CURATED_COLLECTION, { _id: res.data[0]._id }, patch);
+      return res.data[0];
+    }
+    if (targetType === 'errata') {
+      const res = await querySafe(ERRATA_INBOX, (col) => col.where({ errataId: targetId }).limit(1).get());
+      if (!res.data?.[0]) fail('LIBRARY_NOT_FOUND', 'Errata report not found.');
+      await conditionalUpdate(ERRATA_INBOX, { _id: res.data[0]._id }, { ...patch, status: 'dismissed' });
+      return res.data[0];
+    }
+    fail('LIBRARY_INVALID_SCORE', 'Unsupported target type.');
+  }
+
   return async function handler(event = {}) {
     try {
-      const { action, ...request } = event;
-      if (action !== 'syncUpsertUserScore') assertNoAudioPayload(event);
+      const { action, ...request } = event || {};
+      if (action !== 'syncUpsertUserScore' && action !== 'reportAbuse') assertNoAudioPayload(event);
+      if (action === 'reportAbuse') {
+        if (request.detail !== undefined && typeof request.detail !== 'string') fail('LIBRARY_INVALID_SCORE', 'Invalid abuse report detail.');
+        assertNoAudioPayload({ ...request, detail: undefined });
+      }
+
+      const auth = assertAppAndEnv(cloud, {
+        allowAnonymous: ANON_ACTIONS.has(action),
+        expectedEnv,
+        hasInjectedCloud,
+      });
+      const openid = auth.openid;
+
       switch (action) {
         case 'ping':
           return { ok: true, service: 'score-library', node: process.version };
+
         case 'listCurated': {
           try {
-            const { data } = await db.collection('curated_scores').where({ status: 'published' })
+            const { data } = await db.collection(CURATED_COLLECTION).where({ status: 'published' })
               .orderBy('updatedAt', 'desc').limit(50).get();
-            if (data?.length) return { ok: true, items: data.map(curatedMetadata), source: 'db' };
+            const active = (data || []).filter((record) => !record.contentStatus || record.contentStatus === 'active');
+            if (active.length) return { ok: true, items: active.map(curatedMetadata), source: 'db' };
+            if (data?.length) return { ok: true, items: [], source: 'db' };
           } catch (error) {
             if (!collectionMissing(error)) throw error;
           }
           return { ok: true, items: BUILTIN_CURATED_SEED.map(curatedMetadata), source: 'seed' };
         }
+
         case 'getCurated': {
           const { slug, id } = event;
           const key = slug || id;
@@ -207,9 +483,13 @@ function createHandler({ cloud, db = cloud.database() }) {
           }
           record ||= BUILTIN_CURATED_SEED.find((item) => item.slug === key || item.id === key);
           if (!record) fail('LIBRARY_NOT_FOUND', 'Published score not found.');
+          if (record.contentStatus && record.contentStatus !== 'active') {
+            fail('LIBRARY_RIGHTS_REVOKED', 'This curated score is currently unavailable.');
+          }
           const builtin = BUILTIN_CURATED_SEED.includes(record);
-          const xml = record.xmlInline ?? (builtin && record.demoSongId ? demoScores[record.demoSongId] : undefined) ??
-            (record.xmlFileID ? (await downloadScoreFile(cloud, record.xmlFileID)).xml : undefined);
+          const xml = record.xmlInline != null ? record.xmlInline
+            : ((builtin && record.demoSongId ? demoScores[record.demoSongId] : undefined) ??
+              (record.xmlFileID ? (await downloadScoreFile(cloud, record.xmlFileID)).xml : undefined));
           const doc = validateXml(xml, FILE_LIMIT, record.revision);
           const metadata = { ...curatedMetadata(record), ...pick(record, SCORE_FIELDS) };
           if (builtin) metadata.mapping = mappingToWire(record.mapping);
@@ -219,22 +499,31 @@ function createHandler({ cloud, db = cloud.database() }) {
           return { ok: true, ...metadata, ...(record.xmlFileID ? { xmlFileID: record.xmlFileID } : {}),
             ...(metadata.demoSongId ? {} : xmlResponse(xml)) };
         }
+
         case 'listUserScores':
         case 'getUserScore': {
-          const openid = ownerOf(cloud);
           const list = action === 'listUserScores';
           if (!list && !localIdOf(event.localId)) fail('LIBRARY_INVALID_SCORE', 'Invalid local score ID.');
           const filter = list ? { _openid: openid } : { _openid: openid, localId: event.localId };
           try {
-            const query = db.collection('user_scores').where(filter);
+            const query = db.collection(USER_COLLECTION).where(filter);
             const { data } = list ? await query.orderBy('updatedAt', 'desc').limit(50).get() : await query.limit(1).get();
-            if (list) return { ok: true, items: (data || []).map((record) => pick(record, USER_LIST_FIELDS)) };
+            if (list) {
+              const items = (data || [])
+                .filter((record) => !record.contentStatus || record.contentStatus === 'active')
+                .map((record) => pick(record, USER_LIST_FIELDS));
+              return { ok: true, items };
+            }
             const record = data?.[0];
             if (record?._openid === openid) {
-              if (!record.xmlInline && !ownedPath(record.xmlFileID, openid)) {
+              if (record.contentStatus && record.contentStatus !== 'active') {
+                fail('LIBRARY_RIGHTS_REVOKED', 'This score backup has been revoked or taken down.');
+              }
+              if (record.xmlInline == null && !ownedPath(record.xmlFileID, openid)) {
                 fail('LIBRARY_STORAGE_FORBIDDEN', 'This backup does not own the score file.');
               }
-              const xml = record.xmlInline ?? (await downloadScoreFile(cloud, record.xmlFileID)).xml;
+              const xml = record.xmlInline != null ? record.xmlInline
+                : (await downloadScoreFile(cloud, record.xmlFileID)).xml;
               validateXml(xml, FILE_LIMIT, record.revision);
               const metadata = pick(record, USER_FIELDS);
               const { updatedAt, ...backup } = metadata;
@@ -248,10 +537,11 @@ function createHandler({ cloud, db = cloud.database() }) {
           fail('LIBRARY_NOT_FOUND', 'Cloud backup not found.');
           break;
         }
+
         case 'reserveUpload':
-          return await reserveUpload(ownerOf(cloud), request);
+          return await reserveUpload(openid, request);
+
         case 'syncUpsertUserScore': {
-          const openid = ownerOf(cloud);
           const { localId, revision, xmlInline, xmlFileID } = request;
           const reservation = xmlFileID === undefined ? null : await findReservation(xmlFileID, openid, localId, revision);
           const metadata = pick(request, SCORE_FIELDS);
@@ -267,6 +557,7 @@ function createHandler({ cloud, db = cloud.database() }) {
               compressScoreForTransport(xml);
               bytes = fileContent;
             } else validateXml(xmlInline, INLINE_LIMIT, revision, 'LIBRARY_INVALID_SCORE');
+            assertRightsForBackup(request);
           } finally {
             if (reservation) {
               await deleteFile(xmlFileID);
@@ -275,7 +566,20 @@ function createHandler({ cloud, db = cloud.database() }) {
               }
             }
           }
-          const data = { ...metadata, localId, title: metadata.title.trim(), _openid: openid, updatedAt: new Date().toISOString() };
+          const data = {
+            ...metadata,
+            localId,
+            title: metadata.title.trim(),
+            licenseSource: request.licenseSource,
+            visibility: request.visibility,
+            allowForwardAndBackup: true,
+            allowVectorPdfExport: request.allowVectorPdfExport === true,
+            choirId: null,
+            ownerOpenId: openid,
+            contentStatus: 'active',
+            _openid: openid,
+            updatedAt: new Date().toISOString(),
+          };
           if (bytes) {
             const cloudPath = `user-scores-verified/${openid}/${localId}/${revision}.xml`;
             const uploaded = await cloud.uploadFile({ cloudPath, fileContent: bytes });
@@ -287,22 +591,944 @@ function createHandler({ cloud, db = cloud.database() }) {
             throw error;
           }
           if (previousFile && previousFile !== data.xmlFileID) await pruneFile(openid, previousFile);
-          return { ok: true, localId: data.localId, updatedAt: data.updatedAt };
+          return {
+            ok: true,
+            localId: data.localId,
+            updatedAt: data.updatedAt,
+            ownerOpenId: openid,
+            contentStatus: 'active',
+          };
         }
+
         case 'deleteUserScore': {
-          const openid = ownerOf(cloud);
           if (!localIdOf(event.localId)) fail('LIBRARY_INVALID_SCORE', 'Invalid local score ID.');
-          const query = db.collection('user_scores').where({ _openid: openid, localId: event.localId });
+          const query = db.collection(USER_COLLECTION).where({ _openid: openid, localId: event.localId });
           try {
             const { data } = await query.limit(1).get();
+            const existing = data?.[0];
+            if (existing?.contentStatus && existing.contentStatus !== 'active') {
+              fail('LIBRARY_RIGHTS_REVOKED', 'Cannot delete a score locked by takedown or revocation.');
+            }
             const { stats } = await query.remove();
-            if (stats?.removed) await pruneFile(openid, data?.[0]?.xmlFileID);
+            if (stats?.removed) await pruneFile(openid, existing?.xmlFileID);
             return { ok: true, deleted: stats?.removed || 0 };
           } catch (error) {
             if (!collectionMissing(error)) throw error;
             return { ok: true, deleted: 0 };
           }
         }
+
+        // --- Tier 1: Private Rehearsal Choir Workspace ---
+        case 'createChoir': {
+          assertTierFeature(tierMode, 'choir');
+          const name = typeof request.name === 'string' ? request.name.trim() : '';
+          const description = typeof request.description === 'string' ? request.description.trim() : '';
+          const alias = typeof request.alias === 'string' ? request.alias.trim() : '';
+          const partRole = request.partRole ?? null;
+          if (!name || name.length > 64) fail('LIBRARY_INVALID_SCORE', 'Choir name must be 1-64 characters.');
+          if (description.length > 200) fail('LIBRARY_INVALID_SCORE', 'Choir description must be <= 200 characters.');
+          if (alias.length > 16) fail('LIBRARY_INVALID_SCORE', 'Member alias must be <= 16 characters.');
+          if (partRole !== null && !PART_ROLES.has(partRole)) fail('LIBRARY_INVALID_SCORE', 'Invalid part role.');
+
+          await checkTextModeration({ cloud, openid, scene: 2, text: name, label: 'choir name' });
+          if (description) await checkTextModeration({ cloud, openid, scene: 2, text: description, label: 'choir description' });
+          if (alias) await checkTextModeration({ cloud, openid, scene: 2, text: alias, label: 'member alias' });
+
+          const choirId = 'choir-' + randomBytes(8).toString('hex');
+          const inviteCode = randomInviteCode(8);
+          const nowIso = new Date().toISOString();
+          const inviteCodeExpiresAt = new Date(Date.now() + INVITE_CODE_TTL_MS).toISOString();
+          const choirDoc = {
+            choirId,
+            name,
+            description,
+            leaderOpenId: openid,
+            inviteCode,
+            inviteCodeExpiresAt,
+            memberCount: 1,
+            status: 'active',
+            contentStatus: 'active',
+            reportCount: 0,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+          const memberDoc = {
+            memberId: memberDocId(choirId, openid),
+            choirId,
+            _openid: openid,
+            role: 'leader',
+            partRole,
+            alias: alias || '团长',
+            status: 'active',
+            joinedAt: nowIso,
+            updatedAt: nowIso,
+          };
+          await ensureCollectionSet(CHOIRS, choirId, choirDoc);
+          await ensureCollectionSet(CHOIR_MEMBERS, memberDoc.memberId, memberDoc);
+          return {
+            ok: true,
+            choir: {
+              choirId,
+              name,
+              description,
+              inviteCode,
+              inviteCodeExpiresAt,
+              role: 'leader',
+              partRole,
+              alias: memberDoc.alias,
+              memberCount: 1,
+              contentStatus: 'active',
+            },
+          };
+        }
+
+        case 'joinChoir': {
+          assertTierFeature(tierMode, 'choir');
+          const inviteCode = typeof request.inviteCode === 'string' ? request.inviteCode.trim().toUpperCase() : '';
+          const alias = typeof request.alias === 'string' ? request.alias.trim() : '';
+          const partRole = request.partRole ?? null;
+          if (!/^[A-Z0-9]{6,12}$/.test(inviteCode)) fail('LIBRARY_INVALID_SCORE', 'Invalid invite code format.');
+          if (alias.length > 16) fail('LIBRARY_INVALID_SCORE', 'Member alias must be <= 16 characters.');
+          if (partRole !== null && !PART_ROLES.has(partRole)) fail('LIBRARY_INVALID_SCORE', 'Invalid part role.');
+
+          const choirRes = await querySafe(CHOIRS, (col) => col.where({ inviteCode }).limit(1).get());
+          const choir = choirRes.data?.[0];
+          if (!choir) fail('LIBRARY_NOT_FOUND', 'Invite code not found.');
+          assertActiveContent(choir, 'choir workspace');
+          if (new Date(choir.inviteCodeExpiresAt).getTime() <= Date.now()) {
+            fail('LIBRARY_SHARE_EXPIRED', 'This invite code has expired.');
+          }
+          if (alias) await checkTextModeration({ cloud, openid, scene: 2, text: alias, label: 'member alias' });
+
+          const mId = memberDocId(choir.choirId, openid);
+          const existingRes = await querySafe(CHOIR_MEMBERS, (col) => col.where({ choirId: choir.choirId, _openid: openid }).limit(1).get());
+          const existing = existingRes.data?.[0];
+          if (existing?.status === 'revoked') {
+            fail('LIBRARY_RIGHTS_REVOKED', 'You have been removed from this rehearsal workspace.');
+          }
+          const nowIso = new Date().toISOString();
+          if (existing?.status === 'active') {
+            const updatedMember = {
+              ...existing,
+              partRole: partRole ?? existing.partRole ?? null,
+              alias: alias || existing.alias,
+              updatedAt: nowIso,
+            };
+            await ensureCollectionSet(CHOIR_MEMBERS, mId, updatedMember);
+            return {
+              ok: true,
+              alreadyMember: true,
+              choir: {
+                choirId: choir.choirId,
+                name: choir.name,
+                description: choir.description,
+                role: existing.role,
+                partRole: updatedMember.partRole,
+                alias: updatedMember.alias,
+                contentStatus: 'active',
+              },
+            };
+          }
+
+          const activeMembers = await querySafe(CHOIR_MEMBERS, (col) =>
+            col.where({ choirId: choir.choirId, status: 'active' }).limit(MAX_CHOIR_MEMBERS + 1).get());
+          const activeCount = activeMembers.data?.length || 0;
+          if (activeCount >= MAX_CHOIR_MEMBERS) {
+            fail('LIBRARY_CHOIR_FULL', 'This rehearsal workspace has reached its member limit.');
+          }
+          const finalAlias = alias || `成员 #${activeCount + 1}`;
+          const memberDoc = {
+            memberId: mId,
+            choirId: choir.choirId,
+            _openid: openid,
+            role: 'member',
+            partRole,
+            alias: finalAlias,
+            status: 'active',
+            joinedAt: existing?.joinedAt || nowIso,
+            updatedAt: nowIso,
+          };
+          await ensureCollectionSet(CHOIR_MEMBERS, mId, memberDoc);
+          await syncChoirMemberCount(choir.choirId, nowIso);
+          return {
+            ok: true,
+            choir: {
+              choirId: choir.choirId,
+              name: choir.name,
+              description: choir.description,
+              role: 'member',
+              partRole,
+              alias: finalAlias,
+              contentStatus: 'active',
+            },
+          };
+        }
+
+        case 'listMyChoirs': {
+          assertTierFeature(tierMode, 'choir');
+          const memRes = await querySafe(CHOIR_MEMBERS, (col) => col.where({ _openid: openid, status: 'active' }).limit(50).get());
+          const items = [];
+          for (const member of memRes.data || []) {
+            const choirRes = await querySafe(CHOIRS, (col) => col.where({ choirId: member.choirId }).limit(1).get());
+            const choir = choirRes.data?.[0];
+            if (!choir || choir.contentStatus !== 'active') continue;
+            items.push({
+              choirId: choir.choirId,
+              name: choir.name,
+              description: choir.description,
+              role: member.role,
+              partRole: member.partRole ?? null,
+              alias: member.alias,
+              memberCount: choir.memberCount || 1,
+              updatedAt: choir.updatedAt,
+              ...(member.role === 'leader' ? {
+                inviteCode: choir.inviteCode,
+                inviteCodeExpiresAt: choir.inviteCodeExpiresAt,
+              } : {}),
+            });
+          }
+          return { ok: true, items };
+        }
+
+        case 'leaveChoir': {
+          assertTierFeature(tierMode, 'choir');
+          const { choir, member } = await getChoirAndMembership(request.choirId, openid);
+          if (member.role === 'leader') {
+            fail('LIBRARY_RIGHTS_FORBIDDEN', 'Choir leader cannot leave without disbanding or takedown.');
+          }
+          const nowIso = new Date().toISOString();
+          await conditionalUpdate(CHOIR_MEMBERS, { choirId: choir.choirId, _openid: openid }, { status: 'left', updatedAt: nowIso });
+          const memberCount = await syncChoirMemberCount(choir.choirId, nowIso);
+          return { ok: true, choirId: choir.choirId, status: 'left', memberCount };
+        }
+
+        case 'listChoirMembers': {
+          assertTierFeature(tierMode, 'choir');
+          const { choir, member } = await getChoirAndMembership(request.choirId, openid);
+          if (member.role !== 'leader') fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader can inspect member roster.');
+          const res = await querySafe(CHOIR_MEMBERS, (col) => col.where({ choirId: choir.choirId }).limit(MAX_CHOIR_MEMBERS).get());
+          return {
+            ok: true,
+            items: (res.data || []).map((row) => ({
+              memberId: row.memberId || row._id,
+              role: row.role,
+              partRole: row.partRole ?? null,
+              alias: row.alias,
+              status: row.status,
+              joinedAt: row.joinedAt,
+            })),
+          };
+        }
+
+        case 'revokeChoirMember': {
+          assertTierFeature(tierMode, 'choir');
+          const { choir, member } = await getChoirAndMembership(request.choirId, openid);
+          if (member.role !== 'leader') fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader can revoke members.');
+          const targetId = request.memberId || (localIdOf(request.memberOpenId) ? memberDocId(choir.choirId, request.memberOpenId) : null);
+          if (!targetId) fail('LIBRARY_INVALID_SCORE', 'A valid memberId or memberOpenId is required.');
+          if (targetId === (member.memberId || member._id) || request.memberOpenId === openid) {
+            fail('LIBRARY_RIGHTS_FORBIDDEN', 'Leader cannot self-revoke.');
+          }
+          const targetRes = await querySafe(CHOIR_MEMBERS, (col) => col.where({ _id: targetId, choirId: choir.choirId }).limit(1).get());
+          const target = targetRes.data?.[0];
+          if (!target) fail('LIBRARY_NOT_FOUND', 'Choir member not found.');
+          const nowIso = new Date().toISOString();
+          await conditionalUpdate(CHOIR_MEMBERS, { _id: target._id, choirId: choir.choirId }, { status: 'revoked', updatedAt: nowIso });
+          const memberCount = await syncChoirMemberCount(choir.choirId, nowIso);
+          return { ok: true, choirId: choir.choirId, memberId: target._id, status: 'revoked', memberCount };
+        }
+
+        case 'rotateInviteCode': {
+          assertTierFeature(tierMode, 'choir');
+          const { choir, member } = await getChoirAndMembership(request.choirId, openid);
+          if (member.role !== 'leader') fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader can rotate invite code.');
+          const inviteCode = randomInviteCode(8);
+          const nowIso = new Date().toISOString();
+          const inviteCodeExpiresAt = new Date(Date.now() + INVITE_CODE_TTL_MS).toISOString();
+          await conditionalUpdate(CHOIRS, { choirId: choir.choirId }, { inviteCode, inviteCodeExpiresAt, updatedAt: nowIso });
+          return { ok: true, choirId: choir.choirId, inviteCode, inviteCodeExpiresAt };
+        }
+
+        case 'publishChoirScore':
+        case 'updateChoirScore': {
+          assertTierFeature(tierMode, 'choir');
+          const isUpdate = action === 'updateChoirScore';
+          const { choir, member } = await getChoirAndMembership(request.choirId, openid);
+          if (member.role !== 'leader') fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader can publish or update choir scores.');
+
+          const scoreId = request.scoreId || (!isUpdate ? 'cs-' + randomBytes(8).toString('hex') : null);
+          if (!localIdOf(scoreId)) fail('LIBRARY_INVALID_SCORE', 'Invalid choir score ID.');
+          const title = typeof request.title === 'string' ? request.title.trim() : '';
+          if (!title || title.length > 256) fail('LIBRARY_INVALID_SCORE', 'Score title must be 1-256 characters.');
+          const source = request.source === undefined ? 'musicxml' : request.source;
+          if (!ALLOWED_SCORE_SOURCES.has(source)) fail('LIBRARY_INVALID_SCORE', 'Invalid score source.');
+          if (!revisionOf(request.revision)) fail('LIBRARY_INVALID_SCORE', 'Invalid score revision.');
+
+          if (isUpdate) {
+            if (!isPositiveInt(request.expectedVersion) && !revisionOf(request.expectedRevision)) {
+              fail('LIBRARY_INVALID_SCORE', 'expectedVersion or expectedRevision is required to update a choir score.');
+            }
+          } else {
+            const existing = await querySafe(CHOIR_SCORES, (col) => col.where({ choirId: choir.choirId, scoreId }).limit(1).get());
+            if (existing.data?.[0]) {
+              fail('LIBRARY_VERSION_CONFLICT', 'Choir score already exists; use updateChoirScore with expectedVersion.');
+            }
+            const scoreCount = await querySafe(CHOIR_SCORES, (col) =>
+              col.where({ choirId: choir.choirId, contentStatus: 'active' }).limit(MAX_CHOIR_SCORES + 1).get());
+            if ((scoreCount.data?.length || 0) >= MAX_CHOIR_SCORES) {
+              fail('LIBRARY_SCORE_TOO_LARGE', 'Choir score capacity limit reached.');
+            }
+          }
+
+          const { xml, fileContent, doc } = await resolveVerifiedScoreXml(openid, request, scoreId);
+          validateConfirmedScoreReview(request, doc);
+          await moderateScoreTexts(openid, title, xml, [], request.reviewItems);
+
+          const nowIso = new Date().toISOString();
+          let xmlFileID;
+          if (fileContent || Buffer.byteLength(xml, 'utf8') > INLINE_LIMIT) {
+            const cloudPath = `choir-scores/${choir.choirId}/${scoreId}/${request.revision}.xml`;
+            const uploaded = await cloud.uploadFile({ cloudPath, fileContent: fileContent || Buffer.from(xml, 'utf8') });
+            xmlFileID = uploaded.fileID;
+          }
+
+          const docId = choirScoreDocId(choir.choirId, scoreId);
+          const baseRecord = {
+            scoreId,
+            choirId: choir.choirId,
+            title,
+            source,
+            revision: request.revision,
+            mapping: request.mapping,
+            pianoPartIds: request.pianoPartIds ?? [],
+            reviewStatus: 'confirmed',
+            lowConfidenceCount: 0,
+            hasAmbiguity: false,
+            reviewItems: request.reviewItems ?? [],
+            licenseSource: 'choir_authorized',
+            visibility: 'choir_only',
+            allowForwardAndBackup: false,
+            allowVectorPdfExport: request.allowVectorPdfExport === true,
+            ownerOpenId: openid,
+            contentStatus: 'active',
+            xmlFileID: xmlFileID ?? null,
+            xmlInline: xmlFileID ? null : xml,
+            updatedAt: nowIso,
+          };
+
+          if (!isUpdate) {
+            const created = { ...baseRecord, version: 1, reportCount: 0, createdAt: nowIso };
+            await ensureCollectionSet(CHOIR_SCORES, docId, created);
+            return {
+              ok: true,
+              choirId: choir.choirId,
+              scoreId,
+              version: 1,
+              revision: created.revision,
+              licenseSource: 'choir_authorized',
+              visibility: 'choir_only',
+              allowForwardAndBackup: false,
+              allowVectorPdfExport: created.allowVectorPdfExport,
+              contentStatus: 'active',
+              updatedAt: nowIso,
+            };
+          }
+
+          const currentRes = await querySafe(CHOIR_SCORES, (col) => col.where({ choirId: choir.choirId, scoreId }).limit(1).get());
+          const current = currentRes.data?.[0];
+          if (!current) fail('LIBRARY_NOT_FOUND', 'Choir score not found.');
+          assertActiveContent(current, 'choir score');
+
+          if (isPositiveInt(request.expectedVersion) && current.version !== request.expectedVersion) {
+            fail('LIBRARY_VERSION_CONFLICT', 'Choir score version conflict; refresh before editing.');
+          }
+          if (revisionOf(request.expectedRevision) && current.revision !== request.expectedRevision) {
+            fail('LIBRARY_VERSION_CONFLICT', 'Choir score revision conflict; refresh before editing.');
+          }
+
+          const nextVersion = (current.version || 1) + 1;
+          const updateFilter = {
+            _id: current._id,
+            contentStatus: 'active',
+            ...(isPositiveInt(request.expectedVersion) ? { version: request.expectedVersion } : {}),
+            ...(revisionOf(request.expectedRevision) ? { revision: request.expectedRevision } : {}),
+          };
+          const cleanPatch = { ...baseRecord, version: nextVersion };
+          const updatedCount = await conditionalUpdate(CHOIR_SCORES, updateFilter, cleanPatch);
+          if (updatedCount !== 1) {
+            if (xmlFileID && xmlFileID !== current.xmlFileID && filePath(xmlFileID).startsWith(`choir-scores/${choir.choirId}/`)) {
+              try { await deleteFile(xmlFileID); } catch (_) { /* Best-effort orphan cleanup. */ }
+            }
+            fail('LIBRARY_VERSION_CONFLICT', 'Concurrent update conflict on choir score.');
+          }
+          if (current.xmlFileID && current.xmlFileID !== cleanPatch.xmlFileID &&
+              filePath(current.xmlFileID).startsWith(`choir-scores/${choir.choirId}/`)) {
+            try {
+              const refs = await querySafe(CHOIR_SCORES, (col) =>
+                col.where({ choirId: choir.choirId, xmlFileID: current.xmlFileID }).limit(1).get());
+              if (!refs.data?.length) await deleteFile(current.xmlFileID);
+            } catch (_) { /* Best-effort cleanup must not fail committed update. */ }
+          }
+          return {
+            ok: true,
+            choirId: choir.choirId,
+            scoreId,
+            version: nextVersion,
+            revision: cleanPatch.revision,
+            licenseSource: 'choir_authorized',
+            visibility: 'choir_only',
+            allowForwardAndBackup: false,
+            allowVectorPdfExport: cleanPatch.allowVectorPdfExport,
+            contentStatus: 'active',
+            updatedAt: nowIso,
+          };
+        }
+
+        case 'listChoirScores': {
+          assertTierFeature(tierMode, 'choir');
+          const { choir } = await getChoirAndMembership(request.choirId, openid);
+          const res = await querySafe(CHOIR_SCORES, (col) =>
+            col.where({ choirId: choir.choirId, contentStatus: 'active' }).orderBy('updatedAt', 'desc').limit(100).get());
+          const items = (res.data || []).map((row) => pick(row, [
+            'scoreId', 'choirId', 'title', 'source', 'revision', 'version',
+            'reviewStatus', 'lowConfidenceCount', 'updatedAt', ...RIGHTS_FIELD_NAMES,
+          ]));
+          return { ok: true, choirId: choir.choirId, items };
+        }
+
+        case 'getChoirScore': {
+          assertTierFeature(tierMode, 'choir');
+          const { choir } = await getChoirAndMembership(request.choirId, openid);
+          if (!localIdOf(request.scoreId)) fail('LIBRARY_INVALID_SCORE', 'Invalid choir score ID.');
+          const res = await querySafe(CHOIR_SCORES, (col) =>
+            col.where({ choirId: choir.choirId, scoreId: request.scoreId }).limit(1).get());
+          const record = res.data?.[0];
+          assertActiveContent(record, 'choir score');
+          const xml = record.xmlInline != null ? record.xmlInline
+            : (record.xmlFileID ? (await downloadScoreFile(cloud, record.xmlFileID)).xml : undefined);
+          const doc = validateXml(xml, FILE_LIMIT, record.revision);
+          validateConfirmedScoreReview(record, doc);
+          return {
+            ok: true,
+            ...pick(record, ['scoreId', 'choirId', 'version', 'updatedAt', ...SCORE_FIELDS, ...RIGHTS_FIELD_NAMES]),
+            ...xmlResponse(xml),
+          };
+        }
+
+        // --- Share Tokens (Tier 1) & 24h Single-Claim Snapshots (Tier 1/2) ---
+        case 'createShareToken': {
+          assertTierFeature(tierMode, 'share_any');
+          const mode = request.mode || (tierMode === 'tier2' ? 'snapshot' : 'token');
+          if (mode !== 'token' && mode !== 'snapshot') fail('LIBRARY_INVALID_SCORE', 'Invalid share mode.');
+          if (mode === 'token') assertTierFeature(tierMode, 'share_token');
+          else assertTierFeature(tierMode, 'share_snapshot');
+
+          const title = typeof request.title === 'string' ? request.title.trim() : '';
+          const note = typeof request.note === 'string' ? request.note.trim() : '';
+          if (!title || title.length > 256) fail('LIBRARY_INVALID_SCORE', 'Shared score title must be 1-256 characters.');
+          const source = request.source === undefined ? 'musicxml' : request.source;
+          if (!ALLOWED_SCORE_SOURCES.has(source)) fail('LIBRARY_INVALID_SCORE', 'Invalid score source.');
+          if (note.length > 300) fail('LIBRARY_INVALID_SCORE', 'Share note must be <= 300 characters.');
+          if (!revisionOf(request.revision)) fail('LIBRARY_INVALID_SCORE', 'Invalid score revision.');
+
+          validateRightsMetadata({
+            licenseSource: request.licenseSource,
+            visibility: request.visibility,
+            allowForwardAndBackup: request.allowForwardAndBackup,
+            allowVectorPdfExport: request.allowVectorPdfExport,
+            choirId: request.choirId ?? null,
+            ownerOpenId: null,
+            contentStatus: request.contentStatus ?? 'active',
+          });
+          evaluateExit1aShare(
+            {
+              licenseSource: request.licenseSource,
+              visibility: request.visibility,
+              allowForwardAndBackup: request.allowForwardAndBackup,
+              allowVectorPdfExport: request.allowVectorPdfExport,
+              contentStatus: request.contentStatus ?? 'active',
+            },
+            {
+              reviewStatus: request.reviewStatus,
+              lowConfidenceCount: request.lowConfidenceCount ?? 0,
+              hasAmbiguity: request.hasAmbiguity ?? false,
+            }
+          );
+
+          if (request.localId !== undefined) {
+            if (!localIdOf(request.localId)) fail('LIBRARY_INVALID_SCORE', 'Invalid local score ID.');
+            const userRes = await querySafe(USER_COLLECTION, (col) =>
+              col.where({ _openid: openid, localId: request.localId }).limit(1).get());
+            const backed = userRes.data?.[0];
+            if (backed?.contentStatus && backed.contentStatus !== 'active') {
+              fail('LIBRARY_RIGHTS_REVOKED', 'Cannot share a score that has been revoked or taken down.');
+            }
+            if (backed?.licenseSource === 'private_rehearsal') {
+              fail('LIBRARY_RIGHTS_FORBIDDEN', 'Private rehearsal scores cannot be shared.');
+            }
+          }
+
+          const scopeId = request.localId || ('share-' + randomBytes(6).toString('hex'));
+          const { xml, fileContent, doc } = await resolveVerifiedScoreXml(openid, request, scopeId);
+          validateConfirmedScoreReview(request, doc);
+          await moderateScoreTexts(openid, title, xml, note ? [note] : [], request.reviewItems);
+
+          const token = (mode === 'snapshot' ? 'snap-' : 'shr-') + randomBytes(12).toString('hex');
+          const maxHours = mode === 'snapshot' ? SHARE_SNAPSHOT_TTL_HOURS : SHARE_TOKEN_MAX_TTL_HOURS;
+          const requestedHours = Number(request.ttlHours);
+          const ttlHours = Number.isFinite(requestedHours) && requestedHours > 0
+            ? Math.min(maxHours, requestedHours)
+            : maxHours;
+          const nowMs = Date.now();
+          const nowIso = new Date(nowMs).toISOString();
+          const expiresAtDate = new Date(nowMs + ttlHours * 3600 * 1000);
+          const expiresAt = expiresAtDate.toISOString();
+
+          let xmlFileID;
+          if (fileContent || Buffer.byteLength(xml, 'utf8') > INLINE_LIMIT) {
+            const cloudPath = `share-scores/${token}/${request.revision}.xml`;
+            const uploaded = await cloud.uploadFile({ cloudPath, fileContent: fileContent || Buffer.from(xml, 'utf8') });
+            xmlFileID = uploaded.fileID;
+          }
+
+          const record = {
+            token,
+            mode,
+            ownerOpenId: openid,
+            localId: request.localId ?? null,
+            title,
+            note,
+            source,
+            revision: request.revision,
+            mapping: request.mapping,
+            pianoPartIds: request.pianoPartIds ?? [],
+            reviewStatus: 'confirmed',
+            lowConfidenceCount: 0,
+            hasAmbiguity: false,
+            reviewItems: request.reviewItems ?? [],
+            licenseSource: request.licenseSource,
+            visibility: 'share_readonly',
+            allowForwardAndBackup: false,
+            allowVectorPdfExport: request.allowVectorPdfExport === true,
+            contentStatus: 'active',
+            claimedBy: null,
+            claimedAt: null,
+            claimCount: 0,
+            reportCount: 0,
+            expiresAt,
+            expireAt: new Date(expiresAtDate.getTime() + 24 * 3600 * 1000),
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            ...(xmlFileID ? { xmlFileID } : { xmlInline: xml }),
+          };
+
+          const colName = mode === 'snapshot' ? SHARE_SNAPSHOTS : SHARE_TOKENS;
+          await ensureCollectionSet(colName, token, record);
+          return {
+            ok: true,
+            shareToken: token,
+            mode,
+            expiresAt,
+            contentStatus: 'active',
+            allowVectorPdfExport: record.allowVectorPdfExport,
+          };
+        }
+
+        case 'claimShareToken': {
+          assertTierFeature(tierMode, 'share_any');
+          const found = await findShareRecord(request.shareToken);
+          if (!found) fail('LIBRARY_NOT_FOUND', 'Share token not found.');
+          const { collection, record } = found;
+          if (collection === SHARE_TOKENS) assertTierFeature(tierMode, 'share_token');
+
+          if (record.contentStatus === 'claimed') {
+            fail('LIBRARY_SHARE_CLAIMED', 'This single-claim snapshot has already been claimed.');
+          }
+          if (record.contentStatus !== 'active') {
+            fail('LIBRARY_RIGHTS_REVOKED', 'This share link has been revoked or taken down.');
+          }
+          if (new Date(record.expiresAt).getTime() <= Date.now()) {
+            fail('LIBRARY_SHARE_EXPIRED', 'This share link has expired.');
+          }
+          if (record.localId && record.ownerOpenId) {
+            const ownerBackup = await querySafe(USER_COLLECTION, (col) =>
+              col.where({ _openid: record.ownerOpenId, localId: record.localId }).limit(1).get());
+            const backed = ownerBackup.data?.[0];
+            if (backed?.contentStatus && backed.contentStatus !== 'active') {
+              fail('LIBRARY_RIGHTS_REVOKED', 'Source score is no longer active.');
+            }
+          }
+
+          const nowIso = new Date().toISOString();
+          if (collection === SHARE_SNAPSHOTS) {
+            const claimedCount = await conditionalUpdate(
+              SHARE_SNAPSHOTS,
+              { _id: record._id, contentStatus: 'active' },
+              { contentStatus: 'claimed', claimedBy: openid, claimedAt: nowIso, updatedAt: nowIso }
+            );
+            if (claimedCount !== 1) {
+              const refreshed = await querySafe(SHARE_SNAPSHOTS, (col) => col.where({ token: record.token }).limit(1).get());
+              const latest = refreshed.data?.[0];
+              if (latest?.contentStatus === 'claimed') {
+                fail('LIBRARY_SHARE_CLAIMED', 'This single-claim snapshot has already been claimed.');
+              }
+              fail('LIBRARY_RIGHTS_REVOKED', 'This snapshot is no longer active.');
+            }
+          } else {
+            await conditionalUpdate(SHARE_TOKENS, { _id: record._id }, {
+              claimCount: (record.claimCount || 0) + 1,
+              updatedAt: nowIso,
+            });
+          }
+
+          const xml = record.xmlInline != null ? record.xmlInline
+            : (record.xmlFileID ? (await downloadScoreFile(cloud, record.xmlFileID)).xml : undefined);
+          const doc = validateXml(xml, FILE_LIMIT, record.revision);
+          validateConfirmedScoreReview(record, doc);
+
+          return {
+            ok: true,
+            shareToken: record.token,
+            mode: record.mode,
+            note: record.note || '',
+            expiresAt: record.expiresAt,
+            ...pick(record, SCORE_FIELDS),
+            licenseSource: 'share_readonly',
+            visibility: 'share_readonly',
+            allowForwardAndBackup: false,
+            allowVectorPdfExport: record.allowVectorPdfExport === true,
+            choirId: null,
+            ownerOpenId: null,
+            contentStatus: 'active',
+            ...xmlResponse(xml),
+          };
+        }
+
+        case 'revokeShareToken': {
+          assertTierFeature(tierMode, 'share_any');
+          const found = await findShareRecord(request.shareToken);
+          if (!found) fail('LIBRARY_NOT_FOUND', 'Share token not found.');
+          const { collection, record } = found;
+          if (collection === SHARE_TOKENS) assertTierFeature(tierMode, 'share_token');
+          if (record.ownerOpenId !== openid && !operatorSet.has(openid)) {
+            fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only the share creator can revoke this token.');
+          }
+          const nowIso = new Date().toISOString();
+          await conditionalUpdate(collection, { _id: record._id }, { contentStatus: 'revoked', updatedAt: nowIso });
+          return { ok: true, shareToken: record.token, contentStatus: 'revoked' };
+        }
+
+        // --- Live Online Exit 3 Verification ---
+        case 'verifyExportRights': {
+          const origin = request.origin;
+          if (origin === 'choir_authorized') {
+            assertTierFeature(tierMode, 'choir');
+            const { choir } = await getChoirAndMembership(request.choirId, openid);
+            if (!localIdOf(request.scoreId)) fail('LIBRARY_INVALID_SCORE', 'Invalid choir score ID.');
+            const res = await querySafe(CHOIR_SCORES, (col) =>
+              col.where({ choirId: choir.choirId, scoreId: request.scoreId }).limit(1).get());
+            const record = res.data?.[0];
+            assertActiveContent(record, 'choir score');
+            if (request.revision && record.revision !== request.revision) {
+              fail('LIBRARY_VERSION_CONFLICT', 'Choir score revision has changed; refresh before exporting.');
+            }
+            evaluateExit3VectorPdfExport(record, { openid, isChoirMember: true, isConfirmed: record.reviewStatus === 'confirmed' });
+            return { ok: true, allowed: true, origin, contentStatus: 'active', allowVectorPdfExport: true };
+          }
+
+          if (origin === 'share_readonly') {
+            assertTierFeature(tierMode, 'share_any');
+            const found = await findShareRecord(request.shareToken);
+            if (!found) fail('LIBRARY_NOT_FOUND', 'Share token not found.');
+            const { collection, record } = found;
+            if (collection === SHARE_TOKENS) assertTierFeature(tierMode, 'share_token');
+            if (new Date(record.expiresAt).getTime() <= Date.now()) {
+              fail('LIBRARY_SHARE_EXPIRED', 'This share link has expired.');
+            }
+            const validClaimedSnapshot = collection === SHARE_SNAPSHOTS &&
+              record.contentStatus === 'claimed' && record.claimedBy === openid;
+            const effectiveStatus = (record.contentStatus === 'active' || validClaimedSnapshot) ? 'active' : record.contentStatus;
+            if (record.localId && record.ownerOpenId) {
+              const ownerBackup = await querySafe(USER_COLLECTION, (col) =>
+                col.where({ _openid: record.ownerOpenId, localId: record.localId }).limit(1).get());
+              const backed = ownerBackup.data?.[0];
+              if (backed?.contentStatus && backed.contentStatus !== 'active') {
+                fail('LIBRARY_RIGHTS_REVOKED', 'Source score is no longer active.');
+              }
+            }
+            evaluateExit3VectorPdfExport(
+              {
+                licenseSource: 'share_readonly',
+                visibility: 'share_readonly',
+                allowVectorPdfExport: record.allowVectorPdfExport === true,
+                contentStatus: effectiveStatus,
+                choirId: null,
+                ownerOpenId: null,
+              },
+              { openid, shareValid: effectiveStatus === 'active', isConfirmed: record.reviewStatus === 'confirmed' }
+            );
+            return { ok: true, allowed: true, origin, contentStatus: 'active', allowVectorPdfExport: true };
+          }
+
+          if (origin === 'user_scores') {
+            if (!localIdOf(request.localId)) fail('LIBRARY_INVALID_SCORE', 'Invalid local score ID.');
+            const res = await querySafe(USER_COLLECTION, (col) =>
+              col.where({ _openid: openid, localId: request.localId }).limit(1).get());
+            const record = res.data?.[0];
+            assertActiveContent(record, 'user backup');
+            evaluateExit3VectorPdfExport(
+              {
+                licenseSource: record.licenseSource || 'user_imported',
+                visibility: record.visibility || 'private_local',
+                allowVectorPdfExport: record.allowVectorPdfExport === true,
+                ownerOpenId: record._openid,
+                choirId: null,
+                contentStatus: record.contentStatus || 'active',
+              },
+              { openid, isConfirmed: record.reviewStatus === 'confirmed' }
+            );
+            return { ok: true, allowed: true, origin, contentStatus: 'active', allowVectorPdfExport: true };
+          }
+
+          if (origin === 'curated_scores') {
+            const key = request.slug || request.id;
+            if (typeof key !== 'string' || !/^[\w-]{1,128}$/.test(key)) fail('LIBRARY_INVALID_SCORE', 'Invalid curated score ID.');
+            let record;
+            try {
+              record = await curatedBy('slug', key) || await curatedBy('_id', key) || await curatedBy('id', key);
+            } catch (error) {
+              if (!collectionMissing(error)) throw error;
+            }
+            record ||= BUILTIN_CURATED_SEED.find((item) => item.slug === key || item.id === key);
+            assertActiveContent(record, 'curated score');
+            const meta = curatedMetadata(record);
+            evaluateExit3VectorPdfExport(meta, { openid, isConfirmed: record.reviewStatus !== 'draft' });
+            return { ok: true, allowed: true, origin, contentStatus: 'active', allowVectorPdfExport: true };
+          }
+
+          if (origin === 'private_local') {
+            const rights = request.rights || {};
+            validateRightsMetadata(rights);
+            if (
+              rights.licenseSource === 'choir_authorized' ||
+              rights.choirId != null ||
+              rights.visibility === 'choir_only' ||
+              rights.visibility === 'share_readonly' ||
+              rights.visibility === 'public_curated'
+            ) {
+              fail('LIBRARY_RIGHTS_FORBIDDEN', 'Non-local rights cannot use private_local export verification.');
+            }
+            evaluateExit3VectorPdfExport(rights, { openid, isConfirmed: request.reviewStatus !== 'draft' });
+            return { ok: true, allowed: true, origin, contentStatus: rights.contentStatus, allowVectorPdfExport: true };
+          }
+
+          fail('LIBRARY_INVALID_SCORE', 'Unsupported export rights origin.');
+          break;
+        }
+
+        // --- Musical Errata Inbox (Tier 1 Choir) ---
+        case 'submitErrata': {
+          assertTierFeature(tierMode, 'errata_choir');
+          const { choir, member } = await getChoirAndMembership(request.choirId, openid);
+          if (!localIdOf(request.scoreId)) fail('LIBRARY_INVALID_SCORE', 'Invalid choir score ID.');
+          const scoreRes = await querySafe(CHOIR_SCORES, (col) =>
+            col.where({ choirId: choir.choirId, scoreId: request.scoreId }).limit(1).get());
+          const score = scoreRes.data?.[0];
+          assertActiveContent(score, 'choir score');
+
+          const measureNumber = typeof request.measureNumber === 'number'
+            ? String(request.measureNumber)
+            : (typeof request.measureNumber === 'string' ? request.measureNumber.trim() : '');
+          if (!/^[A-Za-z0-9.-]{1,16}$/.test(measureNumber)) fail('LIBRARY_INVALID_SCORE', 'Invalid measureNumber.');
+          if (!ERRATA_ISSUE_KINDS.has(request.issueKind)) fail('LIBRARY_INVALID_SCORE', 'Invalid errata issueKind.');
+          const partRole = request.partRole ?? null;
+          if (partRole !== null && !PART_ROLES.has(partRole)) fail('LIBRARY_INVALID_SCORE', 'Invalid partRole.');
+          const occurrenceIndex = request.occurrenceIndex ?? 0;
+          if (!Number.isSafeInteger(occurrenceIndex) || occurrenceIndex < 0) fail('LIBRARY_INVALID_SCORE', 'Invalid occurrenceIndex.');
+          const note = typeof request.note === 'string' ? request.note.trim() : '';
+          if (note.length > 200) fail('LIBRARY_INVALID_SCORE', 'Errata note must be <= 200 characters.');
+
+          if (note) await checkTextModeration({ cloud, openid, scene: 2, text: note, label: 'errata note' });
+
+          const errataId = 'err-' + randomBytes(8).toString('hex');
+          const nowIso = new Date().toISOString();
+          const doc = {
+            errataId,
+            choirId: choir.choirId,
+            scoreId: score.scoreId,
+            scoreRevision: request.scoreRevision || score.revision,
+            reporterOpenId: openid,
+            reporterLabel: member.alias || '成员',
+            partRole,
+            measureNumber,
+            occurrenceIndex,
+            issueKind: request.issueKind,
+            note,
+            status: 'open',
+            resolutionNote: '',
+            resolvedBy: null,
+            resolvedAt: null,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+          await ensureCollectionSet(ERRATA_INBOX, errataId, doc);
+          return { ok: true, errataId, choirId: choir.choirId, scoreId: score.scoreId, status: 'open' };
+        }
+
+        case 'listErrata': {
+          assertTierFeature(tierMode, 'errata_choir');
+          const { choir, member } = await getChoirAndMembership(request.choirId, openid);
+          const filter = {
+            choirId: choir.choirId,
+            ...(request.scoreId ? { scoreId: request.scoreId } : {}),
+            ...(member.role === 'leader' ? {} : { reporterOpenId: openid }),
+          };
+          const res = await querySafe(ERRATA_INBOX, (col) => col.where(filter).orderBy('createdAt', 'desc').limit(100).get());
+          const items = (res.data || []).map((row) => pick(row, [
+            'errataId', 'choirId', 'scoreId', 'scoreRevision', 'reporterLabel',
+            'partRole', 'measureNumber', 'occurrenceIndex', 'issueKind', 'note',
+            'status', 'resolutionNote', 'resolvedAt', 'createdAt', 'updatedAt',
+          ]));
+          return { ok: true, items };
+        }
+
+        case 'resolveErrata': {
+          assertTierFeature(tierMode, 'errata_choir');
+          const { choir, member } = await getChoirAndMembership(request.choirId, openid);
+          if (member.role !== 'leader') fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader can resolve errata.');
+          if (!localIdOf(request.errataId)) fail('LIBRARY_INVALID_SCORE', 'Invalid errataId.');
+          if (request.status !== 'resolved' && request.status !== 'dismissed') {
+            fail('LIBRARY_INVALID_SCORE', 'Errata status must be resolved or dismissed.');
+          }
+          const resolutionNote = typeof request.resolutionNote === 'string' ? request.resolutionNote.trim() : '';
+          if (resolutionNote.length > 200) fail('LIBRARY_INVALID_SCORE', 'Resolution note must be <= 200 characters.');
+          if (resolutionNote) {
+            await checkTextModeration({ cloud, openid, scene: 2, text: resolutionNote, label: 'errata resolution note' });
+          }
+
+          const res = await querySafe(ERRATA_INBOX, (col) =>
+            col.where({ choirId: choir.choirId, errataId: request.errataId }).limit(1).get());
+          const existing = res.data?.[0];
+          if (!existing) fail('LIBRARY_NOT_FOUND', 'Errata report not found.');
+          const nowIso = new Date().toISOString();
+          await conditionalUpdate(ERRATA_INBOX, { _id: existing._id }, {
+            status: request.status,
+            resolutionNote,
+            resolvedBy: openid,
+            resolvedAt: nowIso,
+            updatedAt: nowIso,
+          });
+          return { ok: true, errataId: existing.errataId, status: request.status, resolutionNote };
+        }
+
+        // --- Abuse Reporting & Takedown (All Tiers; NEVER blocks on msgSecCheck) ---
+        case 'reportAbuse': {
+          const { targetType, targetId, choirId, reasonCode } = request;
+          const targetOwnerOpenId = request.targetOwnerOpenId ?? request.ownerOpenId;
+          const detail = typeof request.detail === 'string' ? request.detail.trim() : '';
+          if (!ABUSE_TARGET_TYPES.has(targetType)) fail('LIBRARY_INVALID_SCORE', 'Invalid abuse targetType.');
+          if (!localIdOf(targetId)) fail('LIBRARY_INVALID_SCORE', 'Invalid abuse targetId.');
+          if (targetOwnerOpenId !== undefined && !localIdOf(targetOwnerOpenId)) {
+            fail('LIBRARY_INVALID_SCORE', 'Invalid targetOwnerOpenId.');
+          }
+          if (!ABUSE_REASON_CODES.has(reasonCode)) fail('LIBRARY_INVALID_SCORE', 'Invalid abuse reasonCode.');
+          if (detail.length > 500) fail('LIBRARY_INVALID_SCORE', 'Abuse report detail must be <= 500 characters.');
+
+          const ownerScope = targetType === 'user_score' ? (targetOwnerOpenId || '') : '';
+          const reportId = 'rpt-' + sha256(openid + '\0' + targetType + '\0' + targetId + '\0' + ownerScope).slice(0, 24);
+          const nowIso = new Date().toISOString();
+          const reportDoc = {
+            reportId,
+            reporterOpenId: openid,
+            targetType,
+            targetId,
+            targetOwnerOpenId: targetType === 'user_score' ? (targetOwnerOpenId ?? null) : null,
+            choirId: choirId ?? null,
+            reasonCode,
+            detail,
+            status: 'open',
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+          await ensureCollectionSet(ABUSE_REPORTS, reportId, reportDoc);
+
+          const countFilter = targetType === 'user_score' && targetOwnerOpenId
+            ? { targetType, targetId, targetOwnerOpenId }
+            : { targetType, targetId };
+          const allReports = await querySafe(ABUSE_REPORTS, (col) => col.where(countFilter).limit(50).get());
+          const uniqueReporters = new Set((allReports.data || []).map((r) => r.reporterOpenId).filter(Boolean));
+          let targetStatus = 'active';
+          const canAutoQuarantine = targetType !== 'user_score' || !!targetOwnerOpenId;
+          if (canAutoQuarantine && uniqueReporters.size >= autoQuarantineThreshold) {
+            try {
+              await applyTargetTakedown(targetType, targetId, choirId, 'auto_quarantine', targetOwnerOpenId);
+              targetStatus = 'takedown';
+            } catch (err) {
+              if (err?.code !== 'LIBRARY_NOT_FOUND') throw err;
+              targetStatus = 'not_found';
+            }
+          }
+          return {
+            ok: true,
+            reportId,
+            targetType,
+            targetId,
+            reportCount: uniqueReporters.size,
+            targetStatus,
+          };
+        }
+
+        case 'takedownContent': {
+          const { targetType, targetId, choirId, reason } = request;
+          const requestedOwnerOpenId = request.targetOwnerOpenId ?? request.ownerOpenId;
+          if (!ABUSE_TARGET_TYPES.has(targetType)) fail('LIBRARY_INVALID_SCORE', 'Invalid takedown targetType.');
+          if (!localIdOf(targetId)) fail('LIBRARY_INVALID_SCORE', 'Invalid takedown targetId.');
+          if (requestedOwnerOpenId !== undefined && !localIdOf(requestedOwnerOpenId)) {
+            fail('LIBRARY_INVALID_SCORE', 'Invalid targetOwnerOpenId.');
+          }
+
+          const isOperator = operatorSet.has(openid);
+          let authorized = isOperator;
+          let targetOwnerOpenId = isOperator ? requestedOwnerOpenId : openid;
+          if (!authorized) {
+            if (targetType === 'choir') {
+              const res = await querySafe(CHOIRS, (col) => col.where({ choirId: targetId }).limit(1).get());
+              if (!res.data?.[0]) fail('LIBRARY_NOT_FOUND', 'Choir not found.');
+              authorized = res.data[0].leaderOpenId === openid;
+            } else if (targetType === 'choir_score') {
+              const filter = choirId ? { choirId, scoreId: targetId } : { scoreId: targetId };
+              const res = await querySafe(CHOIR_SCORES, (col) => col.where(filter).limit(1).get());
+              if (!res.data?.[0]) fail('LIBRARY_NOT_FOUND', 'Choir score not found.');
+              const cId = res.data[0].choirId;
+              const choirRes = await querySafe(CHOIRS, (col) => col.where({ choirId: cId }).limit(1).get());
+              authorized = res.data[0].ownerOpenId === openid || choirRes.data?.[0]?.leaderOpenId === openid;
+            } else if (targetType === 'share_token' || targetType === 'share_snapshot') {
+              const col = targetType === 'share_token' ? SHARE_TOKENS : SHARE_SNAPSHOTS;
+              const res = await querySafe(col, (c) => c.where({ token: targetId }).limit(1).get());
+              if (!res.data?.[0]) fail('LIBRARY_NOT_FOUND', 'Share record not found.');
+              authorized = res.data[0].ownerOpenId === openid;
+            } else if (targetType === 'user_score') {
+              const res = await querySafe(USER_COLLECTION, (col) => col.where({ _openid: openid, localId: targetId }).limit(1).get());
+              if (!res.data?.[0]) fail('LIBRARY_NOT_FOUND', 'User score not found.');
+              authorized = res.data[0]._openid === openid;
+            } else if (targetType === 'errata') {
+              const res = await querySafe(ERRATA_INBOX, (col) => col.where({ errataId: targetId }).limit(1).get());
+              if (!res.data?.[0]) fail('LIBRARY_NOT_FOUND', 'Errata not found.');
+              const choirRes = await querySafe(CHOIRS, (col) => col.where({ choirId: res.data[0].choirId }).limit(1).get());
+              authorized = res.data[0].reporterOpenId === openid || choirRes.data?.[0]?.leaderOpenId === openid;
+            }
+          }
+          if (!authorized) fail('LIBRARY_RIGHTS_FORBIDDEN', 'Caller is not authorized to take down this content.');
+          await applyTargetTakedown(
+            targetType,
+            targetId,
+            choirId,
+            typeof reason === 'string' ? reason.slice(0, 128) : 'manual_takedown',
+            targetOwnerOpenId
+          );
+          return { ok: true, targetType, targetId, contentStatus: 'takedown' };
+        }
+
         default:
           fail('LIBRARY_INVALID_ACTION', 'Unknown score library action.');
       }
@@ -320,7 +1546,7 @@ async function main(event) {
   if (!deployedHandler) {
     const cloud = require('wx-server-sdk');
     cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV });
-    deployedHandler = createHandler({ cloud });
+    deployedHandler = createHandler({ cloud, hasInjectedCloud: false });
   }
   return deployedHandler(event);
 }

@@ -1,0 +1,177 @@
+.header {
+    margin: 12rpx 0 20rpx;
+}
+
+.page-title {
+    display: block;
+    font-size: 38rpx;
+    font-weight: 700;
+    color: #7b241c;
+}
+
+.page-sub {
+    display: block;
+    font-size: 24rpx;
+    color: #8c7b72;
+    margin-top: 6rpx;
+}
+
+.card-title {
+    font-size: 30rpx;
+    font-weight: 600;
+    color: #2f2623;
+    display: block;
+    margin-bottom: 12rpx;
+}
+
+.section-sub {
+    font-size: 26rpx;
+    font-weight: 600;
+    color: #7b241c;
+    margin: 24rpx 0 12rpx;
+}
+
+.row-between {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12rpx;
+}
+
+.btn-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10rpx;
+    align-items: center;
+}
+
+.inline-btn {
+    margin: 0;
+}
+
+.choir-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12rpx;
+    margin: 12rpx 0;
+}
+
+.choir-pill {
+    padding: 10rpx 20rpx;
+    border-radius: 18rpx;
+    background: #f5efe9;
+    border: 2rpx solid transparent;
+    font-size: 26rpx;
+    display: flex;
+    align-items: center;
+    gap: 8rpx;
+}
+
+.choir-pill-active {
+    background: #fdf3f1;
+    border-color: #c0392b;
+    color: #982d3d;
+}
+
+.pill-role {
+    font-size: 20rpx;
+    color: #8c7b72;
+}
+
+.invite-box {
+    background: #faf6f2;
+    border-radius: 16rpx;
+    padding: 16rpx 20rpx;
+    margin: 12rpx 0;
+    display: flex;
+    flex-direction: column;
+    gap: 12rpx;
+}
+
+.invite-code {
+    font-size: 30rpx;
+    font-weight: 700;
+    color: #982d3d;
+    letter-spacing: 2rpx;
+}
+
+.score-row,
+.member-row {
+    padding: 16rpx 0;
+    border-bottom: 1rpx solid #eadfd8;
+    display: flex;
+    flex-direction: column;
+    gap: 10rpx;
+}
+
+.member-row {
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.score-title {
+    font-size: 30rpx;
+    font-weight: 600;
+    display: block;
+}
+
+.muted {
+    font-size: 24rpx;
+    color: #8c7b72;
+    display: block;
+    line-height: 1.5;
+}
+
+.switch-row {
+    margin: 12rpx 0 18rpx;
+}
+
+.input,
+.textarea {
+    width: 100%;
+    box-sizing: border-box;
+    border: 2rpx solid #eadfd8;
+    border-radius: 16rpx;
+    padding: 14rpx 18rpx;
+    background: #ffffff;
+    font-size: 28rpx;
+    margin-bottom: 14rpx;
+}
+
+.textarea {
+    height: 140rpx;
+}
+
+.role-strip {
+    margin-bottom: 16rpx;
+}
+
+.leave-btn {
+    margin-top: 20rpx;
+}
+
+.disclosure {
+    display: block;
+    margin-top: 20rpx;
+    font-size: 22rpx;
+    color: #8c7b72;
+    line-height: 1.5;
+}
+
+.notice {
+    font-size: 24rpx;
+    line-height: 1.6;
+    color: #a93226;
+    background: #fdecea;
+    border: 2rpx solid #f5c6cb;
+    border-radius: 16rpx;
+    padding: 16rpx 20rpx;
+    margin-bottom: 18rpx;
+}
+
+.notice-info {
+    color: #1f618d;
+    background: #ebf5fb;
+    border-color: #aed6f1;
+}

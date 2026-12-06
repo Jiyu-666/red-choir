@@ -375,14 +375,41 @@
                 </view>
             </view>
             <view class="drawer-panel" wx:else>
+                <view class="rights-box" wx:if="{{rightsStatusText}}">
+                    <text class="rights-title">{{ui.rightsSectionTitle}}</text>
+                    <text class="rights-status">{{rightsStatusText}}</text>
+                    <view class="rights-actions" wx:if="{{needsRightsConfirm}}">
+                        <button size="mini" class="btn-primary rights-btn" bindtap="handleConfirmExportRights">{{ui.rightsConfirmAction}}</button>
+                        <button size="mini" class="seg-btn rights-btn" bindtap="handleMarkPrivateRehearsal">{{ui.rightsPrivateAction}}</button>
+                    </view>
+                </view>
                 <button class="btn-secondary" bindtap="handleExportPdf" disabled="{{isDraft || exporting || !measureCount || settingsLocked}}">
                     {{exporting ? ui.exportingPdf : ui.exportPdf}}
                 </button>
                 <view class="export-bar" wx:if="{{exportNotice || exportedPdfPath}}">
                     <text class="export-notice">{{exportNotice}}</text>
+                    <text class="rights-recall-note" wx:if="{{exportedPdfPath}}">{{ui.exportRecallNotice}}</text>
                     <view class="export-ops" wx:if="{{exportedPdfPath}}">
-                        <button class="seg-btn" bindtap="handleOpenPdf" disabled="{{isDraft}}">{{ui.openPdf}}</button>
-                        <button class="seg-btn" bindtap="handleSharePdf" disabled="{{isDraft}}">{{ui.sharePdf}}</button>
+                        <button class="seg-btn" bindtap="handleOpenPdf" disabled="{{isDraft || !exportRightsAllowed}}">{{ui.openPdf}}</button>
+                        <button class="seg-btn" bindtap="handleSharePdf" disabled="{{isDraft || !exportRightsAllowed}}">{{ui.sharePdf}}</button>
+                    </view>
+                </view>
+                <view class="errata-ops">
+                    <button class="seg-btn" bindtap="handleOpenSourceErrata" disabled="{{!measureCount}}">{{ui.errataAction}}</button>
+                    <button class="seg-btn" wx:if="{{canReportAbuse}}" bindtap="handleOpenAbuseReport">{{ui.reportAbuseAction}}</button>
+                </view>
+                <view class="notice" wx:if="{{errataNotice}}">{{errataNotice}}</view>
+                <view class="report-sheet" wx:if="{{reportSheetOpen}}">
+                    <text class="rights-title">{{ui.reportTitle}}</text>
+                    <picker mode="selector" range="{{reportReasonOptions}}" range-key="label"
+                        value="{{reportReasonIndex}}" bindchange="handleReportReasonChange">
+                        <view class="report-picker">{{ui.reportReasonLabel}}：{{reportReasonOptions[reportReasonIndex].label}} ▾</view>
+                    </picker>
+                    <textarea class="report-input" value="{{reportDetail}}" maxlength="200"
+                        placeholder="{{ui.reportDetailPlaceholder}}" bindinput="handleReportDetailInput" />
+                    <view class="errata-ops">
+                        <button size="mini" class="btn-primary" bindtap="handleSubmitAbuseReport" disabled="{{reportSubmitting}}">{{ui.reportSubmit}}</button>
+                        <button size="mini" class="seg-btn" bindtap="handleCloseReportSheet" disabled="{{reportSubmitting}}">{{ui.reportCancel}}</button>
                     </view>
                 </view>
 

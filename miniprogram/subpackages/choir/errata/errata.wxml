@@ -1,0 +1,86 @@
+<view class="container" wx:if="{{branding}}">
+    <view class="header">
+        <text class="page-title">{{branding.choir.errata.title}}</text>
+        <text class="page-sub">{{scoreTitle || branding.choir.errata.subtitle}}</text>
+    </view>
+
+    <view class="notice" wx:if="{{notice}}">{{notice}}</view>
+    <view class="notice notice-info" wx:if="{{infoNotice}}">{{infoNotice}}</view>
+
+    <block wx:if="{{tierEnabled}}">
+        <view class="card">
+            <text class="field-label">{{branding.choir.errata.measureLabel}}</text>
+            <input class="input" value="{{measureNumber}}" placeholder="{{branding.choir.errata.measurePlaceholder}}" bindinput="handleMeasureInput" />
+
+            <text class="field-label">{{branding.choir.errata.occurrenceLabel}}</text>
+            <input class="input" type="number" value="{{occurrenceIndex}}" bindinput="handleOccurrenceInput" />
+
+            <text class="field-label">{{branding.choir.errata.partLabel}}</text>
+            <view class="btn-row">
+                <button
+                    wx:for="{{partRoles}}"
+                    wx:key="*this"
+                    size="mini"
+                    class="{{partRole === item ? 'btn-primary inline-btn' : 'btn-secondary inline-btn'}}"
+                    data-role="{{item}}"
+                    bindtap="handlePartRoleTap"
+                >{{item}}</button>
+            </view>
+
+            <text class="field-label">{{branding.choir.errata.issueKindLabel}}</text>
+            <view class="btn-row">
+                <button
+                    wx:for="{{branding.choir.errata.issueKinds}}"
+                    wx:key="code"
+                    size="mini"
+                    class="{{issueKind === item.code ? 'btn-primary inline-btn' : 'btn-secondary inline-btn'}}"
+                    data-code="{{item.code}}"
+                    bindtap="handleIssueKindTap"
+                >{{item.label}}</button>
+            </view>
+
+            <text class="field-label">{{branding.choir.errata.noteLabel}}</text>
+            <textarea
+                class="textarea"
+                maxlength="200"
+                value="{{note}}"
+                placeholder="{{branding.choir.errata.notePlaceholder}}"
+                bindinput="handleNoteInput"
+            />
+            <button class="btn-primary" disabled="{{busy}}" bindtap="handleSubmitErrata">{{branding.choir.errata.submitBtn}}</button>
+        </view>
+
+        <view class="card">
+            <view class="row-between">
+                <text class="card-title">{{branding.choir.errata.listTitle}}</text>
+                <button size="mini" class="btn-secondary inline-btn" disabled="{{busy}}" bindtap="refreshErrata">↻</button>
+            </view>
+            <view wx:if="{{!items.length}}" class="muted">{{branding.choir.errata.emptyList}}</view>
+            <view wx:for="{{items}}" wx:key="errataId" class="errata-row">
+                <view class="row-between">
+                    <text class="errata-head">m.{{item.measureNumber}} · {{item.partRole || '-'}} · {{item.issueKind}}</text>
+                    <text class="badge">{{item.status === 'resolved' ? branding.choir.errata.statusResolved : (item.status === 'dismissed' ? branding.choir.errata.statusDismissed : branding.choir.errata.statusOpen)}}</text>
+                </view>
+                <text wx:if="{{item.note}}" class="muted">{{item.note}}</text>
+                <text wx:if="{{item.resolutionNote}}" class="muted">{{item.resolutionNote}}</text>
+                <view class="btn-row" wx:if="{{isLeader && item.status === 'open'}}">
+                    <input
+                        class="input input-inline"
+                        data-id="{{item.errataId}}"
+                        placeholder="{{branding.choir.errata.resolvePlaceholder}}"
+                        bindinput="handleResolutionNoteInput"
+                    />
+                    <button size="mini" class="btn-primary inline-btn" data-id="{{item.errataId}}" data-status="resolved" disabled="{{busy}}" bindtap="handleResolveErrata">
+                        {{branding.choir.errata.resolveBtn}}
+                    </button>
+                    <button size="mini" class="btn-secondary inline-btn" data-id="{{item.errataId}}" data-status="dismissed" disabled="{{busy}}" bindtap="handleResolveErrata">
+                        {{branding.choir.errata.dismissBtn}}
+                    </button>
+                </view>
+                <button size="mini" class="btn-secondary inline-btn" data-id="{{item.errataId}}" disabled="{{busy}}" bindtap="handleReportErrata">
+                    {{branding.choir.reportAbuseBtn}}
+                </button>
+            </view>
+        </view>
+    </block>
+</view>

@@ -1,12 +1,22 @@
-/** Score library privacy check shared with the independently deployed function. */
+/** Score library privacy and Contract A validation shared with the independently deployed function. */
 const AUDIO_WORD = /(?:^|[^a-z0-9])(?:audio|pcm|recording|recordings|microphone|mic|samples|wav|mp3|m4a|ogg|aac|flac|opus|webm|voicebuffer)(?=$|[^a-z0-9])/i;
 const MEDIA_VALUE = /data\s*:|audio\/|\.(?:wav|mp3|pcm|m4a|silk|ogg|aac|flac|opus|webm)|[A-Za-z0-9+/_-]{192}/i;
 const AUDIO_TAG = /^(?:[\w-]+:)?(?:audio|recording|pcm|microphone|mic|samples|audioBuffer|voiceBuffer|play|listen)$/i;
 const BINARY_XML = /[\0-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/;
 
+const LICENSE_SOURCES = ['public_domain', 'original_cc0', 'user_imported', 'choir_authorized', 'private_rehearsal'];
+const VISIBILITY_SCOPES = ['public_curated', 'private_local', 'choir_only', 'share_readonly'];
+const CONTENT_STATUSES = ['active', 'pending_review', 'rejected', 'revoked', 'takedown'];
+const BACKUP_ALLOWED_LICENSES = new Set(['public_domain', 'original_cc0', 'user_imported']);
+const BACKUP_ALLOWED_VISIBILITIES = new Set(['public_curated', 'private_local']);
+
 function audioForbidden() {
   throw Object.assign(new Error('Score backups cannot contain microphone recordings or audio data.'),
     { code: 'LIBRARY_AUDIO_FORBIDDEN' });
+}
+
+function rightsForbidden(message = 'This score cannot be exported or backed up under its authorization settings.') {
+  throw Object.assign(new Error(message), { code: 'LIBRARY_RIGHTS_FORBIDDEN' });
 }
 
 function assertNoAudioPayload(value) {
@@ -75,7 +85,48 @@ const bindingRequired = { role: oneOf(...roles), partId: name, staff: positiveIn
 const choices = arrayOf((choice) => fields(choice, { measure: whole, entry: whole, noteIndex: whole, signature: string(8192) }));
 const reviewRequired = { id: string(256), kind, resolved: boolean };
 const reviewOptional = { page: whole, partId: name, measure: whole, measureIndex: whole, beat: Number.isFinite,
-  entry: whole, markIndex: whole, message: string(300) };
+  entry: whole, markIndex: whole, message: string(300), severity: oneOf('review', 'soft'), dismissed: boolean };
+
+const rightsFields = {
+  licenseSource: oneOf(...LICENSE_SOURCES),
+  visibility: oneOf(...VISIBILITY_SCOPES),
+  allowForwardAndBackup: boolean,
+  allowVectorPdfExport: boolean,
+  choirId: (value) => value === null || localIdOf(value),
+  ownerOpenId: (value) => value === null || localIdOf(value),
+  contentStatus: oneOf(...CONTENT_STATUSES),
+};
+
+function validateRightsMetadata(rights, { requireCore = true } = {}) {
+  if (requireCore) {
+    const { choirId, ownerOpenId, ...required } = rightsFields;
+    return fields(rights, required, { choirId, ownerOpenId });
+  }
+  return fields(rights, {}, rightsFields);
+}
+
+function assertRightsForBackup(value) {
+  if (!value || typeof value !== 'object') rightsForbidden('Missing score rights metadata.');
+  for (const [key, check] of Object.entries(rightsFields)) {
+    if (Object.prototype.hasOwnProperty.call(value, key) && !check(value[key])) invalid(key);
+  }
+  if (value.contentStatus !== 'active') {
+    rightsForbidden('Score rights are not active for cloud backup.');
+  }
+  if (!BACKUP_ALLOWED_LICENSES.has(value.licenseSource)) {
+    rightsForbidden('This license source does not permit personal cloud backup.');
+  }
+  if (!BACKUP_ALLOWED_VISIBILITIES.has(value.visibility)) {
+    rightsForbidden('This visibility scope does not permit personal cloud backup.');
+  }
+  if (value.allowForwardAndBackup !== true) {
+    rightsForbidden('Cloud backup requires explicit owner forward/backup authorization.');
+  }
+  if (value.choirId !== undefined && value.choirId !== null) {
+    rightsForbidden('Choir-scoped scores cannot be backed up into personal storage.');
+  }
+  return true;
+}
 
 function validateMapping(mapping) {
   return fields(mapping, { revision: revisionOf, bindings: arrayOf((binding) => fields(binding, bindingRequired,
@@ -89,7 +140,7 @@ const reviewFields = { mapping: (value) => value === null || validateMapping(val
 function validateBackup(value) {
   assertNoAudioPayload(value);
   fields(value, { localId: localIdOf, title: (title) => string(256)(title) && !!title.trim(), revision: revisionOf }, {
-    ...reviewFields, source: oneOf('omr', 'musicxml', 'dolcechoir'), xmlInline: (xml) => typeof xml === 'string',
+    ...reviewFields, ...rightsFields, source: oneOf('omr', 'musicxml', 'dolcechoir'), xmlInline: (xml) => typeof xml === 'string',
     xmlFileID: string(512),
   });
   if (('xmlInline' in value) === ('xmlFileID' in value)) invalid('xmlInline/xmlFileID');
@@ -188,5 +239,9 @@ function validateCuratedReview(record, doc, projectChoir) {
   if (!projection.doc || projection.issues.length) invalid('curated projection');
 }
 
-module.exports = { assertNoAudioPayload, fields, revisionOf, localIdOf, validateBackup, reviewFields,
-  mappingToWire, mappingFromWire, reviewItemToWire, readLibraryXml, validateCuratedReview, audioForbidden };
+module.exports = {
+  LICENSE_SOURCES, VISIBILITY_SCOPES, CONTENT_STATUSES,
+  assertNoAudioPayload, fields, revisionOf, localIdOf, validateBackup, reviewFields,
+  rightsFields, validateRightsMetadata, assertRightsForBackup, rightsForbidden,
+  mappingToWire, mappingFromWire, reviewItemToWire, readLibraryXml, validateCuratedReview, audioForbidden,
+};

@@ -34,8 +34,19 @@ function saveDMajorFixture() {
       + '</measure></part>').join('') + '</score-partwise>';
   const model = songFromMusicXml(xml);
   model.meta.pianoPartIds = ['Pno'];
-  putSong(confirmMapping(model, parts.slice(0, 4).map(([role]) =>
-    ({ role, partId: role, voice: 1, staff: 1, name: role, confirmed: true }))));
+  const mapped = confirmMapping(model, parts.slice(0, 4).map(([role]) =>
+    ({ role, partId: role, voice: 1, staff: 1, name: role, confirmed: true })));
+  putSong({
+    ...mapped,
+    rights: {
+      licenseSource: 'user_imported',
+      visibility: 'private_local',
+      allowForwardAndBackup: true,
+      allowVectorPdfExport: true,
+      contentStatus: 'active',
+      rightsConfirmedByUser: true,
+    },
+  });
   return model.id;
 }
 
@@ -368,7 +379,18 @@ test('export rechecks stored draft and every view option immediately before writ
     const host = createWxHost();
     try {
       host.bootApp();
-      const song = { ...getDemoSongById(songId), id: 'imp-milestone2-export-race' };
+      const song = {
+        ...getDemoSongById(songId),
+        id: 'imp-milestone2-export-race',
+        rights: {
+          licenseSource: 'user_imported',
+          visibility: 'private_local',
+          allowForwardAndBackup: true,
+          allowVectorPdfExport: true,
+          contentStatus: 'active',
+          rightsConfirmedByUser: true,
+        },
+      };
       putSong(song);
       const page = host.loadPage('subpackages/score/workbench/workbench.js', { query: { songId: song.id } });
       assert.equal(page.data.isDraft, false);

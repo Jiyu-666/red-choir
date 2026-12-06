@@ -359,7 +359,18 @@ test('opening and sharing a cached PDF fails closed if songstore cannot reread t
   try {
     host.bootApp();
     const demo = getDemoSongById('demo-jasmine-flower');
-    const confirmed = { ...demo, id: 'imp-confirmed' };
+    const confirmed = {
+      ...demo,
+      id: 'imp-confirmed',
+      rights: {
+        licenseSource: 'user_imported',
+        visibility: 'private_local',
+        allowForwardAndBackup: true,
+        allowVectorPdfExport: true,
+        contentStatus: 'active',
+        rightsConfirmedByUser: true,
+      },
+    };
     putSong(confirmed);
     const page = host.loadPage('subpackages/score/workbench/workbench.js', { query: { songId: confirmed.id } });
     assert.equal(page.data.isDraft, false);

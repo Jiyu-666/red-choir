@@ -3,7 +3,14 @@
     "curated_scores": { "read": false, "write": false },
     "user_scores": { "read": "doc._openid == auth.openid", "write": false },
     "user_score_uploads": { "read": false, "write": false },
-    "omr_jobs": { "read": false, "write": false }
+    "omr_jobs": { "read": false, "write": false },
+    "choirs": { "read": false, "write": false },
+    "choir_members": { "read": false, "write": false },
+    "choir_scores": { "read": false, "write": false },
+    "share_tokens": { "read": false, "write": false },
+    "share_snapshots": { "read": false, "write": false },
+    "errata_inbox": { "read": false, "write": false },
+    "abuse_reports": { "read": false, "write": false }
   },
   "storage": {
     "read": "auth != null && (/^user-scores\\//.test(resource.path) || /^omr-tmp\\//.test(resource.path)) && resource.openid == auth.openid",

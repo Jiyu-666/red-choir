@@ -1,6 +1,70 @@
-<view class="container landing" wx:if="{{message}}">
-    <view class="card">
+<view class="container landing" wx:if="{{branding}}">
+    <view class="card" wx:if="{{mode === 'invite'}}">
+        <view class="landing-title">{{branding.shareLanding.inviteTitle}}</view>
+        <view class="landing-hint">{{branding.shareLanding.inviteHint}}</view>
+        <view class="landing-field">
+            <text class="field-label">{{branding.shareLanding.inviteCodeLabel}}</text>
+            <text class="code-pill">{{inviteCode}}</text>
+        </view>
+        <view class="landing-field">
+            <text class="field-label">{{branding.shareLanding.partRoleLabel}}</text>
+            <view class="role-row">
+                <button
+                    wx:for="{{partRoles}}"
+                    wx:key="*this"
+                    size="mini"
+                    class="{{partRole === item ? 'btn-primary role-btn' : 'btn-secondary role-btn'}}"
+                    data-role="{{item}}"
+                    bindtap="handlePartRoleTap"
+                >{{item}}</button>
+            </view>
+        </view>
+        <view class="landing-field">
+            <text class="field-label">{{branding.shareLanding.aliasLabel}}</text>
+            <input
+                class="landing-input"
+                maxlength="16"
+                value="{{alias}}"
+                placeholder="{{branding.shareLanding.aliasPlaceholder}}"
+                bindinput="handleAliasInput"
+            />
+        </view>
+        <view class="landing-message" wx:if="{{message}}">{{message}}</view>
+        <button class="btn-primary" disabled="{{busy}}" bindtap="handleJoinChoir">{{branding.shareLanding.joinButton}}</button>
+        <button class="btn-secondary landing-secondary" bindtap="handleLibrary">{{libraryButton}}</button>
+    </view>
+
+    <view class="card" wx:elif="{{message}}">
         <view class="landing-message">{{message}}</view>
         <button class="btn-primary" bindtap="handleLibrary">{{libraryButton}}</button>
+    </view>
+
+    <view class="report-wrap" wx:if="{{canReport}}">
+        <button size="mini" class="btn-secondary" bindtap="handleToggleReport">{{branding.shareLanding.reportButton}}</button>
+        <view class="report-message" wx:if="{{reportMessage}}">{{reportMessage}}</view>
+        <view class="card report-card" wx:if="{{reportOpen}}">
+            <view class="landing-title">{{choirText.reportTitle}}</view>
+            <view class="role-row">
+                <button
+                    wx:for="{{choirText.reportReasons}}"
+                    wx:key="code"
+                    size="mini"
+                    class="{{reportReason === item.code ? 'btn-primary role-btn' : 'btn-secondary role-btn'}}"
+                    data-code="{{item.code}}"
+                    bindtap="handleReportReasonTap"
+                >{{item.label}}</button>
+            </view>
+            <textarea
+                class="landing-textarea"
+                maxlength="500"
+                value="{{reportDetail}}"
+                placeholder="{{choirText.reportDetailPlaceholder}}"
+                bindinput="handleReportDetailInput"
+            />
+            <view class="role-row">
+                <button size="mini" class="btn-primary" disabled="{{busy}}" bindtap="handleSubmitReport">{{choirText.reportSubmitBtn}}</button>
+                <button size="mini" class="btn-secondary" bindtap="handleToggleReport">{{choirText.reportCancelBtn}}</button>
+            </view>
+        </view>
     </view>
 </view>

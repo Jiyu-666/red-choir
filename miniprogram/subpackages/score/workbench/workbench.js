@@ -18,10 +18,17 @@ const { renderVisible, renderVisibleFull, findHitNoteTarget, findHitMeasureTarge
 const {
   clampScrollTop, visibleMeasureNumberAt, clampPan, createGestureArbitrator, createScrollViewSync, resolveCanvasTapPoint, queryCanvasTapRect,
 } = require('../utils/scorebrowse.js');
-const { getSong, putSong } = require('../../../utils/songstore.js');
+const {
+  getSong,
+  putSong,
+  normalizeSongRights,
+  confirmSongRights,
+  checkSongExportRights,
+} = require('../../../utils/songstore.js');
+const { CLOUD_ENV_ID, ENABLE_CHOIR_WORKSPACE } = require('../../../utils/cloud-config.js');
 const { sha256Text } = require('../../../utils/sha256.js');
 const { getOmr, savePageTempImage, cleanupPageTempImages, unresolvedItemsOf } = require('../../../utils/omrstore.js');
-const { exportScorePdf } = require('../utils/scorepdf.js');
+const { assertPdfExportRights, exportScorePdf } = require('../utils/scorepdf.js');
 
 const { getModule, loadModule, getPracticeModules, loadPracticeModules,
   WorkbenchAudioBridge, WorkbenchScoringBridge } = require('./bridges.js');
@@ -2374,6 +2381,53 @@ const ZH_UI = {
   backToPlayingPrefix: '回到第 ',
   backToPlayingSuffix: ' 小节',
   previewFallback: '钢琴采样无法播放，正在使用合成音试听。',
+  exportRightsUnconfirmed: '导出前请先在下方确认作者或已获授权，或设为仅个人离线练习。',
+  exportPrivateRehearsalBlocked: '此曲谱为仅个人离线练习谱，禁止转发、云备份与导出 PDF。',
+  exportRightsRevoked: '曲谱权限已撤销或内容已下架，无法导出 PDF。',
+  exportRightsVersionConflict: '云端曲谱版本已更新，请重新打开曲谱后再导出 PDF。',
+  exportShareExpired: '分享链接已过期或已失效，无法导出 PDF。',
+  exportVerifyOffline: '需要联网核验云端授权状态后才可导出 PDF，请检查网络后重试。',
+  exportRightsBlocked: '当前曲谱权限不允许导出 PDF。',
+  exportRecallNotice: '提示：已保存到本地设备的 PDF 文件无法从云端远程撤回。',
+  rightsSectionTitle: '授权与导出权限',
+  rightsConfirmAction: '我是这首导入曲谱的作者或已获授权，允许导出 PDF / 云备份',
+  rightsPrivateAction: '仅个人离线练习（禁止转发与导出）',
+  rightsConfirmedNotice: '已确认作者/授权，现已开放导出 PDF 与个人云备份。',
+  rightsPrivateNotice: '已锁定为仅个人离线练习，禁止云备份、转发与导出 PDF。',
+  rightsActionBlocked: '当前曲谱权限由来源锁定，无法在本地更改。',
+  rightsStatusUserUnconfirmed: '未确认授权：请先确认作者/授权，或保持仅个人离线练习',
+  rightsStatusUserConfirmed: '已确认本人/已获授权（可导出 PDF 与个人云备份）',
+  rightsStatusPrivateRehearsal: '仅个人离线练习（权限已锁定：禁止转发、云备份与导出 PDF）',
+  rightsStatusChoirAllowed: '合唱团授权曲谱（权限锁定；联网核验有效后可导出 PDF）',
+  rightsStatusChoirLocked: '合唱团授权曲谱（权限锁定：未开放导出 PDF）',
+  rightsStatusShareAllowed: '单曲分享只读（权限锁定；联网核验有效后可导出 PDF）',
+  rightsStatusShareLocked: '单曲分享只读（权限锁定：禁止转发与导出 PDF）',
+  rightsStatusPublicCurated: '内置公版/开源曲谱（可离线导出 PDF）',
+  rightsStatusRevoked: '曲谱权限已失效或已下架（禁止导出与转发）',
+  errataAction: '反馈/纠错',
+  errataChoirDisabled: '当前模式未开启合唱团勘误箱。',
+  errataPageUnavailable: '暂时无法打开合唱团纠错页。',
+  errataLocalMicroEdit: '已打开本地识谱微调，请核对并保存后重新确认。',
+  errataLocalMapping: '已打开本地声部与重校页，可重新检查并确认谱面。',
+  errataCuratedGuidance: '官方精选公版谱：可在下方提交谱面反馈或举报违规问题。',
+  errataShareGuidance: '他人分享只读谱：谱面错漏请联系分享者重新发送；若涉侵权或违规，可立即提交举报。',
+  reportAbuseAction: '举报违规内容',
+  reportTitle: '反馈与违规举报',
+  reportReasonLabel: '问题类型',
+  reportDetailPlaceholder: '选填：说明小节位置或具体问题（最多 200 字）',
+  reportSubmit: '提交',
+  reportCancel: '取消',
+  reportSubmitted: '已收到反馈，感谢协助维护曲库安全。',
+  reportOffline: '当前无法连接云端，请联网后再提交举报。',
+  reportFailed: '提交失败：',
+  reportReasons: [
+    { code: 'copyright', label: '版权或授权问题' },
+    { code: 'illegal', label: '违法违规内容' },
+    { code: 'harassment', label: '骚扰或不当言论' },
+    { code: 'pornography', label: '低俗不良信息' },
+    { code: 'spam', label: '垃圾广告或误导' },
+    { code: 'other', label: '其他谱面或内容问题' },
+  ],
 };
 
 const EN_UI = {
@@ -2418,6 +2472,53 @@ const EN_UI = {
   backToPlayingPrefix: 'Back to m.',
   backToPlayingSuffix: '',
   previewFallback: 'Piano samples are unavailable. Playing synthesized preview tones.',
+  exportRightsUnconfirmed: 'Confirm authorship/permission below before exporting a PDF, or keep it personal offline only.',
+  exportPrivateRehearsalBlocked: 'This score is marked personal offline rehearsal only and cannot be exported or shared.',
+  exportRightsRevoked: 'Score access was revoked or taken down. PDF export is disabled.',
+  exportRightsVersionConflict: 'This score was updated on the server. Reopen it before exporting.',
+  exportShareExpired: 'This share link has expired or is no longer active.',
+  exportVerifyOffline: 'An online license check is required before exporting this cloud score. Reconnect and try again.',
+  exportRightsBlocked: 'PDF export is not permitted for this score.',
+  exportRecallNotice: 'Note: PDF files already saved on your device cannot be remotely recalled.',
+  rightsSectionTitle: 'Rights & Export Permission',
+  rightsConfirmAction: 'I am the author or authorized to export PDF / cloud backup',
+  rightsPrivateAction: 'Personal offline rehearsal only (no share or export)',
+  rightsConfirmedNotice: 'Rights confirmed. PDF export and personal cloud backup are now enabled.',
+  rightsPrivateNotice: 'Locked as personal offline rehearsal only. Export and sharing are disabled.',
+  rightsActionBlocked: 'Permissions for this score are locked by its source.',
+  rightsStatusUserUnconfirmed: 'Unconfirmed: confirm authorship/authorization below or keep offline rehearsal only',
+  rightsStatusUserConfirmed: 'Confirmed by owner (PDF export and personal cloud backup enabled)',
+  rightsStatusPrivateRehearsal: 'Personal offline rehearsal only (locked: no share, backup, or PDF export)',
+  rightsStatusChoirAllowed: 'Choir-authorized score (locked; requires live check before PDF export)',
+  rightsStatusChoirLocked: 'Choir-authorized score (locked: PDF export disabled)',
+  rightsStatusShareAllowed: 'Shared read-only score (locked; requires live check before PDF export)',
+  rightsStatusShareLocked: 'Shared read-only score (locked: share and PDF export disabled)',
+  rightsStatusPublicCurated: 'Public-domain / open-source score (offline PDF export enabled)',
+  rightsStatusRevoked: 'Rights revoked or taken down (export and sharing disabled)',
+  errataAction: 'Feedback / Errata',
+  errataChoirDisabled: 'Choir errata inbox is not enabled in this mode.',
+  errataPageUnavailable: 'Could not open the choir errata page.',
+  errataLocalMicroEdit: 'Opened local score proofing. Review and confirm when ready.',
+  errataLocalMapping: 'Opened local voice-part proofing page.',
+  errataCuratedGuidance: 'Curated public score: submit feedback or report an issue below.',
+  errataShareGuidance: 'Shared read-only score: ask the sender to fix score errors, or report violations below.',
+  reportAbuseAction: 'Report violation',
+  reportTitle: 'Feedback / Abuse Report',
+  reportReasonLabel: 'Category',
+  reportDetailPlaceholder: 'Optional: describe the measure or issue (max 200 chars)',
+  reportSubmit: 'Submit',
+  reportCancel: 'Cancel',
+  reportSubmitted: 'Report submitted. Thank you.',
+  reportOffline: 'Unable to reach cloud service. Please reconnect and try again.',
+  reportFailed: 'Submission failed: ',
+  reportReasons: [
+    { code: 'copyright', label: 'Copyright / authorization' },
+    { code: 'illegal', label: 'Illegal content' },
+    { code: 'harassment', label: 'Harassment' },
+    { code: 'pornography', label: 'Inappropriate content' },
+    { code: 'spam', label: 'Spam or misleading' },
+    { code: 'other', label: 'Other issue' },
+  ],
 };
 
 function isEnglishBranding(branding) {
@@ -2521,6 +2622,18 @@ Page({
     exporting: false,
     exportedPdfPath: '',
     exportNotice: '',
+    rights: null,
+    needsRightsConfirm: false,
+    rightsLocked: true,
+    exportRightsAllowed: false,
+    rightsStatusText: '',
+    canReportAbuse: false,
+    reportSheetOpen: false,
+    reportReasonOptions: ZH_UI.reportReasons,
+    reportReasonIndex: 0,
+    reportDetail: '',
+    reportSubmitting: false,
+    errataNotice: '',
     isDraft: false,
     draftCount: 0,
     uncertainMeasureCount: 0,
@@ -2682,8 +2795,10 @@ Page({
       mixMode: MIX_MODES.includes(opts.mixMode) && (opts.mixMode !== 'piano' || data.hasPiano) ? opts.mixMode : data.choirReady ? 'lead' : 'full',
       mixOptions: ['Solo', 'Lead', 'Full', 'Piano'].map((key, i) => ({ mode: MIX_MODES[i], label: ui['mix' + key] })),
       startMeasureNumber: data.measureNumbers[0] || '1',
+      reportReasonOptions: ui.reportReasons || ZH_UI.reportReasons,
     });
     this.setData({ mixChannels: this.presetMixChannels() });
+    this.refreshRightsState(this.getCurrentScoreModel());
 
     this.refreshBookmarks();
     if (this.data.mode === 'practice') return;
@@ -3389,6 +3504,7 @@ Page({
     const { ui } = this.data;
     this.setData({ isDraft, exportedPdfPath: '', exportNotice: '' });
     this.lastExportedPdfPath = '';
+    this.refreshRightsState(result.model, isDraft);
     this.updateMicroReview(result.model);
     this.setData({ microNotice: result.unlockedExport ? ui.microUnlocked
       : result.remainingCount ? '' : this.data.canQuickConfirm ? ui.microDone : ui.microNeedsMapping });
@@ -3975,10 +4091,166 @@ Page({
     this.referenceEngine?.close();
   },
 
+  getCurrentScoreModel() {
+    try {
+      return loadScoreRecord(this.data.songId);
+    } catch (_) {
+      return null;
+    }
+  },
+
+  resolveCloudLibrary() {
+    if (this.cloudLibrary) return this.cloudLibrary;
+    try {
+      return require('../../../utils/cloud-library.js');
+    } catch (_) {
+      return null;
+    }
+  },
+
+  exportOriginOf(model, rights) {
+    const r = rights || normalizeSongRights(model);
+    if (r.licenseSource === 'choir_authorized' || r.visibility === 'choir_only' || r.choirId || model?.meta?.choirId) {
+      return 'choir_authorized';
+    }
+    if (r.visibility === 'share_readonly' || model?.shareToken || model?.cloud?.shareToken || model?.meta?.shareToken) {
+      return 'share_readonly';
+    }
+    if (r.visibility === 'public_curated' || r.licenseSource === 'public_domain' || r.licenseSource === 'original_cc0') {
+      return 'curated_scores';
+    }
+    if (r.ownerOpenId || model?.cloudBacked === true || model?.meta?.cloudBacked === true ||
+        model?.meta?.cloudLocalId || model?.cloud?.origin === 'user_scores' || model?.cloud?.localId) {
+      return 'user_scores';
+    }
+    return 'private_local';
+  },
+
+  isCloudLinkedModel(model, rights) {
+    if (!model) return false;
+    const origin = this.exportOriginOf(model, rights);
+    return origin === 'choir_authorized' || origin === 'share_readonly' || origin === 'user_scores';
+  },
+
+  rightsStatusLabel(rights, ui) {
+    if (!rights) return '';
+    if (rights.contentStatus !== 'active') return ui.rightsStatusRevoked || ZH_UI.rightsStatusRevoked;
+    if (rights.licenseSource === 'private_rehearsal') return ui.rightsStatusPrivateRehearsal || ZH_UI.rightsStatusPrivateRehearsal;
+    if (rights.licenseSource === 'choir_authorized' || rights.visibility === 'choir_only') {
+      return rights.allowVectorPdfExport ? (ui.rightsStatusChoirAllowed || ZH_UI.rightsStatusChoirAllowed)
+        : (ui.rightsStatusChoirLocked || ZH_UI.rightsStatusChoirLocked);
+    }
+    if (rights.visibility === 'share_readonly') {
+      return rights.allowVectorPdfExport ? (ui.rightsStatusShareAllowed || ZH_UI.rightsStatusShareAllowed)
+        : (ui.rightsStatusShareLocked || ZH_UI.rightsStatusShareLocked);
+    }
+    if (rights.visibility === 'public_curated' || rights.licenseSource === 'public_domain' || rights.licenseSource === 'original_cc0') {
+      return ui.rightsStatusPublicCurated || ZH_UI.rightsStatusPublicCurated;
+    }
+    return rights.allowVectorPdfExport
+      ? (ui.rightsStatusUserConfirmed || ZH_UI.rightsStatusUserConfirmed)
+      : (ui.rightsStatusUserUnconfirmed || ZH_UI.rightsStatusUserUnconfirmed);
+  },
+
+  refreshRightsState(model, isDraftOverride) {
+    const ui = this.data.ui || ZH_UI;
+    const target = model || this.getCurrentScoreModel() || { id: this.data.songId };
+    const rights = normalizeSongRights(target);
+    const localCheck = checkSongExportRights(target);
+    const isDraft = isDraftOverride !== undefined ? isDraftOverride : this.data.isDraft;
+    const isEditableUserImport = !isDraft &&
+      rights.licenseSource === 'user_imported' &&
+      rights.visibility === 'private_local' &&
+      rights.contentStatus === 'active';
+    const needsRightsConfirm = isEditableUserImport && rights.allowVectorPdfExport !== true;
+    const rightsLocked = !isEditableUserImport;
+    const canReportAbuse = rights.licenseSource === 'choir_authorized' ||
+      rights.visibility === 'choir_only' ||
+      rights.visibility === 'share_readonly' ||
+      rights.visibility === 'public_curated';
+    this.currentRights = rights;
+    this.setData({
+      rights,
+      needsRightsConfirm,
+      rightsLocked,
+      exportRightsAllowed: localCheck.allowed === true,
+      rightsStatusText: this.rightsStatusLabel(rights, ui),
+      canReportAbuse,
+    });
+    return { rights, localCheck };
+  },
+
+  mapExportErrorNotice(err, ui = this.data.ui || ZH_UI) {
+    const code = err && err.code;
+    if (code === 'SCORE_PDF_NO_FS') return ui.exportNoFs || err.message;
+    if (code === 'EXPORT_RIGHTS_UNCONFIRMED') return ui.exportRightsUnconfirmed || err.message;
+    if (code === 'PRIVATE_REHEARSAL_BLOCKED') return ui.exportPrivateRehearsalBlocked || err.message;
+    if (code === 'RIGHTS_REVOKED' || code === 'LIBRARY_RIGHTS_REVOKED') return ui.exportRightsRevoked || err.message;
+    if (code === 'LIBRARY_VERSION_CONFLICT') return ui.exportRightsVersionConflict || err.message;
+    if (code === 'LIBRARY_SHARE_EXPIRED') return ui.exportShareExpired || err.message;
+    if (code === 'LIBRARY_UNAVAILABLE' || code === 'LIBRARY_EXPORT_OFFLINE_DENIED') return ui.exportVerifyOffline || err.message;
+    if (code === 'LIBRARY_RIGHTS_FORBIDDEN' || code === 'LIBRARY_TIER_DISABLED' || code === 'EXPORT_RIGHTS_BLOCKED') {
+      return ui.exportRightsBlocked || err.message;
+    }
+    return (ui.exportFailed || '') + (err ? err.message || String(err) : '');
+  },
+
+  async verifyExportRightsForModel(model) {
+    assertPdfExportRights(model, checkSongExportRights);
+    const rights = normalizeSongRights(model);
+    const cloudLib = this.resolveCloudLibrary();
+    const cloudLinked = this.isCloudLinkedModel(model, rights);
+    if (cloudLib && typeof cloudLib.verifyModelExportRights === 'function') {
+      return await cloudLib.verifyModelExportRights(model);
+    }
+    if (!cloudLinked) {
+      return { ok: true, origin: this.exportOriginOf(model, rights) };
+    }
+    const cloud = typeof wx !== 'undefined' && wx.cloud;
+    if (!cloud || typeof cloud.callFunction !== 'function') {
+      throw Object.assign(new Error('Cloud export rights verification unavailable offline'), { code: 'LIBRARY_UNAVAILABLE' });
+    }
+    const origin = this.exportOriginOf(model, rights);
+    const payload = { action: 'verifyExportRights', origin };
+    if (origin === 'choir_authorized') {
+      payload.choirId = rights.choirId || model.meta?.choirId;
+      payload.scoreId = model.scoreId || model.cloud?.scoreId || model.meta?.cloudScoreId || model.id;
+      payload.revision = model.revision;
+    } else if (origin === 'share_readonly') {
+      payload.shareToken = model.shareToken || model.cloud?.shareToken || model.meta?.shareToken || '';
+    } else if (origin === 'user_scores') {
+      payload.localId = model.cloud?.localId || model.meta?.cloudLocalId || model.localId || model.id;
+    }
+    try {
+      if (typeof cloud.init === 'function' && !this._cloudInitialized) {
+        await Promise.resolve(cloud.init({ env: CLOUD_ENV_ID, traceUser: true }));
+        this._cloudInitialized = true;
+      }
+      const res = await cloud.callFunction({
+        name: 'score-library',
+        data: payload,
+        config: { env: CLOUD_ENV_ID },
+      });
+      const result = res && res.result;
+      if (!result || result.ok !== true) {
+        throw Object.assign(new Error(result?.message || 'Export rights verification failed'), {
+          code: result?.code || 'LIBRARY_RIGHTS_REVOKED',
+        });
+      }
+      return result;
+    } catch (err) {
+      this._cloudInitialized = false;
+      if (err && err.code) throw err;
+      throw Object.assign(new Error(err?.message || 'Cloud export rights verification failed'), {
+        code: 'LIBRARY_UNAVAILABLE',
+      });
+    }
+  },
+
   blockDraftPdf() {
     const ui = this.data.ui || ZH_UI;
-    if (this.data.isDraft !== false || this.fullSource?.isDraft || this.fullSource?.choirReady === false) {
-      this.setData({ exportNotice: ui.draftExportBlocked });
+    if (this.data.isDraft !== false || this.fullSource?.isDraft || this.fullSource?.choirReady === false || !this.data.measureCount) {
+      this.setData({ exportNotice: !this.data.measureCount ? (ui.empty || ui.draftExportBlocked) : ui.draftExportBlocked });
       return true;
     }
     try {
@@ -4007,6 +4279,20 @@ Page({
       this.setData({ exportNotice: (ui.exportFailed || '') + (ui.pendingMapping || '无法读取谱面') });
       return null;
     }
+    const model = this.getCurrentScoreModel();
+    if (!model) {
+      this.setData({ exportNotice: (ui.exportFailed || '') + (ui.scoreUnavailable || '') });
+      return null;
+    }
+    this.refreshRightsState(model);
+    try {
+      assertPdfExportRights(model, checkSongExportRights);
+    } catch (err) {
+      this.lastExportedPdfPath = '';
+      this.setData({ exportedPdfPath: '', exportNotice: this.mapExportErrorNotice(err, ui) });
+      return null;
+    }
+
     this.setData({ exporting: true, exportNotice: ui.exportingPdf || '正在生成 PDF…' });
     const version = this.pdfViewVersion;
     const { solfegeMode, displayScope, showPiano, partScope } = this.data;
@@ -4015,8 +4301,16 @@ Page({
       showPiano === this.data.showPiano && partScope === this.data.partScope;
     let blockedBeforeWrite = false;
     try {
+      if (this.isCloudLinkedModel(model) || this.cloudLibrary) {
+        await this.verifyExportRightsForModel(model);
+        if (!isCurrentView() || this.blockDraftPdf()) {
+          this.setData({ exporting: false });
+          return null;
+        }
+      }
       const res = await exportScorePdf(this.fullSource, {
         ...this.scoreViewOptions(),
+        model,
         saveToFile: true,
         beforeWrite: () => {
           if (!isCurrentView()) return false;
@@ -4048,45 +4342,271 @@ Page({
         this.setData({ exporting: false, exportNotice: '' });
         return null;
       }
-      const msg = err && err.code === 'SCORE_PDF_NO_FS'
-        ? (ui.exportNoFs || err.message)
-        : (ui.exportFailed || '') + (err ? err.message || String(err) : '');
-      this.setData({ exporting: false, exportNotice: msg });
+      if (err && (err.code === 'LIBRARY_RIGHTS_REVOKED' || err.code === 'LIBRARY_SHARE_EXPIRED' ||
+          err.code === 'LIBRARY_VERSION_CONFLICT' || err.code === 'LIBRARY_UNAVAILABLE' || err.code === 'LIBRARY_EXPORT_OFFLINE_DENIED' ||
+          err.code === 'LIBRARY_RIGHTS_FORBIDDEN' || err.code === 'PRIVATE_REHEARSAL_BLOCKED' ||
+          err.code === 'RIGHTS_REVOKED' || err.code === 'EXPORT_RIGHTS_UNCONFIRMED')) {
+        this.lastExportedPdfPath = '';
+        this.setData({ exportedPdfPath: '' });
+      }
+      this.setData({ exporting: false, exportNotice: this.mapExportErrorNotice(err, ui) });
       return null;
     }
   },
 
   handleOpenPdf() {
-    if (this.blockDraftPdf()) return;
+    if (this.blockDraftPdf()) return null;
     const ui = this.data.ui || ZH_UI;
     const filePath = this.lastExportedPdfPath || this.data.exportedPdfPath;
-    if (!filePath) return;
-    if (typeof wx !== 'undefined' && typeof wx.openDocument === 'function') {
-      wx.openDocument({
-        filePath,
-        fileType: 'pdf',
-        showMenu: true,
-        success: () => { this.setData({ exportNotice: ui.exportOpened || filePath }); },
-        fail: (err) => { this.setData({ exportNotice: (ui.exportFailed || '') + (err && err.errMsg ? err.errMsg : '') }); },
-      });
-    } else {
-      this.setData({ exportNotice: `${ui.exportSuccess || ''}${filePath}` });
+    if (!filePath) return null;
+    const model = this.getCurrentScoreModel();
+    if (!model) return null;
+    try {
+      assertPdfExportRights(model, checkSongExportRights);
+    } catch (err) {
+      this.lastExportedPdfPath = '';
+      this.setData({ exportedPdfPath: '', exportNotice: this.mapExportErrorNotice(err, ui) });
+      return null;
     }
+    const runOpen = () => {
+      if (typeof wx !== 'undefined' && typeof wx.openDocument === 'function') {
+        wx.openDocument({
+          filePath,
+          fileType: 'pdf',
+          showMenu: true,
+          success: () => { this.setData({ exportNotice: ui.exportOpened || filePath }); },
+          fail: (err) => { this.setData({ exportNotice: (ui.exportFailed || '') + (err && err.errMsg ? err.errMsg : '') }); },
+        });
+      } else {
+        this.setData({ exportNotice: `${ui.exportSuccess || ''}${filePath}` });
+      }
+    };
+    if (this.isCloudLinkedModel(model)) {
+      return this.verifyExportRightsForModel(model).then(() => {
+        runOpen();
+        return true;
+      }).catch((err) => {
+        this.lastExportedPdfPath = '';
+        this.setData({ exportedPdfPath: '', exportNotice: this.mapExportErrorNotice(err, ui) });
+        return null;
+      });
+    }
+    runOpen();
+    return true;
   },
 
   handleSharePdf() {
-    if (this.blockDraftPdf()) return;
+    if (this.blockDraftPdf()) return null;
     const ui = this.data.ui || ZH_UI;
     const filePath = this.lastExportedPdfPath || this.data.exportedPdfPath;
-    if (!filePath) return;
-    if (typeof wx !== 'undefined' && typeof wx.shareFileMessage === 'function') {
-      wx.shareFileMessage({
-        filePath,
-        success: () => { this.setData({ exportNotice: ui.exportShared || filePath }); },
-        fail: (err) => { this.setData({ exportNotice: (ui.exportFailed || '') + (err && err.errMsg ? err.errMsg : '') }); },
+    if (!filePath) return null;
+    const model = this.getCurrentScoreModel();
+    if (!model) return null;
+    try {
+      assertPdfExportRights(model, checkSongExportRights);
+    } catch (err) {
+      this.lastExportedPdfPath = '';
+      this.setData({ exportedPdfPath: '', exportNotice: this.mapExportErrorNotice(err, ui) });
+      return null;
+    }
+    const runShare = () => {
+      if (typeof wx !== 'undefined' && typeof wx.shareFileMessage === 'function') {
+        wx.shareFileMessage({
+          filePath,
+          success: () => { this.setData({ exportNotice: ui.exportShared || filePath }); },
+          fail: (err) => { this.setData({ exportNotice: (ui.exportFailed || '') + (err && err.errMsg ? err.errMsg : '') }); },
+        });
+      } else {
+        this.handleOpenPdf();
+      }
+    };
+    if (this.isCloudLinkedModel(model)) {
+      return this.verifyExportRightsForModel(model).then(() => {
+        runShare();
+        return true;
+      }).catch((err) => {
+        this.lastExportedPdfPath = '';
+        this.setData({ exportedPdfPath: '', exportNotice: this.mapExportErrorNotice(err, ui) });
+        return null;
       });
-    } else {
-      this.handleOpenPdf();
+    }
+    runShare();
+    return true;
+  },
+
+  handleConfirmExportRights() {
+    const ui = this.data.ui || ZH_UI;
+    const model = this.getCurrentScoreModel();
+    if (!model || this.data.isDraft) {
+      this.setData({ exportNotice: ui.rightsActionBlocked || ZH_UI.rightsActionBlocked });
+      return null;
+    }
+    const rights = normalizeSongRights(model);
+    if (rights.licenseSource !== 'user_imported' || rights.visibility !== 'private_local' || rights.contentStatus !== 'active') {
+      this.setData({ exportNotice: ui.rightsActionBlocked || ZH_UI.rightsActionBlocked });
+      return null;
+    }
+    const updated = confirmSongRights(model.id, {
+      allowVectorPdfExport: true,
+      allowForwardAndBackup: true,
+    });
+    this.refreshRightsState(updated, false);
+    this.setData({ exportNotice: ui.rightsConfirmedNotice || ZH_UI.rightsConfirmedNotice });
+    return updated;
+  },
+
+  handleMarkPrivateRehearsal() {
+    const ui = this.data.ui || ZH_UI;
+    const model = this.getCurrentScoreModel();
+    if (!model || this.data.isDraft) {
+      this.setData({ exportNotice: ui.rightsActionBlocked || ZH_UI.rightsActionBlocked });
+      return null;
+    }
+    const rights = normalizeSongRights(model);
+    if (rights.licenseSource !== 'user_imported' || rights.visibility !== 'private_local' || rights.contentStatus !== 'active') {
+      this.setData({ exportNotice: ui.rightsActionBlocked || ZH_UI.rightsActionBlocked });
+      return null;
+    }
+    const updated = confirmSongRights(model.id, {
+      licenseSource: 'private_rehearsal',
+      visibility: 'private_local',
+      allowVectorPdfExport: false,
+      allowForwardAndBackup: false,
+    });
+    this.lastExportedPdfPath = '';
+    this.refreshRightsState(updated, false);
+    this.setData({
+      exportedPdfPath: '',
+      exportNotice: ui.rightsPrivateNotice || ZH_UI.rightsPrivateNotice,
+    });
+    return updated;
+  },
+
+  handleOpenSourceErrata() {
+    const ui = this.data.ui || ZH_UI;
+    const model = this.getCurrentScoreModel();
+    const rights = model ? normalizeSongRights(model) : (this.currentRights || normalizeSongRights({ id: this.data.songId }));
+    const choirId = rights.choirId || model?.meta?.choirId;
+    if ((rights.licenseSource === 'choir_authorized' || rights.visibility === 'choir_only') && choirId) {
+      if (!ENABLE_CHOIR_WORKSPACE) {
+        this.setData({ errataNotice: ui.errataChoirDisabled || ZH_UI.errataChoirDisabled });
+        return { route: 'choir_disabled' };
+      }
+      const scoreId = model?.scoreId || model?.cloud?.scoreId || model?.meta?.cloudScoreId || model?.id || this.data.songId;
+      const url = '/subpackages/choir/errata/errata?choirId=' + encodeURIComponent(choirId) +
+        '&scoreId=' + encodeURIComponent(scoreId) +
+        '&songId=' + encodeURIComponent(this.data.songId || scoreId);
+      wx.navigateTo({
+        url,
+        fail: () => { this.setData({ errataNotice: ui.errataPageUnavailable || ZH_UI.errataPageUnavailable }); },
+      });
+      return { route: 'choir_errata', choirId, scoreId, songId: this.data.songId || scoreId, url };
+    }
+    if (rights.licenseSource === 'user_imported' || rights.visibility === 'private_local') {
+      if (this.data.isDraft && this.microItems?.length && this.microEdit) {
+        this.setData({ errataNotice: ui.errataLocalMicroEdit || ZH_UI.errataLocalMicroEdit });
+        this.handleOpenNextMicroEdit();
+        return { route: 'local_microedit' };
+      }
+      this.setData({ errataNotice: ui.errataLocalMapping || ZH_UI.errataLocalMapping });
+      this.handleReviewDraft();
+      return { route: 'local_mapping' };
+    }
+    const isShare = rights.visibility === 'share_readonly';
+    this.setData({
+      errataNotice: isShare ? (ui.errataShareGuidance || ZH_UI.errataShareGuidance)
+        : (ui.errataCuratedGuidance || ZH_UI.errataCuratedGuidance),
+      reportSheetOpen: true,
+      reportReasonIndex: 0,
+      reportDetail: '',
+    });
+    return { route: isShare ? 'share_report' : 'curated_report' };
+  },
+
+  handleOpenAbuseReport() {
+    this.setData({
+      reportSheetOpen: true,
+      reportReasonIndex: 0,
+      reportDetail: '',
+      errataNotice: '',
+    });
+  },
+
+  handleCloseReportSheet() {
+    this.setData({ reportSheetOpen: false, reportDetail: '' });
+  },
+
+  handleReportReasonChange(event) {
+    const idx = Number(event?.detail?.value);
+    const options = this.data.reportReasonOptions || ZH_UI.reportReasons;
+    if (Number.isInteger(idx) && idx >= 0 && idx < options.length) {
+      this.setData({ reportReasonIndex: idx });
+    }
+  },
+
+  handleReportDetailInput(event) {
+    const value = typeof event?.detail?.value === 'string' ? event.detail.value.slice(0, 200) : '';
+    this.setData({ reportDetail: value });
+  },
+
+  async handleSubmitAbuseReport() {
+    if (this.data.reportSubmitting) return null;
+    const ui = this.data.ui || ZH_UI;
+    const model = this.getCurrentScoreModel();
+    const rights = model ? normalizeSongRights(model) : (this.currentRights || normalizeSongRights({ id: this.data.songId }));
+    const reasons = this.data.reportReasonOptions || ZH_UI.reportReasons;
+    const reasonCode = reasons[this.data.reportReasonIndex]?.code || 'other';
+    const detail = String(this.data.reportDetail || '').trim().slice(0, 200);
+    let targetType = 'curated_score';
+    let targetId = model?.meta?.cloudCuratedSlug || model?.slug || model?.cloud?.slug || model?.id || this.data.songId;
+    let choirId = null;
+    if (rights.licenseSource === 'choir_authorized' || (rights.visibility === 'choir_only' && rights.choirId)) {
+      targetType = 'choir_score';
+      targetId = model?.scoreId || model?.cloud?.scoreId || model?.meta?.cloudScoreId || model?.id || this.data.songId;
+      choirId = rights.choirId || null;
+    } else if (rights.visibility === 'share_readonly' || model?.shareToken || model?.cloud?.shareToken) {
+      targetType = (model?.shareMode === 'snapshot' || model?.cloud?.mode === 'snapshot') ? 'share_snapshot' : 'share_token';
+      targetId = model?.shareToken || model?.cloud?.shareToken || model?.meta?.shareToken || this.data.songId;
+    }
+    const cloud = typeof wx !== 'undefined' && wx.cloud;
+    if (!cloud || typeof cloud.callFunction !== 'function') {
+      this.setData({ errataNotice: ui.reportOffline || ZH_UI.reportOffline });
+      return null;
+    }
+    this.setData({ reportSubmitting: true });
+    try {
+      if (typeof cloud.init === 'function' && !this._cloudInitialized) {
+        await Promise.resolve(cloud.init({ env: CLOUD_ENV_ID, traceUser: true }));
+        this._cloudInitialized = true;
+      }
+      const res = await cloud.callFunction({
+        name: 'score-library',
+        data: {
+          action: 'reportAbuse',
+          targetType,
+          targetId,
+          ...(choirId ? { choirId } : {}),
+          reasonCode,
+          ...(detail ? { detail } : {}),
+        },
+        config: { env: CLOUD_ENV_ID },
+      });
+      if (!res?.result?.ok) {
+        throw Object.assign(new Error(res?.result?.message || 'Report failed'), { code: res?.result?.code });
+      }
+      this.setData({
+        reportSubmitting: false,
+        reportSheetOpen: false,
+        reportDetail: '',
+        errataNotice: ui.reportSubmitted || ZH_UI.reportSubmitted,
+      });
+      return res.result;
+    } catch (err) {
+      this.setData({
+        reportSubmitting: false,
+        errataNotice: (ui.reportFailed || ZH_UI.reportFailed) + (err?.message || ''),
+      });
+      return null;
     }
   },
 
