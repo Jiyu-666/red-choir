@@ -32,12 +32,19 @@ const RESERVATIONS = 'user_score_uploads';
 const CHOIRS = 'choirs';
 const CHOIR_MEMBERS = 'choir_members';
 const CHOIR_SCORES = 'choir_scores';
+const CHOIR_ASSIGNMENTS = 'choir_assignments';
+const CHOIR_HOMEWORK = 'choir_homework';
 const SHARE_TOKENS = 'share_tokens';
 const SHARE_SNAPSHOTS = 'share_snapshots';
 const ERRATA_INBOX = 'errata_inbox';
 const ABUSE_REPORTS = 'abuse_reports';
 const ANNOUNCEMENTS = 'announcements';
 const RESERVATION_TTL = 15 * 60 * 1000;
+const HOMEWORK_MAX_BYTES = 3 * 1024 * 1024;
+const HOMEWORK_MAX_DURATION_SEC = 240;
+const HOMEWORK_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const HOMEWORK_EXTS = new Set(['mp3', 'm4a', 'aac']);
+const HOMEWORK_AUDIO_ACTIONS = new Set(['reserveHomeworkUpload', 'submitHomework']);
 const MAX_CHOIR_MEMBERS = 200;
 const MAX_CHOIR_SCORES = 100;
 const INVITE_CODE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -56,7 +63,7 @@ const ERRATA_ISSUE_KINDS = new Set([
 ]);
 const ABUSE_TARGET_TYPES = new Set([
   'choir', 'choir_score', 'share_token', 'share_snapshot',
-  'user_score', 'curated_score', 'errata',
+  'user_score', 'curated_score', 'errata', 'choir_homework', 'choir_assignment',
 ]);
 const ALLOWED_SCORE_SOURCES = new Set(['omr', 'musicxml', 'dolcechoir', 'curated']);
 const ABUSE_REASON_CODES = new Set([
@@ -98,6 +105,50 @@ function memberDocId(choirId, openid) {
 
 function choirScoreDocId(choirId, scoreId) {
   return sha256(choirId + '\0' + scoreId).slice(0, 32);
+}
+
+function homeworkDocId(assignmentId, openid) {
+  return 'hw_' + assignmentId + '_' + sha256(openid).slice(0, 16);
+}
+
+function sanitizeAssignment(doc, member, openid) {
+  return {
+    assignmentId: doc.assignmentId,
+    choirId: doc.choirId,
+    title: doc.title,
+    measureRange: doc.measureRange || '',
+    note: doc.note || '',
+    dueText: doc.dueText || '',
+    scoreId: doc.scoreId ?? null,
+    scoreTitle: doc.scoreTitle || '',
+    targetParts: Array.isArray(doc.targetParts) ? doc.targetParts : [],
+    createdByAlias: doc.createdByAlias || '',
+    createdByRole: doc.createdByRole || 'leader',
+    status: doc.status || 'active',
+    contentStatus: doc.contentStatus || 'active',
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
+    ...(member ? {
+      canClose: member.role === 'leader' || (member.role === 'section_leader' && doc.createdByOpenId === openid),
+    } : {}),
+  };
+}
+
+function sanitizeHomeworkItem(row) {
+  return {
+    homeworkId: row.homeworkId,
+    memberId: row.memberId,
+    memberAlias: row.memberAlias,
+    partRole: row.partRole,
+    durationSec: row.durationSec,
+    byteSize: row.byteSize,
+    note: row.note || '',
+    feedback: row.feedback || null,
+    status: row.status,
+    submittedAt: row.submittedAt,
+    expiresAt: row.expiresAt,
+    hasAudio: Boolean(row.audioFileID),
+  };
 }
 
 function curatedMetadata(record) {
@@ -436,16 +487,42 @@ function createHandler({
       await conditionalUpdate(ERRATA_INBOX, { _id: res.data[0]._id }, { ...patch, status: 'dismissed' });
       return res.data[0];
     }
+    if (targetType === 'choir_assignment') {
+      const filter = choirId ? { choirId, assignmentId: targetId } : { assignmentId: targetId };
+      const res = await querySafe(CHOIR_ASSIGNMENTS, (col) => col.where(filter).limit(1).get());
+      if (!res.data?.[0]) fail('LIBRARY_NOT_FOUND', 'Homework assignment not found.');
+      await conditionalUpdate(CHOIR_ASSIGNMENTS, { _id: res.data[0]._id }, { ...patch, status: 'takedown' });
+      return res.data[0];
+    }
+    if (targetType === 'choir_homework') {
+      const filter = choirId ? { choirId, homeworkId: targetId } : { homeworkId: targetId };
+      const res = await querySafe(CHOIR_HOMEWORK, (col) => col.where(filter).limit(1).get());
+      if (!res.data?.[0]) fail('LIBRARY_NOT_FOUND', 'Homework submission not found.');
+      const existing = res.data[0];
+      if (existing.audioFileID) {
+        try { await cloud.deleteFile({ fileList: [existing.audioFileID] }); } catch (_) { /* Best-effort cleanup. */ }
+      }
+      await conditionalUpdate(CHOIR_HOMEWORK, { _id: existing._id }, { ...patch, status: 'takedown', audioFileID: null });
+      return existing;
+    }
     fail('LIBRARY_INVALID_SCORE', 'Unsupported target type.');
   }
 
   return async function handler(event = {}) {
     try {
       const { action, ...request } = event || {};
-      if (action !== 'syncUpsertUserScore' && action !== 'reportAbuse') assertNoAudioPayload(event);
+      if (action !== 'syncUpsertUserScore' && action !== 'reportAbuse' && !HOMEWORK_AUDIO_ACTIONS.has(action)) {
+        assertNoAudioPayload(event);
+      }
       if (action === 'reportAbuse') {
         if (request.detail !== undefined && typeof request.detail !== 'string') fail('LIBRARY_INVALID_SCORE', 'Invalid abuse report detail.');
         assertNoAudioPayload({ ...request, detail: undefined });
+      } else if (action === 'reserveHomeworkUpload') {
+        const { ext: _ext, ...rest } = request;
+        assertNoAudioPayload(rest);
+      } else if (action === 'submitHomework') {
+        const { audioFileID: _audioFileID, ...rest } = request;
+        assertNoAudioPayload(rest);
       }
 
       const auth = assertAppAndEnv(cloud, {
@@ -824,18 +901,89 @@ function createHandler({
         case 'listChoirMembers': {
           assertTierFeature(tierMode, 'choir');
           const { choir, member } = await getChoirAndMembership(request.choirId, openid);
-          if (member.role !== 'leader') fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader can inspect member roster.');
-          const res = await querySafe(CHOIR_MEMBERS, (col) => col.where({ choirId: choir.choirId }).limit(MAX_CHOIR_MEMBERS).get());
+          if (member.role === 'leader') {
+            const res = await querySafe(CHOIR_MEMBERS, (col) => col.where({ choirId: choir.choirId }).limit(MAX_CHOIR_MEMBERS).get());
+            return {
+              ok: true,
+              items: (res.data || []).map((row) => ({
+                memberId: row.memberId || row._id,
+                role: row.role,
+                partRole: row.partRole ?? null,
+                alias: row.alias,
+                status: row.status,
+                joinedAt: row.joinedAt,
+              })),
+            };
+          }
+          if (member.role === 'section_leader') {
+            if (!PART_ROLES.has(member.partRole)) return { ok: true, items: [] };
+            const res = await querySafe(CHOIR_MEMBERS, (col) =>
+              col.where({ choirId: choir.choirId, status: 'active', partRole: member.partRole }).limit(MAX_CHOIR_MEMBERS).get());
+            return {
+              ok: true,
+              items: (res.data || []).map((row) => ({
+                memberId: row.memberId || row._id,
+                role: row.role,
+                partRole: row.partRole ?? null,
+                alias: row.alias,
+                status: row.status,
+                joinedAt: row.joinedAt,
+              })),
+            };
+          }
+          fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader or section leader can inspect member roster.');
+          break;
+        }
+
+        case 'setChoirMemberRole': {
+          assertTierFeature(tierMode, 'choir');
+          const { choir, member } = await getChoirAndMembership(request.choirId, openid);
+          if (member.role !== 'leader') {
+            fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader can change member roles.');
+          }
+          if (!localIdOf(request.memberId)) {
+            fail('LIBRARY_INVALID_SCORE', 'A valid memberId is required.');
+          }
+          if (request.role !== 'section_leader' && request.role !== 'member') {
+            fail('LIBRARY_INVALID_SCORE', 'Role must be section_leader or member.');
+          }
+          if (request.partRole !== undefined && request.partRole !== null && !PART_ROLES.has(request.partRole)) {
+            fail('LIBRARY_INVALID_SCORE', 'Invalid partRole.');
+          }
+          if (request.memberId === (member.memberId || member._id)) {
+            fail('LIBRARY_RIGHTS_FORBIDDEN', 'Cannot change choir leader role.');
+          }
+          const targetRes = await querySafe(CHOIR_MEMBERS, (col) =>
+            col.where({ _id: request.memberId, choirId: choir.choirId }).limit(1).get());
+          const target = targetRes.data?.[0];
+          if (!target) fail('LIBRARY_NOT_FOUND', 'Choir member not found.');
+          if (target.role === 'leader') fail('LIBRARY_RIGHTS_FORBIDDEN', 'Cannot change choir leader role.');
+          if (target.status !== 'active') fail('LIBRARY_RIGHTS_REVOKED', 'Cannot change role of inactive member.');
+
+          const nextPartRole = request.partRole !== undefined && request.partRole !== null
+            ? request.partRole
+            : (target.partRole ?? null);
+          if (request.role === 'section_leader' && !PART_ROLES.has(nextPartRole)) {
+            fail('LIBRARY_INVALID_SCORE', 'Promoting to section_leader requires a valid voice part (S/A/T/B).');
+          }
+          const nowIso = new Date().toISOString();
+          await conditionalUpdate(CHOIR_MEMBERS, { _id: target._id, choirId: choir.choirId }, {
+            role: request.role,
+            partRole: nextPartRole,
+            updatedAt: nowIso,
+          });
           return {
             ok: true,
-            items: (res.data || []).map((row) => ({
-              memberId: row.memberId || row._id,
-              role: row.role,
-              partRole: row.partRole ?? null,
-              alias: row.alias,
-              status: row.status,
-              joinedAt: row.joinedAt,
-            })),
+            member: {
+              memberId: target.memberId || target._id,
+              choirId: choir.choirId,
+              role: request.role,
+              partRole: nextPartRole,
+              alias: target.alias,
+              status: target.status,
+              joinedAt: target.joinedAt,
+              updatedAt: nowIso,
+            },
           };
         }
 
@@ -1032,6 +1180,516 @@ function createHandler({
             ...pick(record, ['scoreId', 'choirId', 'version', 'updatedAt', ...SCORE_FIELDS, ...RIGHTS_FIELD_NAMES]),
             ...xmlResponse(xml),
           };
+        }
+
+        // --- Choir Section-Leader & Voice Homework Workflow ---
+        case 'createHomeworkAssignment': {
+          assertTierFeature(tierMode, 'choir');
+          const { choir, member } = await getChoirAndMembership(request.choirId, openid);
+          if (member.role !== 'leader' && member.role !== 'section_leader') {
+            fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader or section leader can create homework assignments.');
+          }
+          let targetParts;
+          if (member.role === 'leader') {
+            if (request.targetParts === undefined) {
+              targetParts = ['S', 'A', 'T', 'B'];
+            } else {
+              if (!Array.isArray(request.targetParts) || !request.targetParts.length) {
+                fail('LIBRARY_INVALID_SCORE', 'targetParts must be a non-empty subset of S/A/T/B.');
+              }
+              const deduped = [];
+              for (const p of request.targetParts) {
+                if (!PART_ROLES.has(p)) fail('LIBRARY_INVALID_SCORE', 'Invalid part in targetParts.');
+                if (!deduped.includes(p)) deduped.push(p);
+              }
+              targetParts = deduped;
+            }
+          } else {
+            if (!PART_ROLES.has(member.partRole)) {
+              fail('LIBRARY_RIGHTS_FORBIDDEN', 'Section leader requires an assigned voice part.');
+            }
+            if (request.targetParts !== undefined) {
+              if (!Array.isArray(request.targetParts) || !request.targetParts.length) {
+                fail('LIBRARY_INVALID_SCORE', 'targetParts must be a non-empty array.');
+              }
+              for (const p of request.targetParts) {
+                if (!PART_ROLES.has(p)) fail('LIBRARY_INVALID_SCORE', 'Invalid part in targetParts.');
+                if (p !== member.partRole) {
+                  fail('LIBRARY_RIGHTS_FORBIDDEN', 'Section leader can only create assignments for their own voice part.');
+                }
+              }
+            }
+            targetParts = [member.partRole];
+          }
+
+          const title = typeof request.title === 'string' ? request.title.trim() : '';
+          const measureRange = typeof request.measureRange === 'string' ? request.measureRange.trim() : '';
+          const note = typeof request.note === 'string' ? request.note.trim() : '';
+          const dueText = typeof request.dueText === 'string' ? request.dueText.trim() : '';
+          const scoreTitle = typeof request.scoreTitle === 'string' ? request.scoreTitle.trim() : '';
+          const scoreId = request.scoreId === undefined || request.scoreId === null || request.scoreId === '' ? null : request.scoreId;
+
+          if (!title || title.length > 60) fail('LIBRARY_INVALID_SCORE', 'Assignment title must be 1-60 characters.');
+          if (measureRange.length > 32) fail('LIBRARY_INVALID_SCORE', 'measureRange must be <= 32 characters.');
+          if (note.length > 200) fail('LIBRARY_INVALID_SCORE', 'Assignment note must be <= 200 characters.');
+          if (dueText.length > 32) fail('LIBRARY_INVALID_SCORE', 'dueText must be <= 32 characters.');
+          if (scoreTitle.length > 128) fail('LIBRARY_INVALID_SCORE', 'scoreTitle must be <= 128 characters.');
+          if (scoreId !== null && !localIdOf(scoreId)) fail('LIBRARY_INVALID_SCORE', 'Invalid scoreId.');
+
+          const combinedText = [title, measureRange, note, dueText, scoreTitle].filter(Boolean).join('\n');
+          await checkTextModeration({ cloud, openid, scene: 2, text: combinedText, label: 'homework assignment' });
+
+          const assignmentId = 'hw-' + randomBytes(8).toString('hex');
+          const nowIso = new Date().toISOString();
+          const doc = {
+            assignmentId,
+            choirId: choir.choirId,
+            title,
+            measureRange,
+            note,
+            dueText,
+            scoreId,
+            scoreTitle,
+            targetParts,
+            createdByOpenId: openid,
+            createdByAlias: member.alias || (member.role === 'leader' ? '团长' : '声部长'),
+            createdByRole: member.role,
+            status: 'active',
+            contentStatus: 'active',
+            reportCount: 0,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+          await ensureCollectionSet(CHOIR_ASSIGNMENTS, assignmentId, doc);
+          return { ok: true, assignment: sanitizeAssignment(doc, member, openid) };
+        }
+
+        case 'listHomeworkAssignments': {
+          assertTierFeature(tierMode, 'choir');
+          const { choir, member } = await getChoirAndMembership(request.choirId, openid);
+          const assignRes = await querySafe(CHOIR_ASSIGNMENTS, (col) =>
+            col.where({ choirId: choir.choirId }).orderBy('createdAt', 'desc').limit(100).get());
+          const visible = (assignRes.data || []).filter((a) => {
+            if (!a || (a.contentStatus && a.contentStatus !== 'active')) return false;
+            if (a.status !== 'active' && a.status !== 'closed') return false;
+            if (member.role === 'leader') return true;
+            if (!PART_ROLES.has(member.partRole)) return true;
+            return Array.isArray(a.targetParts) && a.targetParts.includes(member.partRole);
+          });
+
+          const hwRes = visible.length
+            ? await querySafe(CHOIR_HOMEWORK, (col) => col.where({ choirId: choir.choirId }).limit(1000).get())
+            : { data: [] };
+          const activeSubs = (hwRes.data || []).filter((row) =>
+            row && row.status !== 'withdrawn' && (!row.contentStatus || row.contentStatus === 'active'));
+
+          const items = visible.map((a) => {
+            const forAssignment = activeSubs.filter((s) => s.assignmentId === a.assignmentId);
+            const mine = forAssignment.find((s) => s._openid === openid) || null;
+            const item = {
+              ...sanitizeAssignment(a, member, openid),
+              mySubmission: mine ? sanitizeHomeworkItem(mine) : null,
+            };
+            if (member.role === 'leader') {
+              item.submittedCount = forAssignment.length;
+            } else if (member.role === 'section_leader') {
+              item.submittedCount = PART_ROLES.has(member.partRole)
+                ? forAssignment.filter((s) => s.partRole === member.partRole).length
+                : 0;
+            }
+            return item;
+          });
+          return { ok: true, choirId: choir.choirId, items };
+        }
+
+        case 'closeHomeworkAssignment': {
+          assertTierFeature(tierMode, 'choir');
+          const { choir, member } = await getChoirAndMembership(request.choirId, openid);
+          if (!localIdOf(request.assignmentId)) fail('LIBRARY_INVALID_SCORE', 'Invalid assignmentId.');
+          const res = await querySafe(CHOIR_ASSIGNMENTS, (col) =>
+            col.where({ choirId: choir.choirId, assignmentId: request.assignmentId }).limit(1).get());
+          const assignment = res.data?.[0];
+          assertActiveContent(assignment, 'homework assignment');
+          if (member.role === 'leader') {
+            // Leader can close any assignment in choir.
+          } else if (member.role === 'section_leader' && assignment.createdByOpenId === openid) {
+            // Section leader can close assignments they created.
+          } else {
+            fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader or creator section leader can close this assignment.');
+          }
+          const nowIso = new Date().toISOString();
+          await conditionalUpdate(CHOIR_ASSIGNMENTS, { _id: assignment._id, choirId: choir.choirId }, {
+            status: 'closed',
+            updatedAt: nowIso,
+          });
+          return { ok: true, assignmentId: assignment.assignmentId, status: 'closed', updatedAt: nowIso };
+        }
+
+        case 'reserveHomeworkUpload': {
+          assertTierFeature(tierMode, 'choir');
+          const { choir, member } = await getChoirAndMembership(request.choirId, openid);
+          if (!localIdOf(request.assignmentId)) fail('LIBRARY_INVALID_SCORE', 'Invalid assignmentId.');
+          const res = await querySafe(CHOIR_ASSIGNMENTS, (col) =>
+            col.where({ choirId: choir.choirId, assignmentId: request.assignmentId }).limit(1).get());
+          const assignment = res.data?.[0];
+          assertActiveContent(assignment, 'homework assignment');
+          if (assignment.status !== 'active') {
+            fail('LIBRARY_RIGHTS_REVOKED', 'This homework assignment is closed.');
+          }
+          const partRole = member.partRole || request.partRole || null;
+          if (!PART_ROLES.has(partRole)) fail('LIBRARY_INVALID_SCORE', 'A valid voice part (S/A/T/B) is required.');
+          if (!Array.isArray(assignment.targetParts) || !assignment.targetParts.includes(partRole)) {
+            fail('LIBRARY_RIGHTS_FORBIDDEN', 'This assignment is not open to your voice part.');
+          }
+          const byteSize = request.byteSize;
+          if (!Number.isSafeInteger(byteSize) || byteSize < 1) {
+            fail('LIBRARY_INVALID_SCORE', 'Audio byteSize must be a positive integer.');
+          }
+          if (byteSize > HOMEWORK_MAX_BYTES) {
+            fail('LIBRARY_SCORE_TOO_LARGE', 'Homework audio exceeds 3 MiB limit.');
+          }
+          const durationSec = request.durationSec;
+          if (typeof durationSec !== 'number' || !Number.isFinite(durationSec) || durationSec < 1 || durationSec > HOMEWORK_MAX_DURATION_SEC) {
+            fail('LIBRARY_INVALID_SCORE', 'Audio durationSec must be between 1 and 240.');
+          }
+          const ext = request.ext === undefined ? 'mp3' : String(request.ext).toLowerCase();
+          if (!HOMEWORK_EXTS.has(ext)) {
+            fail('LIBRARY_INVALID_SCORE', 'Audio format must be mp3, m4a, or aac.');
+          }
+
+          const uploadToken = randomBytes(16).toString('hex');
+          const cloudPath = `choir-homework/${choir.choirId}/${assignment.assignmentId}/${openid}/${uploadToken}.${ext}`;
+          const expiresAt = new Date(Date.now() + RESERVATION_TTL).toISOString();
+          await ensureCollectionSet(RESERVATIONS, uploadToken, {
+            kind: 'homework_audio',
+            _openid: openid,
+            choirId: choir.choirId,
+            assignmentId: assignment.assignmentId,
+            cloudPath,
+            partRole,
+            byteSize,
+            durationSec,
+            ext,
+            expiresAt,
+          });
+          return {
+            ok: true,
+            uploadToken,
+            cloudPath,
+            maxBytes: HOMEWORK_MAX_BYTES,
+            expiresAt,
+          };
+        }
+
+        case 'submitHomework': {
+          assertTierFeature(tierMode, 'choir');
+          const { choir, member } = await getChoirAndMembership(request.choirId, openid);
+          if (!localIdOf(request.assignmentId)) fail('LIBRARY_INVALID_SCORE', 'Invalid assignmentId.');
+          const uploadToken = typeof request.uploadToken === 'string' ? request.uploadToken : '';
+          if (!/^[a-f0-9]{32}$/.test(uploadToken)) fail('LIBRARY_STORAGE_FORBIDDEN', 'Invalid homework uploadToken.');
+          const audioFileID = typeof request.audioFileID === 'string' ? request.audioFileID : '';
+          if (!audioFileID || audioFileID.length > 512) fail('LIBRARY_STORAGE_FORBIDDEN', 'Invalid audioFileID.');
+
+          const byteSize = request.byteSize;
+          if (!Number.isSafeInteger(byteSize) || byteSize < 1 || byteSize > HOMEWORK_MAX_BYTES) {
+            fail('LIBRARY_INVALID_SCORE', 'Invalid homework audio byteSize.');
+          }
+          const durationSec = request.durationSec;
+          if (typeof durationSec !== 'number' || !Number.isFinite(durationSec) || durationSec < 1 || durationSec > HOMEWORK_MAX_DURATION_SEC) {
+            fail('LIBRARY_INVALID_SCORE', 'Invalid homework audio durationSec.');
+          }
+
+          const assignRes = await querySafe(CHOIR_ASSIGNMENTS, (col) =>
+            col.where({ choirId: choir.choirId, assignmentId: request.assignmentId }).limit(1).get());
+          const assignment = assignRes.data?.[0];
+          assertActiveContent(assignment, 'homework assignment');
+          if (assignment.status !== 'active') {
+            fail('LIBRARY_RIGHTS_REVOKED', 'This homework assignment is closed.');
+          }
+
+          const resvQuery = db.collection(RESERVATIONS).where({
+            _id: uploadToken,
+            kind: 'homework_audio',
+            _openid: openid,
+            choirId: choir.choirId,
+            assignmentId: assignment.assignmentId,
+          });
+          let reservation = null;
+          try {
+            const r = await resvQuery.limit(1).get();
+            reservation = r.data?.[0] || null;
+          } catch (error) {
+            if (!collectionMissing(error)) throw error;
+          }
+          if (!reservation) {
+            fail('LIBRARY_STORAGE_FORBIDDEN', 'A valid homework upload reservation is required.');
+          }
+          if (new Date(reservation.expiresAt).getTime() <= Date.now()) {
+            try { await resvQuery.remove(); } catch (_) {}
+            fail('LIBRARY_STORAGE_FORBIDDEN', 'Homework upload reservation has expired.');
+          }
+          const resolvedPath = filePath(audioFileID);
+          if (!resolvedPath || resolvedPath !== reservation.cloudPath || !audioFileID.endsWith('/' + reservation.cloudPath)) {
+            fail('LIBRARY_STORAGE_FORBIDDEN', 'Uploaded audio file path does not match reserved path.');
+          }
+
+          const partRole = member.partRole || request.partRole || reservation.partRole;
+          if (!PART_ROLES.has(partRole) || !Array.isArray(assignment.targetParts) || !assignment.targetParts.includes(partRole)) {
+            fail('LIBRARY_RIGHTS_FORBIDDEN', 'This assignment is not open to your voice part.');
+          }
+
+          const note = typeof request.note === 'string' ? request.note.trim() : '';
+          if (note.length > 160) fail('LIBRARY_INVALID_SCORE', 'Homework note must be <= 160 characters.');
+          if (note) {
+            await checkTextModeration({ cloud, openid, scene: 2, text: note, label: 'homework note' });
+          }
+
+          const homeworkId = homeworkDocId(assignment.assignmentId, openid);
+          const existingRes = await querySafe(CHOIR_HOMEWORK, (col) =>
+            col.where({ _id: homeworkId, choirId: choir.choirId }).limit(1).get());
+          const existing = existingRes.data?.[0];
+          if (existing?.contentStatus && existing.contentStatus !== 'active') {
+            fail('LIBRARY_RIGHTS_REVOKED', 'This homework submission has been taken down.');
+          }
+          if (existing?.audioFileID && existing.audioFileID !== audioFileID) {
+            try { await cloud.deleteFile({ fileList: [existing.audioFileID] }); } catch (_) { /* Best-effort cleanup. */ }
+          }
+
+          let audioAuditStatus = 'skipped';
+          try {
+            const mediaCheckAsync = cloud && cloud.openapi && cloud.openapi.security && cloud.openapi.security.mediaCheckAsync;
+            if (typeof cloud.getTempFileURL === 'function' && typeof mediaCheckAsync === 'function') {
+              const tempRes = await cloud.getTempFileURL({ fileList: [audioFileID] });
+              const first = Array.isArray(tempRes?.fileList) ? tempRes.fileList[0] : tempRes;
+              const mediaUrl = first?.tempFileURL || tempRes?.tempFileURL;
+              if (mediaUrl) {
+                await mediaCheckAsync({ mediaUrl, mediaType: 1, version: 2, scene: 2, openid });
+                audioAuditStatus = 'pending';
+              }
+            }
+          } catch (_) {
+            audioAuditStatus = 'skipped';
+          }
+
+          const nowMs = Date.now();
+          const nowIso = new Date(nowMs).toISOString();
+          const expiresAt = new Date(nowMs + HOMEWORK_TTL_MS).toISOString();
+          const hwDoc = {
+            homeworkId,
+            choirId: choir.choirId,
+            assignmentId: assignment.assignmentId,
+            _openid: openid,
+            memberId: member.memberId || member._id,
+            memberAlias: member.alias || '成员',
+            partRole,
+            audioFileID,
+            durationSec,
+            byteSize,
+            note,
+            feedback: null,
+            audioAuditStatus,
+            status: 'submitted',
+            contentStatus: 'active',
+            reportCount: existing?.reportCount || 0,
+            submittedAt: nowIso,
+            expiresAt,
+            updatedAt: nowIso,
+          };
+          await ensureCollectionSet(CHOIR_HOMEWORK, homeworkId, hwDoc);
+          try { await resvQuery.remove(); } catch (_) {}
+          return { ok: true, homework: sanitizeHomeworkItem(hwDoc) };
+        }
+
+        case 'withdrawHomework': {
+          assertTierFeature(tierMode, 'choir');
+          const { choir, member } = await getChoirAndMembership(request.choirId, openid);
+          let targetHwId = null;
+          if (request.homeworkId !== undefined) {
+            if (!localIdOf(request.homeworkId)) fail('LIBRARY_INVALID_SCORE', 'Invalid homeworkId.');
+            targetHwId = request.homeworkId;
+          } else if (request.assignmentId !== undefined) {
+            if (!localIdOf(request.assignmentId)) fail('LIBRARY_INVALID_SCORE', 'Invalid assignmentId.');
+            targetHwId = homeworkDocId(request.assignmentId, openid);
+          } else {
+            fail('LIBRARY_INVALID_SCORE', 'homeworkId or assignmentId is required.');
+          }
+
+          const res = await querySafe(CHOIR_HOMEWORK, (col) =>
+            col.where({ _id: targetHwId, choirId: choir.choirId }).limit(1).get());
+          const submission = res.data?.[0];
+          if (!submission) fail('LIBRARY_NOT_FOUND', 'Homework submission not found.');
+          if (submission._openid !== openid && member.role !== 'leader') {
+            fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only the submitter or choir leader can withdraw homework.');
+          }
+          if (submission.audioFileID) {
+            try { await cloud.deleteFile({ fileList: [submission.audioFileID] }); } catch (_) { /* Best-effort cleanup. */ }
+          }
+          const nowIso = new Date().toISOString();
+          await conditionalUpdate(CHOIR_HOMEWORK, { _id: submission._id, choirId: choir.choirId }, {
+            status: 'withdrawn',
+            audioFileID: null,
+            updatedAt: nowIso,
+          });
+          return { ok: true, homeworkId: submission.homeworkId, status: 'withdrawn', updatedAt: nowIso };
+        }
+
+        case 'listHomeworkSubmissions': {
+          assertTierFeature(tierMode, 'choir');
+          const { choir, member } = await getChoirAndMembership(request.choirId, openid);
+          if (!localIdOf(request.assignmentId)) fail('LIBRARY_INVALID_SCORE', 'Invalid assignmentId.');
+          const assignRes = await querySafe(CHOIR_ASSIGNMENTS, (col) =>
+            col.where({ choirId: choir.choirId, assignmentId: request.assignmentId }).limit(1).get());
+          const assignment = assignRes.data?.[0];
+          assertActiveContent(assignment, 'homework assignment');
+
+          const hwRes = await querySafe(CHOIR_HOMEWORK, (col) =>
+            col.where({ choirId: choir.choirId, assignmentId: assignment.assignmentId }).limit(MAX_CHOIR_MEMBERS).get());
+          const activeSubs = (hwRes.data || []).filter((row) =>
+            row && row.status !== 'withdrawn' && (!row.contentStatus || row.contentStatus === 'active'));
+
+          if (member.role === 'member') {
+            const own = activeSubs.filter((row) => row._openid === openid).map(sanitizeHomeworkItem);
+            return { ok: true, assignmentId: assignment.assignmentId, items: own, unsubmittedMembers: [] };
+          }
+
+          const targetParts = Array.isArray(assignment.targetParts) ? assignment.targetParts : [];
+          const memRes = await querySafe(CHOIR_MEMBERS, (col) =>
+            col.where({ choirId: choir.choirId, status: 'active' }).limit(MAX_CHOIR_MEMBERS).get());
+          const activeMembers = memRes.data || [];
+
+          if (member.role === 'section_leader') {
+            if (!PART_ROLES.has(member.partRole) || !targetParts.includes(member.partRole)) {
+              return { ok: true, assignmentId: assignment.assignmentId, items: [], unsubmittedMembers: [] };
+            }
+            const scopedSubs = activeSubs.filter((row) => row.partRole === member.partRole);
+            const submittedOpenIds = new Set(scopedSubs.map((s) => s._openid));
+            const unsubmittedMembers = activeMembers
+              .filter((m) => m.partRole === member.partRole && !submittedOpenIds.has(m._openid))
+              .map((m) => ({
+                memberId: m.memberId || m._id,
+                alias: m.alias,
+                partRole: m.partRole,
+                role: m.role,
+              }));
+            return {
+              ok: true,
+              assignmentId: assignment.assignmentId,
+              items: scopedSubs.map(sanitizeHomeworkItem),
+              unsubmittedMembers,
+            };
+          }
+
+          const submittedOpenIds = new Set(activeSubs.map((s) => s._openid));
+          const unsubmittedMembers = activeMembers
+            .filter((m) => PART_ROLES.has(m.partRole) && targetParts.includes(m.partRole) && !submittedOpenIds.has(m._openid))
+            .map((m) => ({
+              memberId: m.memberId || m._id,
+              alias: m.alias,
+              partRole: m.partRole,
+              role: m.role,
+            }));
+          return {
+            ok: true,
+            assignmentId: assignment.assignmentId,
+            items: activeSubs.map(sanitizeHomeworkItem),
+            unsubmittedMembers,
+          };
+        }
+
+        case 'getHomeworkAudioUrl': {
+          assertTierFeature(tierMode, 'choir');
+          const { choir, member } = await getChoirAndMembership(request.choirId, openid);
+          if (!localIdOf(request.homeworkId)) fail('LIBRARY_INVALID_SCORE', 'Invalid homeworkId.');
+          const res = await querySafe(CHOIR_HOMEWORK, (col) =>
+            col.where({ _id: request.homeworkId, choirId: choir.choirId }).limit(1).get());
+          const submission = res.data?.[0];
+          if (!submission) fail('LIBRARY_NOT_FOUND', 'Homework submission not found.');
+
+          if (member.role === 'leader') {
+            // Leader can access any active non-expired submission in their choir.
+          } else if (member.role === 'section_leader') {
+            if (submission.partRole !== member.partRole) {
+              fail('LIBRARY_RIGHTS_FORBIDDEN', 'Section leader can only listen to submissions from their own voice part.');
+            }
+          } else if (submission._openid !== openid) {
+            fail('LIBRARY_RIGHTS_FORBIDDEN', 'Members can only listen to their own homework.');
+          }
+
+          if (submission.contentStatus && submission.contentStatus !== 'active') {
+            fail('LIBRARY_RIGHTS_REVOKED', 'This homework submission has been taken down.');
+          }
+          if (submission.status === 'withdrawn') {
+            fail('LIBRARY_RIGHTS_REVOKED', 'This homework submission has been withdrawn.');
+          }
+          if (submission.expiresAt && new Date(submission.expiresAt).getTime() <= Date.now()) {
+            if (submission.audioFileID) {
+              try { await cloud.deleteFile({ fileList: [submission.audioFileID] }); } catch (_) {}
+              await conditionalUpdate(CHOIR_HOMEWORK, { _id: submission._id, choirId: choir.choirId }, {
+                audioFileID: null,
+                status: 'expired',
+                updatedAt: new Date().toISOString(),
+              });
+            }
+            fail('LIBRARY_SHARE_EXPIRED', 'This homework audio has expired.');
+          }
+          if (!submission.audioFileID) {
+            fail('LIBRARY_NOT_FOUND', 'Homework audio file is unavailable.');
+          }
+          if (typeof cloud.getTempFileURL !== 'function') {
+            fail('LIBRARY_UNAVAILABLE', 'Temporary file URL service is unavailable.');
+          }
+          const urlRes = await cloud.getTempFileURL({ fileList: [submission.audioFileID] });
+          const first = Array.isArray(urlRes?.fileList) ? urlRes.fileList[0]
+            : (Array.isArray(urlRes) ? urlRes[0] : urlRes);
+          const tempFileURL = first?.tempFileURL || urlRes?.tempFileURL || '';
+          if (!tempFileURL) fail('LIBRARY_UNAVAILABLE', 'Unable to obtain temporary audio URL.');
+          return {
+            ok: true,
+            tempFileURL,
+            durationSec: submission.durationSec,
+            homeworkId: submission.homeworkId,
+          };
+        }
+
+        case 'reviewHomework': {
+          assertTierFeature(tierMode, 'choir');
+          const { choir, member } = await getChoirAndMembership(request.choirId, openid);
+          if (member.role !== 'leader' && member.role !== 'section_leader') {
+            fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader or section leader can review homework.');
+          }
+          if (!localIdOf(request.homeworkId)) fail('LIBRARY_INVALID_SCORE', 'Invalid homeworkId.');
+          const res = await querySafe(CHOIR_HOMEWORK, (col) =>
+            col.where({ _id: request.homeworkId, choirId: choir.choirId }).limit(1).get());
+          const submission = res.data?.[0];
+          if (!submission) fail('LIBRARY_NOT_FOUND', 'Homework submission not found.');
+          if (submission.contentStatus && submission.contentStatus !== 'active') {
+            fail('LIBRARY_RIGHTS_REVOKED', 'This homework submission is unavailable.');
+          }
+          if (submission.status === 'withdrawn') {
+            fail('LIBRARY_RIGHTS_REVOKED', 'Cannot review a withdrawn homework submission.');
+          }
+          if (member.role === 'section_leader' && submission.partRole !== member.partRole) {
+            fail('LIBRARY_RIGHTS_FORBIDDEN', 'Section leader can only review submissions from their own voice part.');
+          }
+          const feedbackText = typeof request.feedbackText === 'string' ? request.feedbackText.trim() : '';
+          if (!feedbackText || feedbackText.length > 200) {
+            fail('LIBRARY_INVALID_SCORE', 'Feedback text must be 1-200 characters.');
+          }
+          await checkTextModeration({ cloud, openid, scene: 2, text: feedbackText, label: 'homework feedback' });
+
+          const nowIso = new Date().toISOString();
+          const feedback = {
+            text: feedbackText,
+            byAlias: member.alias || (member.role === 'leader' ? '团长' : '声部长'),
+            byRole: member.role,
+            updatedAt: nowIso,
+          };
+          await conditionalUpdate(CHOIR_HOMEWORK, { _id: submission._id, choirId: choir.choirId }, {
+            feedback,
+            status: 'reviewed',
+            updatedAt: nowIso,
+          });
+          return { ok: true, homeworkId: submission.homeworkId, status: 'reviewed', feedback };
         }
 
         // --- Share Tokens (Tier 1) & 24h Single-Claim Snapshots (Tier 1/2) ---
@@ -1535,6 +2193,18 @@ function createHandler({
               if (!res.data?.[0]) fail('LIBRARY_NOT_FOUND', 'Errata not found.');
               const choirRes = await querySafe(CHOIRS, (col) => col.where({ choirId: res.data[0].choirId }).limit(1).get());
               authorized = res.data[0].reporterOpenId === openid || choirRes.data?.[0]?.leaderOpenId === openid;
+            } else if (targetType === 'choir_assignment') {
+              const filter = choirId ? { choirId, assignmentId: targetId } : { assignmentId: targetId };
+              const res = await querySafe(CHOIR_ASSIGNMENTS, (col) => col.where(filter).limit(1).get());
+              if (!res.data?.[0]) fail('LIBRARY_NOT_FOUND', 'Homework assignment not found.');
+              const choirRes = await querySafe(CHOIRS, (col) => col.where({ choirId: res.data[0].choirId }).limit(1).get());
+              authorized = res.data[0].createdByOpenId === openid || choirRes.data?.[0]?.leaderOpenId === openid;
+            } else if (targetType === 'choir_homework') {
+              const filter = choirId ? { choirId, homeworkId: targetId } : { homeworkId: targetId };
+              const res = await querySafe(CHOIR_HOMEWORK, (col) => col.where(filter).limit(1).get());
+              if (!res.data?.[0]) fail('LIBRARY_NOT_FOUND', 'Homework submission not found.');
+              const choirRes = await querySafe(CHOIRS, (col) => col.where({ choirId: res.data[0].choirId }).limit(1).get());
+              authorized = res.data[0]._openid === openid || choirRes.data?.[0]?.leaderOpenId === openid;
             }
           }
           if (!authorized) fail('LIBRARY_RIGHTS_FORBIDDEN', 'Caller is not authorized to take down this content.');

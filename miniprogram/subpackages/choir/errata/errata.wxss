@@ -44,6 +44,20 @@
     margin-bottom: 8rpx;
 }
 
+.part-grid-2x2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12rpx;
+    margin-bottom: 8rpx;
+}
+
+.part-grid-2x2 .inline-btn {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    margin: 0;
+}
+
 .inline-btn {
     margin: 0;
 }

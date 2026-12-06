@@ -25,18 +25,212 @@
     display: block;
 }
 
-.app-name {
-    font-size: 34rpx;
-    font-weight: 700;
-    display: block;
-    margin-bottom: 12rpx;
-}
-
 .section-title {
     font-size: 30rpx;
     font-weight: 600;
     display: block;
-    margin-bottom: 12rpx;
+    margin-bottom: 14rpx;
+    color: #2b2420;
+}
+
+.profile-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 8rpx 0 14rpx;
+    border-bottom: 1rpx solid #f3ebe6;
+}
+
+.profile-block {
+    margin-top: 18rpx;
+}
+
+.field-label {
+    display: block;
+    font-size: 25rpx;
+    color: #7c6f68;
+    margin-bottom: 10rpx;
+}
+
+.user-id-row .field-label {
+    margin-bottom: 0;
+}
+
+.user-id-actions {
+    display: flex;
+    align-items: center;
+    gap: 12rpx;
+}
+
+.user-id-pill {
+    font-size: 26rpx;
+    font-weight: 700;
+    letter-spacing: 2rpx;
+    color: #7b241c;
+    background: #fdf3f1;
+    border: 1rpx solid #f2d7d2;
+    padding: 6rpx 16rpx;
+    border-radius: 12rpx;
+}
+
+.nickname-row {
+    display: flex;
+    align-items: center;
+    gap: 14rpx;
+}
+
+.profile-input {
+    flex: 1;
+    min-width: 0;
+    height: 70rpx;
+    background: #faf6f2;
+    border: 2rpx solid #eadfd8;
+    border-radius: 16rpx;
+    padding: 0 20rpx;
+    font-size: 28rpx;
+    color: #2b2420;
+    box-sizing: border-box;
+}
+
+.compact-btn {
+    margin: 0;
+    flex-shrink: 0;
+    padding: 0 24rpx;
+    height: 60rpx;
+    line-height: 60rpx;
+    font-size: 24rpx;
+    border-radius: 30rpx;
+}
+
+.part-grid-2x2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12rpx;
+}
+
+.part-chip {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    text-align: center;
+    padding: 16rpx 12rpx;
+    border-radius: 16rpx;
+    border: 2rpx solid #eadfd8;
+    background: #faf6f2;
+    color: #5d4a3f;
+}
+
+.part-chip-active {
+    border-color: #c0392b;
+    background: #fdf3f1;
+    color: #982d3d;
+    font-weight: 600;
+}
+
+.part-chip-label {
+    font-size: 26rpx;
+}
+
+.choir-block {
+    padding-top: 16rpx;
+    border-top: 1rpx solid #f3ebe6;
+}
+
+.choir-list {
+    display: flex;
+    flex-direction: column;
+    gap: 12rpx;
+    margin-bottom: 14rpx;
+}
+
+.choir-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 18rpx 20rpx;
+    border-radius: 16rpx;
+    background: #faf6f2;
+    border: 1rpx solid #eadfd8;
+}
+
+.choir-item-main {
+    display: flex;
+    flex-direction: column;
+    gap: 8rpx;
+    flex: 1;
+    min-width: 0;
+}
+
+.choir-item-name {
+    font-size: 28rpx;
+    font-weight: 600;
+    color: #2b2420;
+}
+
+.choir-item-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10rpx;
+}
+
+.role-badge {
+    font-size: 21rpx;
+    font-weight: 600;
+    padding: 2rpx 12rpx;
+    border-radius: 10rpx;
+}
+
+.role-badge-leader {
+    background: #fbeae7;
+    color: #982d3d;
+}
+
+.role-badge-section {
+    background: #eaf4fb;
+    color: #1f5f8b;
+}
+
+.role-badge-member {
+    background: #f3ebe6;
+    color: #5d4a3f;
+}
+
+.part-badge {
+    font-size: 21rpx;
+    padding: 2rpx 12rpx;
+    border-radius: 10rpx;
+    background: #ffffff;
+    border: 1rpx solid #e4d6cd;
+    color: #5d4a3f;
+}
+
+.entry-arrow {
+    font-size: 36rpx;
+    color: #a08d80;
+    padding-left: 12rpx;
+}
+
+.empty-choir-text {
+    display: block;
+    font-size: 24rpx;
+    color: #8a7d74;
+    margin-bottom: 14rpx;
+    line-height: 1.5;
+}
+
+.enter-choir-btn {
+    margin-top: 4rpx;
+    font-size: 28rpx;
+    padding: 16rpx 0;
+}
+
+.profile-optional-hint {
+    display: block;
+    margin-top: 16rpx;
+    font-size: 23rpx;
+    color: #8a7d74;
+    line-height: 1.5;
 }
 
 .body-text {
@@ -87,12 +281,89 @@
     flex: 1;
 }
 
+.about-footer {
+    margin-top: 8rpx;
+    padding-bottom: 24rpx;
+}
+
+.legal-entry-btn {
+    font-size: 26rpx;
+    padding: 16rpx 0;
+    background: #ffffff;
+    border: 2rpx solid #eadfd8;
+    color: #6d4c41;
+}
+
+.legal-modal-mask {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    background: rgba(43, 36, 32, 0.52);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 32rpx;
+    z-index: 999;
+    box-sizing: border-box;
+}
+
+.legal-modal-panel {
+    width: 100%;
+    max-height: 82vh;
+    background: #ffffff;
+    border-radius: 24rpx;
+    padding: 28rpx;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    box-shadow: 0 12rpx 36rpx rgba(43, 36, 32, 0.22);
+}
+
+.legal-modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 16rpx;
+    border-bottom: 1rpx solid #f3ebe6;
+    margin-bottom: 16rpx;
+}
+
+.legal-modal-title {
+    font-size: 34rpx;
+    font-weight: 700;
+    color: #7b241c;
+}
+
+.legal-close-btn {
+    margin: 0;
+    padding: 0 22rpx;
+    height: 54rpx;
+    line-height: 54rpx;
+    font-size: 24rpx;
+    border-radius: 27rpx;
+}
+
+.legal-modal-body {
+    max-height: 68vh;
+}
+
+.legal-section-title {
+    font-size: 28rpx;
+    font-weight: 600;
+    color: #2b2420;
+    display: block;
+    margin: 18rpx 0 8rpx;
+}
+
 .license-item {
     margin-bottom: 12rpx;
 }
 
 .license-name {
-    font-size: 28rpx;
+    font-size: 26rpx;
     font-weight: 600;
     display: block;
+    color: #2b2420;
 }

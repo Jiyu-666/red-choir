@@ -5,6 +5,7 @@ const { assertConfirmedScoreModel } = require('../../utils/songmodel.js');
 const { getSong } = require('../../utils/songstore.js');
 const cloudConfig = require('../../utils/cloud-config.js');
 const cloudLibrary = require('../../utils/cloud-library.js');
+const { PART_OPTIONS } = require('../../utils/user-profile.js');
 
 const VALID_SHARE_TOKEN = /^[A-Za-z0-9_-]{8,128}$/;
 const PART_ROLES = ['S', 'A', 'T', 'B'];
@@ -50,6 +51,7 @@ Page({
         partRole: 'S',
         alias: '',
         partRoles: PART_ROLES,
+        partOptions: PART_OPTIONS,
         shareToken: '',
         canReport: false,
         reportOpen: false,

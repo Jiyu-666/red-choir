@@ -44,6 +44,19 @@
     gap: 12rpx;
 }
 
+.part-grid-2x2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12rpx;
+}
+
+.part-grid-2x2 .role-btn {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    margin: 0;
+}
+
 .role-btn {
     margin: 0;
 }

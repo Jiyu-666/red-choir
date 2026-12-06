@@ -5,6 +5,7 @@ const {
 } = require('../../utils/songstore.js');
 const cloudConfig = require('../../utils/cloud-config.js');
 const cloudLibrary = require('../../utils/cloud-library.js');
+const { getUserProfile } = require('../../utils/user-profile.js');
 const defaultBranding = require('../../config/branding.js');
 
 function isUnconfirmedUnisonDraft(model) {
@@ -108,6 +109,11 @@ Page({
         const branding = resolveSelectBranding();
         const first = SONGS[0];
         const parts = (branding.select && branding.select.parts) || [];
+        const profile = getUserProfile();
+        const preferredPart = profile && parts.some((p) => p.id === profile.defaultPart)
+            ? profile.defaultPart
+            : '';
+        this._userSelectedPart = false;
         const baseSongs = isEnglishLocale() ? SONGS.map((song) => ({
             ...song, title: song.titleEn || song.title, subtitle: song.subtitleEn || song.subtitle,
         })) : SONGS;
@@ -119,7 +125,7 @@ Page({
             parts,
             selectedSongId: this.requestedSongId && getSong(this.requestedSongId)
                 ? this.requestedSongId : first?.id || '',
-            selectedPartId: parts[0] ? parts[0].id : '',
+            selectedPartId: preferredPart || (parts[0] ? parts[0].id : ''),
             choirEnabled: cloudConfig.TIER_MODE === 'tier1' && !!cloudConfig.ENABLE_CHOIR_WORKSPACE,
             shareEnabled: cloudConfig.TIER_MODE !== 'tier3' && !!cloudConfig.ENABLE_CLOUD_SHARE,
             notice: '',
@@ -223,10 +229,16 @@ Page({
             : (imported.some((model) => model.id === this.data.selectedSongId) || SONGS.some((song) => song.id === this.data.selectedSongId)
                 ? this.data.selectedSongId
                 : (SONGS[0]?.id || ''));
+        const parts = this.data.parts || [];
+        const profile = getUserProfile();
+        const nextPartPatch = !this._userSelectedPart && profile && parts.some((p) => p.id === profile.defaultPart)
+            ? { selectedPartId: profile.defaultPart }
+            : {};
         this.setData({
             importedSongs,
             ...filtered,
             selectedSongId: validSelected,
+            ...nextPartPatch,
             choirEnabled: cloudConfig.TIER_MODE === 'tier1' && !!cloudConfig.ENABLE_CHOIR_WORKSPACE,
             shareEnabled: cloudConfig.TIER_MODE !== 'tier3' && !!cloudConfig.ENABLE_CLOUD_SHARE,
             notice: '',
@@ -258,6 +270,7 @@ Page({
     },
 
     handlePartTap(event) {
+        this._userSelectedPart = true;
         this.setData({ selectedPartId: event.currentTarget.dataset.id });
     },
 

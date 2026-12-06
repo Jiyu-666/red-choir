@@ -2,6 +2,7 @@ const app = getApp();
 const defaultBranding = require('../../../config/branding.js');
 const cloudConfig = require('../../../utils/cloud-config.js');
 const cloudLibrary = require('../../../utils/cloud-library.js');
+const { PART_OPTIONS } = require('../../../utils/user-profile.js');
 
 const PART_ROLES = ['S', 'A', 'T', 'B'];
 
@@ -45,6 +46,7 @@ Page({
         occurrenceIndex: 0,
         partRole: 'S',
         partRoles: PART_ROLES,
+        partOptions: PART_OPTIONS,
         issueKind: 'wrong-pitch',
         note: '',
         resolutionNotes: {},

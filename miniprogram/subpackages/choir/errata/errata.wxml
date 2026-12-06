@@ -16,15 +16,15 @@
             <input class="input" type="number" value="{{occurrenceIndex}}" bindinput="handleOccurrenceInput" />
 
             <text class="field-label">{{branding.choir.errata.partLabel}}</text>
-            <view class="btn-row">
+            <view class="part-grid-2x2">
                 <button
-                    wx:for="{{partRoles}}"
-                    wx:key="*this"
+                    wx:for="{{partOptions}}"
+                    wx:key="id"
                     size="mini"
-                    class="{{partRole === item ? 'btn-primary inline-btn' : 'btn-secondary inline-btn'}}"
-                    data-role="{{item}}"
+                    class="{{partRole === item.id ? 'btn-primary inline-btn' : 'btn-secondary inline-btn'}}"
+                    data-role="{{item.id}}"
                     bindtap="handlePartRoleTap"
-                >{{item}}</button>
+                >{{item.label}}</button>
             </view>
 
             <text class="field-label">{{branding.choir.errata.issueKindLabel}}</text>

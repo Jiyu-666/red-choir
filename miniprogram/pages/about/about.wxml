@@ -6,9 +6,71 @@
         <text class="emergency-banner-text">{{emergencyBanner}}</text>
     </view>
 
-    <view class="card">
-        <text class="app-name">{{branding.appName}}</text>
-        <text class="body-text">{{branding.about.intro}}</text>
+    <view class="card profile-card">
+        <text class="section-title">{{branding.about.profileSectionTitle || '个人资料与所属合唱团'}}</text>
+
+        <view class="profile-row user-id-row">
+            <text class="field-label">{{branding.about.userIdLabel || '我的编号'}}</text>
+            <view class="user-id-actions">
+                <text class="user-id-pill">{{userId}}</text>
+                <button size="mini" class="btn-secondary compact-btn" bindtap="handleCopyUserId">{{branding.about.copyIdButton || '复制'}}</button>
+            </view>
+        </view>
+
+        <view class="profile-block">
+            <text class="field-label">{{branding.about.nicknameLabel || '排练昵称（选填）'}}</text>
+            <view class="nickname-row">
+                <input
+                    class="profile-input"
+                    maxlength="16"
+                    value="{{nickname}}"
+                    placeholder="{{branding.about.nicknamePlaceholder || '未填写（个人爱好者可留空）'}}"
+                    bindinput="handleNicknameInput"
+                />
+                <button size="mini" class="btn-primary compact-btn" bindtap="handleSaveProfile">{{branding.about.saveProfileButton || '保存资料'}}</button>
+            </view>
+        </view>
+
+        <view class="profile-block">
+            <text class="field-label">{{branding.about.defaultPartLabel || '常用声部（选填）'}}</text>
+            <view class="part-grid-2x2">
+                <view
+                    wx:for="{{partOptions}}"
+                    wx:key="id"
+                    class="{{defaultPart === item.id ? 'part-chip part-chip-active' : 'part-chip'}}"
+                    data-id="{{item.id}}"
+                    bindtap="handleDefaultPartTap"
+                >
+                    <text class="part-chip-label">{{item.label}}</text>
+                </view>
+            </view>
+        </view>
+
+        <view class="profile-block choir-block">
+            <text class="field-label">{{branding.about.choirSectionLabel || '所属合唱团'}}</text>
+            <view wx:if="{{myChoirs.length}}" class="choir-list">
+                <view
+                    wx:for="{{myChoirs}}"
+                    wx:key="choirId"
+                    class="choir-item"
+                    data-choir-id="{{item.choirId}}"
+                    bindtap="handleOpenChoirItem"
+                >
+                    <view class="choir-item-main">
+                        <text class="choir-item-name">{{item.name}}</text>
+                        <view class="choir-item-meta">
+                            <text class="role-badge {{item.role === 'leader' ? 'role-badge-leader' : (item.role === 'section_leader' ? 'role-badge-section' : 'role-badge-member')}}">{{item.roleLabel}}</text>
+                            <text wx:if="{{item.partRoleLabel}}" class="part-badge">{{item.partRoleLabel}}</text>
+                        </view>
+                    </view>
+                    <text class="entry-arrow">›</text>
+                </view>
+            </view>
+            <text wx:else class="empty-choir-text">{{branding.about.noChoirText || '暂未加入合唱团，不影响个人练唱。'}}</text>
+            <button class="btn-secondary enter-choir-btn" bindtap="handleOpenChoirWorkspace">{{branding.about.enterChoirButton || '进入合唱团工作区'}}</button>
+        </view>
+
+        <text class="profile-optional-hint">{{branding.about.profileOptionalHint || '个人爱好者不填资料、不加合唱团也能正常使用全部功能。'}}</text>
     </view>
 
     <view class="card practice-status-card">
@@ -32,21 +94,31 @@
         </view>
     </view>
 
-    <view class="card">
-        <text class="section-title">{{branding.about.upstreamTitle}}</text>
-        <text class="body-text" wx:for="{{branding.about.upstream}}" wx:key="index">{{item}}</text>
+    <view class="about-footer">
+        <button class="btn-secondary legal-entry-btn" bindtap="handleOpenLegalModal">{{branding.about.legalButton || '关于、开源许可与隐私说明'}}</button>
     </view>
 
-    <view class="card">
-        <text class="section-title">{{branding.about.licenseTitle}}</text>
-        <view class="license-item" wx:for="{{branding.about.licenses}}" wx:key="name">
-            <text class="license-name">{{item.name}}</text>
-            <text class="body-text">{{item.license}}</text>
+    <view class="legal-modal-mask" wx:if="{{legalModalOpen}}" bindtap="handleCloseLegalModal">
+        <view class="legal-modal-panel" catchtap="noop">
+            <view class="legal-modal-header">
+                <text class="legal-modal-title">{{branding.appName}}</text>
+                <button size="mini" class="btn-secondary legal-close-btn" bindtap="handleCloseLegalModal">{{branding.about.legalCloseButton || '关闭'}}</button>
+            </view>
+            <scroll-view scroll-y="true" class="legal-modal-body">
+                <text class="body-text">{{branding.about.intro}}</text>
+
+                <text class="legal-section-title">{{branding.about.upstreamTitle}}</text>
+                <text class="body-text" wx:for="{{branding.about.upstream}}" wx:key="index">{{item}}</text>
+
+                <text class="legal-section-title">{{branding.about.licenseTitle}}</text>
+                <view class="license-item" wx:for="{{branding.about.licenses}}" wx:key="name">
+                    <text class="license-name">{{item.name}}</text>
+                    <text class="body-text">{{item.license}}</text>
+                </view>
+
+                <text class="legal-section-title">{{branding.about.privacyTitle}}</text>
+                <text class="body-text">{{branding.about.privacy}}</text>
+            </scroll-view>
         </view>
-    </view>
-
-    <view class="card privacy-card">
-        <text class="section-title">{{branding.about.privacyTitle}}</text>
-        <text class="body-text">{{branding.about.privacy}}</text>
     </view>
 </view>

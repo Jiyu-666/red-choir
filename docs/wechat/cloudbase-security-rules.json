@@ -10,10 +10,13 @@
     "share_tokens": { "read": false, "write": false },
     "share_snapshots": { "read": false, "write": false },
     "errata_inbox": { "read": false, "write": false },
-    "abuse_reports": { "read": false, "write": false }
+    "abuse_reports": { "read": false, "write": false },
+    "announcements": { "read": false, "write": false },
+    "choir_assignments": { "read": false, "write": false },
+    "choir_homework": { "read": false, "write": false }
   },
   "storage": {
     "read": "auth != null && (/^user-scores\\//.test(resource.path) || /^omr-tmp\\//.test(resource.path)) && resource.openid == auth.openid",
-    "write": "auth != null && (/^user-scores\\/[A-Za-z0-9_-]+\\/[A-Za-z0-9_-]+\\/[a-f0-9]{64}-[a-f0-9]{32}\\.xml$/.test(resource.path) || /^omr-tmp\\//.test(resource.path)) && resource.openid == auth.openid"
+    "write": "auth != null && (/^user-scores\\/[A-Za-z0-9_-]+\\/[A-Za-z0-9_-]+\\/[a-f0-9]{64}-[a-f0-9]{32}\\.xml$/.test(resource.path) || /^choir-homework\\/[A-Za-z0-9_-]+\\/[A-Za-z0-9_-]+\\/[A-Za-z0-9_-]+\\/[a-f0-9]{32}\\.(?:mp3|m4a|aac)$/.test(resource.path) || /^omr-tmp\\//.test(resource.path)) && resource.openid == auth.openid"
   }
 }

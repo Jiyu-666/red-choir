@@ -8,15 +8,15 @@
         </view>
         <view class="landing-field">
             <text class="field-label">{{branding.shareLanding.partRoleLabel}}</text>
-            <view class="role-row">
+            <view class="part-grid-2x2">
                 <button
-                    wx:for="{{partRoles}}"
-                    wx:key="*this"
+                    wx:for="{{partOptions}}"
+                    wx:key="id"
                     size="mini"
-                    class="{{partRole === item ? 'btn-primary role-btn' : 'btn-secondary role-btn'}}"
-                    data-role="{{item}}"
+                    class="{{partRole === item.id ? 'btn-primary role-btn' : 'btn-secondary role-btn'}}"
+                    data-role="{{item.id}}"
                     bindtap="handlePartRoleTap"
-                >{{item}}</button>
+                >{{item.label}}</button>
             </view>
         </view>
         <view class="landing-field">

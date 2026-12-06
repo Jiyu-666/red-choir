@@ -33,6 +33,8 @@ const DEFINITIVE_SERVER_ERROR_CODES = new Set([
   'LIBRARY_TIER_DISABLED',
   'LIBRARY_NOT_FOUND',
   'LIBRARY_INVALID_SCORE',
+  'LIBRARY_MODERATION_REJECTED',
+  'LIBRARY_STORAGE_FORBIDDEN',
   'LIBRARY_AUTH_REQUIRED',
   'LIBRARY_FORBIDDEN_APP',
   'LIBRARY_FORBIDDEN_ENV',
@@ -78,6 +80,12 @@ async function call(cloud, action, payloadFields = {}) {
       throw failure('LIBRARY_INVALID_SCORE', 'Invalid abuse report detail.');
     }
     assertNoAudioPayload({ ...data, detail: undefined });
+  } else if (action === 'reserveHomeworkUpload') {
+    const { ext: _ext, ...rest } = data;
+    assertNoAudioPayload(rest);
+  } else if (action === 'submitHomework') {
+    const { audioFileID: _audioFileID, ...rest } = data;
+    assertNoAudioPayload(rest);
   } else {
     assertNoAudioPayload(data);
   }
@@ -572,6 +580,12 @@ async function revokeChoirMember(params = {}) {
   return call(await cloudForTap(), 'revokeChoirMember', params);
 }
 
+async function setChoirMemberRole(params = {}) {
+  assertChoirEnabled();
+  assertNoAudioPayload(params);
+  return call(await cloudForTap(), 'setChoirMemberRole', params);
+}
+
 async function rotateInviteCode(choirIdOrParams) {
   assertChoirEnabled();
   const payload = typeof choirIdOrParams === 'string' ? { choirId: choirIdOrParams } : (choirIdOrParams || {});
@@ -748,6 +762,118 @@ async function reportAbuse(params = {}) {
   return call(await cloudForTap(), 'reportAbuse', params);
 }
 
+// --- Choir Section-Leader & Voice Homework Workflow (Tier 1) ---
+
+async function createHomeworkAssignment(params = {}) {
+  assertChoirEnabled();
+  assertNoAudioPayload(params);
+  return call(await cloudForTap(), 'createHomeworkAssignment', params);
+}
+
+async function listHomeworkAssignments(choirIdOrParams) {
+  assertChoirEnabled();
+  const payload = typeof choirIdOrParams === 'string' ? { choirId: choirIdOrParams } : (choirIdOrParams || {});
+  assertNoAudioPayload(payload);
+  const res = await call(await cloudForTap(), 'listHomeworkAssignments', payload);
+  return res.items || [];
+}
+
+async function closeHomeworkAssignment(params = {}) {
+  assertChoirEnabled();
+  assertNoAudioPayload(params);
+  return call(await cloudForTap(), 'closeHomeworkAssignment', params);
+}
+
+async function submitHomeworkAudio({ choirId, assignmentId, tempFilePath, durationSec, byteSize, note, partRole } = {}) {
+  assertChoirEnabled();
+  if (!choirId || !assignmentId) {
+    throw failure('LIBRARY_INVALID_SCORE', 'Choir ID and assignment ID are required.');
+  }
+  if (typeof tempFilePath !== 'string' || !tempFilePath.trim()) {
+    throw failure('LIBRARY_INVALID_SCORE', 'Audio file path is required.');
+  }
+  const dur = Number(durationSec);
+  if (!Number.isFinite(dur) || dur < 1 || dur > 240) {
+    throw failure('LIBRARY_INVALID_SCORE', 'Audio duration must be between 1 and 240 seconds.');
+  }
+  let size = Number(byteSize);
+  if (!Number.isSafeInteger(size) || size < 1) {
+    try {
+      const fsm = typeof wx !== 'undefined' && typeof wx.getFileSystemManager === 'function' ? wx.getFileSystemManager() : null;
+      const stat = fsm && typeof fsm.statSync === 'function' ? fsm.statSync(tempFilePath) : null;
+      if (stat && Number.isSafeInteger(stat.size)) size = stat.size;
+    } catch (_) { /* Keep validation below. */ }
+  }
+  if (!Number.isSafeInteger(size) || size < 1 || size > 3 * 1024 * 1024) {
+    throw failure('LIBRARY_INVALID_SCORE', 'Audio file size must be between 1 byte and 3 MiB.');
+  }
+  const extMatch = /\.(mp3|m4a|aac)(?:$|\?)/i.exec(tempFilePath.trim());
+  const ext = extMatch ? extMatch[1].toLowerCase() : 'mp3';
+  if (note !== undefined && typeof note !== 'string') {
+    throw failure('LIBRARY_INVALID_SCORE', 'Invalid homework note.');
+  }
+  assertNoAudioPayload({ choirId, assignmentId, durationSec: dur, byteSize: size, note, partRole });
+
+  const cloud = await cloudForTap();
+  if (typeof cloud.uploadFile !== 'function') {
+    throw failure('LIBRARY_UNAVAILABLE', 'Cloud file upload is unavailable.');
+  }
+  const reserved = await call(cloud, 'reserveHomeworkUpload', {
+    choirId,
+    assignmentId,
+    byteSize: size,
+    durationSec: dur,
+    ext,
+    ...(partRole ? { partRole } : {}),
+  });
+  if (!reserved.uploadToken || !reserved.cloudPath) {
+    throw failure('LIBRARY_STORAGE_FORBIDDEN', 'Failed to reserve homework audio upload.');
+  }
+  const uploaded = await cloud.uploadFile({
+    cloudPath: reserved.cloudPath,
+    filePath: tempFilePath,
+    config,
+  });
+  const audioFileID = uploaded?.fileID;
+  if (typeof audioFileID !== 'string' || !audioFileID.endsWith('/' + reserved.cloudPath)) {
+    throw failure('LIBRARY_STORAGE_FORBIDDEN', 'Uploaded audio file ID could not be verified.');
+  }
+  return call(cloud, 'submitHomework', {
+    choirId,
+    assignmentId,
+    uploadToken: reserved.uploadToken,
+    audioFileID,
+    durationSec: dur,
+    byteSize: size,
+    ...(note !== undefined ? { note } : {}),
+    ...(partRole ? { partRole } : {}),
+  });
+}
+
+async function withdrawHomework(params = {}) {
+  assertChoirEnabled();
+  assertNoAudioPayload(params);
+  return call(await cloudForTap(), 'withdrawHomework', params);
+}
+
+async function listHomeworkSubmissions(params = {}) {
+  assertChoirEnabled();
+  assertNoAudioPayload(params);
+  return call(await cloudForTap(), 'listHomeworkSubmissions', params);
+}
+
+async function getHomeworkAudioUrl(params = {}) {
+  assertChoirEnabled();
+  assertNoAudioPayload(params);
+  return call(await cloudForTap(), 'getHomeworkAudioUrl', params);
+}
+
+async function reviewHomework(params = {}) {
+  assertChoirEnabled();
+  assertNoAudioPayload(params);
+  return call(await cloudForTap(), 'reviewHomework', params);
+}
+
 module.exports = {
   CLOUD_ENV_ID,
   FUNCTION_NAME,
@@ -766,6 +892,7 @@ module.exports = {
   leaveChoir,
   listChoirMembers,
   revokeChoirMember,
+  setChoirMemberRole,
   rotateInviteCode,
   publishChoirScore,
   updateChoirScore,
@@ -778,4 +905,12 @@ module.exports = {
   listErrata,
   resolveErrata,
   reportAbuse,
+  createHomeworkAssignment,
+  listHomeworkAssignments,
+  closeHomeworkAssignment,
+  submitHomeworkAudio,
+  withdrawHomework,
+  listHomeworkSubmissions,
+  getHomeworkAudioUrl,
+  reviewHomework,
 };

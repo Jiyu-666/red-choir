@@ -56,6 +56,12 @@
     margin: 12rpx 0;
 }
 
+.subtab-strip {
+    margin: 16rpx 0 8rpx;
+    padding-bottom: 12rpx;
+    border-bottom: 1rpx solid #eadfd8;
+}
+
 .choir-pill {
     padding: 10rpx 20rpx;
     border-radius: 18rpx;
@@ -110,6 +116,18 @@
     align-items: center;
 }
 
+.member-info {
+    display: flex;
+    flex-direction: column;
+    gap: 4rpx;
+}
+
+.member-label {
+    font-size: 26rpx;
+    color: #2f2623;
+    font-weight: 500;
+}
+
 .score-title {
     font-size: 30rpx;
     font-weight: 600;
@@ -144,7 +162,108 @@
 }
 
 .role-strip {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12rpx;
     margin-bottom: 16rpx;
+}
+
+.role-btn {
+    width: 100%;
+    margin: 0;
+    text-align: center;
+}
+
+.hw-create-box {
+    background: #faf6f2;
+    border-radius: 16rpx;
+    padding: 16rpx;
+    margin: 12rpx 0 20rpx;
+}
+
+.hw-card {
+    padding: 18rpx 0;
+    border-bottom: 1rpx solid #eadfd8;
+    display: flex;
+    flex-direction: column;
+    gap: 10rpx;
+}
+
+.hw-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12rpx;
+}
+
+.status-pill {
+    font-size: 20rpx;
+    color: #982d3d;
+    background: #fdf3f1;
+    border-radius: 12rpx;
+    padding: 4rpx 12rpx;
+}
+
+.hw-my-box,
+.hw-record-box,
+.hw-subs-panel {
+    background: #faf6f2;
+    border-radius: 14rpx;
+    padding: 14rpx;
+    display: flex;
+    flex-direction: column;
+    gap: 10rpx;
+}
+
+.hw-status-ok {
+    font-size: 24rpx;
+    font-weight: 600;
+    color: #1e8449;
+}
+
+.hw-feedback-box {
+    background: #ffffff;
+    border-left: 6rpx solid #982d3d;
+    border-radius: 8rpx;
+    padding: 10rpx 14rpx;
+}
+
+.hw-feedback-author {
+    display: block;
+    font-size: 22rpx;
+    font-weight: 600;
+    color: #7b241c;
+}
+
+.hw-feedback-text {
+    display: block;
+    font-size: 24rpx;
+    color: #2f2623;
+    margin-top: 4rpx;
+}
+
+.hw-note-input {
+    margin-top: 8rpx;
+    margin-bottom: 8rpx;
+}
+
+.hw-leader-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 10rpx;
+}
+
+.hw-sub-row {
+    padding: 12rpx 0;
+    border-top: 1rpx solid #eadfd8;
+    display: flex;
+    flex-direction: column;
+    gap: 8rpx;
+}
+
+.hw-unsubmitted {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8rpx;
 }
 
 .leave-btn {
