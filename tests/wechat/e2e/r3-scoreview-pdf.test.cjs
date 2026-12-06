@@ -707,13 +707,13 @@ test('T1-F07-05: visibleRange virtualizes long score to viewport +-1 screen on s
   }
 });
 
-test('T2-F07-01: Extreme narrow viewport (280px min clamp and 360px standard mobile)', () => {
+test('T2-F07-01: Score layout uses the measured canvas width on narrow and standard screens', () => {
   const host240 = createWxHost({ windowWidth: 240, windowHeight: 500 });
   try {
     host240.bootApp();
     const p240 = host240.loadPage('pages/scoreview/scoreview.js');
     p240.onLoad({ songId: 'demo-satb-warmup' });
-    assert.equal(p240.data.viewportWidth, 280);
+    assert.equal(p240.data.viewportWidth, 240);
     assert.equal(p240.data.violations, 0);
     assert.ok(p240.data.systemCount >= 1);
   } finally {

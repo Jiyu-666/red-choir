@@ -422,6 +422,7 @@ test('hidden reference preview schedules zero nodes and clears in-flight preview
       assert.equal(host.audio.tones.length, 0, awaitPoint);
       assert.equal(host.audio.clicks.length, 0, awaitPoint);
       assert.equal(page.data.previewing, false, awaitPoint);
+      assert.equal(page.referenceFeed, null, awaitPoint);
       page.onShow();
     }
     page.unload();

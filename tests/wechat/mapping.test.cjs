@@ -6,6 +6,7 @@
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
 const path = require('node:path');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -51,6 +52,20 @@ function loadMappingPage() {
   page.setData = function setData(patch) { Object.assign(this.data, patch); };
   return page;
 }
+
+test('unison consent uses a switch and refreshes confirmation for both boolean values', () => {
+  const wxml = readFileSync(path.join(MP, 'pages', 'mapping', 'mapping.wxml'), 'utf8');
+  assert.match(wxml, /<switch\b[^>]*checked="{{unisonAllowed}}"[^>]*bindchange="handleUnisonChange"/);
+  assert.doesNotMatch(wxml, /<checkbox\b[^>]*bindchange=/);
+
+  createHost();
+  const page = loadMappingPage();
+  const states = [];
+  page.refreshState = () => states.push(page.data.unisonAllowed);
+  page.handleUnisonChange({ detail: { value: true } });
+  page.handleUnisonChange({ detail: { value: false } });
+  assert.deepEqual(states, [true, false]);
+});
 
 const NOTE = (step, octave, voice, staff) =>
   `<note><pitch><step>${step}</step><octave>${octave}</octave></pitch><duration>4</duration><voice>${voice}</voice>${staff ? `<staff>${staff}</staff>` : ''}<type>whole</type></note>`;

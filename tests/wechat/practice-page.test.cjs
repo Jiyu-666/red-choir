@@ -10,6 +10,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
+const { createWxHost } = require('./e2e/helpers/wx-runtime.cjs');
 
 const MINIPROGRAM = path.join(__dirname, '..', '..', 'miniprogram');
 const PRACTICE_PAGE = path.join(MINIPROGRAM, 'pages', 'practice', 'practice.js');
@@ -53,6 +54,8 @@ test('缺少录音接口时 onLoad 不抛异常，且页面数据完整', () => 
   assert.ok(page.data.scoreRows.length > 0, '简谱行必须生成');
   assert.equal(page.data.roleName, '女高音 S');
   assert.equal(page.data.micSupported, false);
+  assert.equal(page.data.hasPiano, false);
+  assert.equal(page.data.mixMode, 'solo');
   assert.ok(page.data.notice.length > 0, '能力缺失必须给出可见提示');
 });
 
@@ -453,7 +456,7 @@ test('钢琴跟唱 + 节拍器 + 光标在「钢琴引子休止 + 曲中变速�
       redirectTo: () => {},
       openSetting: () => {},
     });
-    page.onLoad({ songId: model.id, role: 'S', bpm: String(reqBpm) });
+    page.onLoad({ songId: model.id, role: 'S', bpm: String(reqBpm), mixMode: 'solo' });
     assert.equal(page.data.bpm, reqBpm);
     assert.equal(page.data.scoreRows.length, 10, '包含前 4 小节钢琴引子休止行');
     assert.equal(page.data.scoreRows[0].isRestMeasure, true);
@@ -483,45 +486,47 @@ test('钢琴跟唱 + 节拍器 + 光标在「钢琴引子休止 + 曲中变速�
     page.toggleMetronome();
     page.togglePiano();
 
-    await page.handleStart();
-    // 跳过预备拍并步进到第 5 小节中段与第 9 小节
-    const m5Start = page.plan.measures[4].startSeconds;
-    const m9Start = page.plan.measures[8].startSeconds;
+    try {
+      await page.handleStart();
+      // 跳过预备拍并步进到第 5 小节中段与第 9 小节
+      const m5Start = page.plan.measures[4].startSeconds;
+      const m9Start = page.plan.measures[8].startSeconds;
 
-    clockNow = page.planStartClock + 0.5;
-    page.feedAudio();
-    page.tick();
-    assert.equal(page.data.inRest, true, '第 1 小节钢琴引子期处于休止状态');
-    assert.equal(page.data.currentNoteKey, '');
-    assert.equal(page.data.currentMeasure, 1);
-
-    // 推到全曲结束，检查所有钢琴音符与节拍点完全同源缩放
-    while (clockNow <= page.planStartClock + page.plan.durationSeconds + 0.25) {
+      clockNow = page.planStartClock + 0.5;
       page.feedAudio();
-      clockNow += 0.1;
+      page.tick();
+      assert.equal(page.data.inRest, true, '第 1 小节钢琴引子期处于休止状态');
+      assert.equal(page.data.currentNoteKey, '');
+      assert.equal(page.data.currentMeasure, 1);
+
+      // 推到全曲结束，检查所有钢琴音符与节拍点完全同源缩放
+      while (clockNow <= page.planStartClock + page.plan.durationSeconds + 0.25) {
+        page.feedAudio();
+        clockNow += 0.1;
+      }
+      clockNow = page.planStartClock + m5Start + 0.05;
+      page.tick();
+      assert.equal(page.data.inRest, false);
+      assert.equal(page.data.currentMeasure, 5);
+      assert.equal(page.data.currentBpm, Math.round(69 * speed));
+      assert.equal(page.data.activeMeasureId, 'm-4');
+      assert.equal(page.data.currentNoteKey, page.plan.notes[0].key);
+
+      clockNow = page.planStartClock + m9Start + 0.05;
+      page.tick();
+      assert.equal(page.data.currentMeasure, 9);
+      assert.equal(page.data.currentBpm, Math.round(108 * speed));
+
+      // scheduledBuffers[0] 是起音，[1] 是第 5 小节人声入口音符，[5] 是第 9 小节音符
+      assert.ok(Math.abs(scheduledBuffers[1].at - (page.planStartClock + m5Start)) < 1e-6);
+      assert.ok(Math.abs(scheduledBuffers[5].at - (page.planStartClock + m9Start)) < 1e-6);
+      // 对应的节拍器强拍也落在同一时刻
+      assert.ok(emittedClicks.some((c) => c.down && Math.abs(c.at - (page.planStartClock + m5Start)) < 1e-6));
+      assert.ok(emittedClicks.some((c) => c.down && Math.abs(c.at - (page.planStartClock + m9Start)) < 1e-6));
+    } finally {
+      page.handleStop();
+      page.clearTimers();
     }
-    clockNow = page.planStartClock + m5Start + 0.05;
-    page.tick();
-    assert.equal(page.data.inRest, false);
-    assert.equal(page.data.currentMeasure, 5);
-    assert.equal(page.data.currentBpm, Math.round(69 * speed));
-    assert.equal(page.data.activeMeasureId, 'm-4');
-    assert.equal(page.data.currentNoteKey, page.plan.notes[0].key);
-
-    clockNow = page.planStartClock + m9Start + 0.05;
-    page.tick();
-    assert.equal(page.data.currentMeasure, 9);
-    assert.equal(page.data.currentBpm, Math.round(108 * speed));
-
-    // scheduledBuffers[0] 是起音，[1] 是第 5 小节人声入口音符，[5] 是第 9 小节音符
-    assert.ok(Math.abs(scheduledBuffers[1].at - (page.planStartClock + m5Start)) < 1e-6);
-    assert.ok(Math.abs(scheduledBuffers[5].at - (page.planStartClock + m9Start)) < 1e-6);
-    // 对应的节拍器强拍也落在同一时刻
-    assert.ok(emittedClicks.some((c) => c.down && Math.abs(c.at - (page.planStartClock + m5Start)) < 1e-6));
-    assert.ok(emittedClicks.some((c) => c.down && Math.abs(c.at - (page.planStartClock + m9Start)) < 1e-6));
-
-    page.handleStop();
-    page.clearTimers();
   }
 });
 
@@ -619,9 +624,13 @@ test('BPM 跨页回环与结果页 1 起小节号映射：practice ↔ scoreview
   assert.equal(redirectUrls[0], '/pages/result/result');
   assert.equal(sharedApp.globalData.lastPractice.bpm, 135);
   assert.deepEqual(sharedApp.globalData.lastPractice.measureNumbers, [1, 2, 3, 4]);
+  const summary = sharedApp.globalData.lastPractice;
+  practice.onUnload();
+  assert.strictEqual(sharedApp.globalData.lastPractice, summary);
 
   const { page: resultPage } = loadPageModule(path.join('pages', 'result', 'result.js'), wxBase, sharedApp);
   resultPage.onLoad();
+  assert.equal(resultPage.data.hasResult, true);
   assert.deepEqual(resultPage.data.problemMeasures, [1, 3], '0 起索引必须映射为 1 起小节号，严禁第 0 小节');
   assert.equal(resultPage.data.bpm, 135);
   assert.equal(sharedApp.globalData.lastPractice, null, '结果页读取后立即清除全局暂存');
@@ -630,6 +639,140 @@ test('BPM 跨页回环与结果页 1 起小节号映射：practice ↔ scoreview
   assert.ok(redirectUrls[1].includes('songId=demo-satb-warmup'));
   assert.ok(redirectUrls[1].includes('role=T'));
   assert.ok(redirectUrls[1].includes('bpm=135'), '重练必须带回 BPM');
+});
+
+test('unloading practice without a result handoff clears the shared summary', () => {
+  const { page, appObj } = loadPageModule(path.join('pages', 'practice', 'practice.js'), {});
+  page.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+  appObj.globalData.lastPractice = { stale: true };
+  page.onUnload();
+  assert.equal(appObj.globalData.lastPractice, null);
+});
+
+test('cue unlocks interrupted audio synchronously and replaces active preview and cue tones', async () => {
+  const { page } = loadPracticePage({});
+  page.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+  const calls = [];
+  let finishResume;
+  page.engine = {
+    available: true,
+    context: { state: 'interrupted' },
+    ensureReady() {
+      calls.push('unlock');
+      return new Promise((resolve) => { finishResume = resolve; });
+    },
+    stopTones: () => calls.push('stop tones'),
+    playTone: (midi) => calls.push(midi),
+    close() {},
+  };
+  page.piano.stopSingleNote = () => calls.push('stop single note');
+  page.previewFeed = { stop: () => calls.push('stop preview') };
+  page.setData({ previewing: true });
+  try {
+    const cue = page.handleCue();
+    assert.deepEqual(calls, ['unlock']);
+    finishResume(true);
+    await cue;
+    assert.equal(page.data.previewing, false);
+    assert.equal(calls[1], 'stop preview');
+    assert.ok(calls.slice(2, -1).includes('stop tones'));
+    assert.ok(calls.slice(2, -1).includes('stop single note'));
+    assert.equal(calls.at(-1), page.firstPitch);
+  } finally {
+    page.onUnload();
+  }
+});
+
+test('finishing a non-looping attempt cancels the queued cue and count-in', async () => {
+  const host = createWxHost({ hasRecorder: false });
+  host.bootApp();
+  const page = host.loadPage('practice', { query: { songId: 'demo-satb-warmup', role: 'S' } });
+  try {
+    await page.handleStart();
+    assert.equal(page.loopEndSeconds, null);
+    assert.equal(page.data.phase, 'leadin');
+    const { tones, clicks } = host.audio;
+    assert.ok(tones.length > 0);
+    assert.ok(clicks.length > 0);
+    assert.ok(tones.every(({ stopTime }) => stopTime > 0));
+    assert.ok(clicks.every(({ _oscRecord }) => _oscRecord.stopTime > 0));
+
+    page.finishAttempt();
+    assert.ok(tones.every(({ stopTime }) => stopTime === 0));
+    assert.ok(clicks.every(({ _oscRecord }) => _oscRecord.stopTime === 0));
+    assert.equal(host.audio.closeCount, 0);
+  } finally {
+    page.unload();
+    host.cleanup();
+  }
+});
+
+test('playClick drops overdue clicks and clamps a late click to the remaining window', () => {
+  const host = createWxHost();
+  const { createAudioEngine } = require('../../miniprogram/utils/audio.js');
+  const engine = createAudioEngine();
+  try {
+    host.audio.currentTime = 10;
+    assert.equal(engine.playClick(9.94, true), false);
+    assert.equal(engine.playClick(9.98, true, 10.001), false);
+    assert.equal(host.audio.clicks.length, 0);
+
+    assert.equal(engine.playClick(9.98, true, 10.004), true);
+    const [click] = host.audio.clicks;
+    const [start, attack, end] = click._oscRecord.gainEvents;
+    assert.equal(click.at, 10);
+    assert.equal(start.time, click.at);
+    assert.ok(start.time < attack.time && attack.time < end.time);
+    assert.equal(end.time, 10.004);
+    assert.equal(click._oscRecord.stopTime, end.time);
+  } finally {
+    engine.close();
+    host.cleanup();
+  }
+});
+
+test('onHide during pending microphone permission resets start token so onShow allows immediate re-entry', async () => {
+  let resolveAuth;
+  const manager = {
+    onFrameRecorded() {}, onError() {}, onInterruptionBegin() {}, onStop() {},
+    start() {}, stop() {},
+  };
+  const { page } = loadPracticePage({
+    getRecorderManager: () => manager,
+    authorize({ success }) { resolveAuth = success; },
+  });
+  page.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+  try {
+    const first = page.handleStart();
+    assert.ok(page._startToken > 0);
+    page.onHide();
+    assert.equal(page._startToken, 0);
+    assert.equal(page._starting, false);
+    resolveAuth();
+    await first;
+    assert.equal(page.data.phase, 'ready');
+  } finally {
+    page.onUnload();
+  }
+});
+
+test('result returns to the nearest song picker and redirects when none is available', (t) => {
+  const calls = [];
+  const { page } = loadPageModule(path.join('pages', 'result', 'result.js'), {
+    navigateBack: ({ delta }) => calls.push(delta),
+    redirectTo: ({ url }) => calls.push(url),
+  });
+  const original = global.getCurrentPages;
+  t.after(() => {
+    if (original === undefined) delete global.getCurrentPages;
+    else global.getCurrentPages = original;
+  });
+  global.getCurrentPages = () => ['select', 'scoreview', 'select', 'scoreview', 'result']
+    .map((name) => ({ route: 'pages/' + name + '/' + name }));
+  page.handleBack();
+  delete global.getCurrentPages;
+  page.handleBack();
+  assert.deepEqual(calls, [2, '/pages/select/select']);
 });
 
 test('歧义/过期/未确认映射/无效声部/缺失曲目在 select 与 practice 严格拦截', () => {

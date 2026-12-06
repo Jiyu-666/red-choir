@@ -145,7 +145,7 @@ Page({
       this.setData({ error: text.imageUnsupported || '' });
       return;
     }
-    this.setData({ busy: true, error: '', warning: '', cells: [], canConfirm: false, stage: text.choosing || '' });
+    this.setData({ busy: true, stage: text.choosing || '' });
     wx.chooseMedia({
       count: 1,
       mediaType: ['image'],
@@ -153,14 +153,20 @@ Page({
       success: (res) => {
         const file = res.tempFiles && res.tempFiles[0];
         if (!file) { this.fail(text.choosing || '', new Error('未返回文件')); return; }
-        this.setData({ imagePath: file.tempFilePath });
+        this.setData({ imagePath: file.tempFilePath, error: '', warning: '', cells: [], canConfirm: false });
         if (this.data.mode === 'staff') {
           this.decodeAndRecognizeStaffImage(file.tempFilePath);
         } else {
           this.decodeAndRecognize(file.tempFilePath);
         }
       },
-      fail: (err) => this.fail(text.choosing || '', err),
+      fail: (err) => {
+        if (typeof err?.errMsg === 'string' && /cancel/i.test(err.errMsg)) {
+          this.setData({ busy: false, stage: '' });
+          return;
+        }
+        this.fail(text.choosing || '', err);
+      },
     });
   },
 

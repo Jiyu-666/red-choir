@@ -926,7 +926,7 @@ test('T5-2.1: mapping.js handleSplitDivisiVoice preserves unsplit this.doc & blo
   }
 });
 
-test('T5-2.2: practice.js handleStart supersedes in-flight handlePreview piano.prepare() without leaking scheduleAll or phaseText', async () => {
+test('T5-2.2: practice.js handleStart supersedes in-flight preview preparation without starting a feed', async () => {
   const host = createWxHost();
   let pr = null;
   try {
@@ -936,15 +936,14 @@ test('T5-2.2: practice.js handleStart supersedes in-flight handlePreview piano.p
     pr.setData({ demoMode: true, pianoOn: false });
 
     let resolvePreviewPrepare;
-    let scheduleAllCalls = 0;
+    let scheduleNoteCalls = 0;
     let stopAllCalls = 0;
     pr.piano = {
       supported: () => true,
       decodedCount: 1,
       prepare: () => new Promise((resolve) => { resolvePreviewPrepare = resolve; }),
-      scheduleAll: () => { scheduleAllCalls += 1; return 1; },
       scheduleCue: () => {},
-      scheduleNote: () => {},
+      scheduleNote: () => { scheduleNoteCalls += 1; },
       stopAll: () => { stopAllCalls += 1; },
     };
 
@@ -964,7 +963,8 @@ test('T5-2.2: practice.js handleStart supersedes in-flight handlePreview piano.p
     resolvePreviewPrepare();
     await previewP;
 
-    assert.equal(scheduleAllCalls, 0, 'Superseded preview must NOT call scheduleAll');
+    assert.equal(scheduleNoteCalls, 0, 'Superseded preview must NOT schedule a note');
+    assert.equal(pr.previewFeed, null);
     assert.equal(pr.data.previewing, false);
     assert.equal(pr.previewTimer, null);
     assert.equal(pr.data.phase, 'leadin');
@@ -983,6 +983,7 @@ test('T5-2.2: practice.js handleStart supersedes in-flight handlePreview piano.p
     await previewP2;
     assert.equal(pr.data.phase, 'leadin');
     assert.equal(pr.data.notice, '', 'Superseded preview rejection must NOT pollute active attempt notice');
+    assert.equal(pr.previewFeed, null);
     pr.handleStop();
   } finally {
     if (pr) pr.onUnload();
@@ -1289,6 +1290,7 @@ test('T5-7.1: practice.js stale piano1.prepare() settlement after onHide -> onSh
     assert.equal(stopAll4Calls, stop4BeforeStale, 'Stale handlePreview piano3.prepare() resolve must NOT call stopAll on piano4');
     assert.equal(pr.data.phase, 'leadin');
     assert.equal(pr.data.previewing, false);
+    assert.equal(pr.previewFeed, null);
     pr.handleStop();
   } finally {
     if (pr) pr.onUnload();

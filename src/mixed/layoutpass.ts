@@ -7,7 +7,7 @@ import { Font } from "../pagetree/font";
 import { Group } from "../pagetree/pageitem";
 import { GlyphCodes, type MetaData } from "../smufl/smufl";
 import { xmlPos } from "../model/xmlsurface";
-import { fixedJianpuKey, jianpuColumnReach, jianpuTimeSignature, movableJianpuKey } from "./jianpuoverlay";
+import { fixedJianpuKey, jianpuColumnReach, jianpuTimeSignature, measureRestZeroCount, movableJianpuKey } from "./jianpuoverlay";
 import { inkBounds } from "./ink";
 import {
   BarGlyph,
@@ -351,7 +351,7 @@ function autoMeasureSlots(score: StaffLayout, mi: number): Slot[] {
         const r = jpReach.get(key) ?? { left: 0, right: 0, dashHalf: 0, count: 0 };
         r.left = Math.min(r.left, ink.left);
         r.right = Math.max(r.right, ink.right);
-        const count = ch.measureRest ? md.measureInfo.dur.numerator : ch.dur.toInt();
+        const count = ch.measureRest ? measureRestZeroCount(ch.dur, md.measureInfo.dur) : ch.dur.toInt();
         if (ch.noteType.toFloat() > 1 && count > 1) {
           const dash = eng.mixFont.charBound(ch.rest ? "0" : "-");
           r.dashHalf = Math.max(r.dashHalf, ch.rest ? dash.width / 2 : (dash.width + dash.height) / 2);

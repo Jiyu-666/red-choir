@@ -6,6 +6,7 @@
  * 由 scripts/trim-soundfont.mjs 从上游随包资源生成。
  */
 const SAMPLES = require('../piano/samples.js');
+const { ClickFeed, LOOKAHEAD_SECONDS } = require('./metronome.js');
 const {
   RELEASE,
   envelope,
@@ -35,13 +36,13 @@ for (const name of Object.keys(SAMPLES)) {
 const contextSamples = new WeakMap();
 
 function createPianoPlayer(engine) {
-  const context = engine && engine.context;
   const emptyCache = () => ({ buffers: new Map(), pending: new Map(), queue: [], active: 0 });
-  if (context && !contextSamples.has(context)) {
-    contextSamples.set(context, emptyCache());
+  const localCache = emptyCache();
+  function samplesFor(context) {
+    if (!context) return localCache;
+    if (!contextSamples.has(context)) contextSamples.set(context, emptyCache());
+    return contextSamples.get(context);
   }
-  const cache = context ? contextSamples.get(context) : emptyCache();
-  const { buffers, pending, queue } = cache;
   const nodes = new Set();
   let singleNote = null;
 
@@ -51,17 +52,21 @@ function createPianoPlayer(engine) {
       && typeof engine.decodeMp3Base64 === 'function');
   }
 
-  function pumpDecodes() {
-    while (cache.active < 4 && queue.length) {
+  function pumpDecodes(cache, context) {
+    const { buffers, pending, queue } = cache;
+    while (cache.active < 2 && queue.length) {
       cache.active += 1;
       const { key, resolve, reject } = queue.shift();
-      Promise.resolve().then(() => engine.decodeMp3Base64(BASE64_OF.get(key))).then((buffer) => {
+      Promise.resolve().then(() => {
+        if (engine.context !== context) throw new Error('Audio context changed during sample preparation');
+        return engine.decodeMp3Base64(BASE64_OF.get(key));
+      }).then((buffer) => {
         buffers.set(key, buffer);
         resolve();
       }, reject).finally(() => {
         pending.delete(key);
         cache.active -= 1;
-        pumpDecodes();
+        pumpDecodes(cache, context);
       });
     }
   }
@@ -73,6 +78,9 @@ function createPianoPlayer(engine) {
       err.code = 'PIANO_UNAVAILABLE';
       throw err;
     }
+    const context = engine.context;
+    const cache = samplesFor(context);
+    const { buffers, pending, queue } = cache;
     const keys = notes === undefined ? SAMPLE_KEYS : requiredSampleKeys(notes, SAMPLE_KEYS);
     let done = 0;
     // 同一上下文的播放者共用解码队列和未完成任务。
@@ -81,7 +89,7 @@ function createPianoPlayer(engine) {
         if (!pending.has(key)) {
           pending.set(key, new Promise((resolve, reject) => queue.push({ key, resolve, reject })));
         }
-        pumpDecodes();
+        pumpDecodes(cache, context);
         try {
           await pending.get(key);
         } catch (err) {
@@ -101,7 +109,7 @@ function createPianoPlayer(engine) {
     const schedule = accompaniment ? engine.scheduleAccompanimentBuffer : engine.scheduleBuffer;
     if (!schedule) return null;
     const key = chooseSampleKey(note.pitch, SAMPLE_KEYS);
-    const buffer = buffers.get(key);
+    const buffer = samplesFor(engine.context).buffers.get(key);
     if (!buffer) return null;
     const rate = playbackRateFor(note.pitch, key);
     const win = noteWindow(note, fromSeconds, maxEndSeconds, buffer.duration / rate);
@@ -144,7 +152,8 @@ function createPianoPlayer(engine) {
 
   /** 用真实采样给出 0.6 秒起音（与网页端 transport.start 一致）。 */
   function scheduleCue(midi, at) {
-    return scheduleNote({ startSeconds: 0, endSeconds: 0.6, pitch: midi, velocity: 100 }, at);
+    singleNote = scheduleNote({ startSeconds: 0, endSeconds: 0.6, pitch: midi, velocity: 100 }, at);
+    return singleNote;
   }
 
   function stopSingleNote(fadeSeconds = 0) {
@@ -196,8 +205,128 @@ function createPianoPlayer(engine) {
     stopAll,
     durationOf: pianoDuration,
     get sampleKeys() { return SAMPLE_KEYS.slice(); },
-    get decodedCount() { return buffers.size; },
+    get decodedCount() { return samplesFor(engine?.context).buffers.size; },
   };
+}
+
+/** Feed only the notes within reach of the audio clock. Both windows use sorted events. */
+function createPreviewFeed(engine, piano, mix, startAt, {
+  lookaheadSeconds = 1.5,
+  pollMs = 80,
+  firstEvents = mix.events,
+  firstWindow = mix.window,
+  useSynth = false,
+  clicks = [],
+  metronomeOn = () => false,
+  onError = null,
+} = {}) {
+  firstEvents = firstEvents ?? mix.events;
+  firstWindow = firstWindow ?? mix.window;
+  const firstEnd = startAt + firstWindow.windowDurationSeconds;
+  const { windowDurationSeconds: duration, looping } = mix.window;
+  const startOfPass = (index) => index === 0 ? startAt : firstEnd + (index - 1) * duration;
+  const windowOfPass = (index) => index === 0 ? firstWindow : mix.window;
+  const repeat = looping && duration > 0;
+  let passIndex = 0;
+  let eventCursor = 0;
+  let timer = null;
+  let stopped = false;
+  let clickPassIndex = -1;
+  const previewClicks = looping ? clicks.filter((click) => click.seconds < mix.window.windowEndSeconds) : clicks;
+  let clickFeed = previewClicks.length ? new ClickFeed(previewClicks, {
+    base: startAt - firstWindow.windowStartSeconds,
+    now: () => engine.now(),
+    emit: (at, click) => engine.playClick(at, click.down, repeat ? startOfPass(clickPassIndex + 1) : undefined),
+    lookahead: LOOKAHEAD_SECONDS,
+  }) : null;
+
+  function feedClicks(now, currentPass) {
+    if (!clickFeed) return;
+    if (!metronomeOn()) {
+      if (clickPassIndex >= 0) engine.stopClicks?.();
+      clickPassIndex = -1;
+      return;
+    }
+    const seek = clickPassIndex < 0;
+    const earliest = seek ? now : now - 0.05;
+    const setPass = (index) => {
+      clickPassIndex = index;
+      const from = windowOfPass(index).windowStartSeconds;
+      clickFeed.base = startOfPass(index) - from;
+      clickFeed.reset(Math.max(from, earliest - clickFeed.base));
+    };
+    if (clickPassIndex < currentPass) setPass(currentPass);
+    clickFeed.feed(earliest);
+    while (repeat && startOfPass(clickPassIndex + 1) < now + LOOKAHEAD_SECONDS) {
+      setPass(clickPassIndex + 1);
+      clickFeed.feed(earliest);
+    }
+  }
+
+  function stop() {
+    stopped = true;
+    if (timer != null) clearInterval(timer);
+    timer = null;
+    clickFeed = null;
+  }
+
+  function feed() {
+    if (stopped) return;
+    try {
+      const now = engine.now();
+      const horizon = now + lookaheadSeconds;
+      if (!Number.isFinite(horizon) || !Number.isFinite(startAt)) return;
+      const currentPass = repeat && now >= firstEnd ? 1 + Math.floor((now - firstEnd) / duration) : 0;
+      feedClicks(now, currentPass);
+      if (currentPass > passIndex) {
+        passIndex = currentPass;
+        eventCursor = 0;
+      }
+      while (!stopped) {
+        const events = passIndex === 0 ? firstEvents : mix.events;
+        const passStart = startOfPass(passIndex);
+        if (passStart >= horizon) return;
+        const windowStart = windowOfPass(passIndex).windowStartSeconds;
+        const baseAt = passStart - windowStart;
+        if (eventCursor >= events.length) {
+          if (!repeat || !mix.events.length) {
+            if (!clickFeed) stop();
+            return;
+          }
+          passIndex++;
+          eventCursor = 0;
+          continue;
+        }
+        const { note, gain, fromSeconds, maxEndSeconds } = events[eventCursor];
+        if (baseAt + fromSeconds >= horizon) return;
+        eventCursor++;
+        const end = Math.min(maxEndSeconds, note.endSeconds + (useSynth ? 0 : RELEASE));
+        const from = Math.max(fromSeconds, windowStart + Math.max(0, now - passStart));
+        if (from >= end) continue;
+        if (useSynth) {
+          const gainScale = Math.max(0.1, Math.min(1, gain * 0.45));
+          engine.playTone(note.pitch, Math.max(0.12, end - from), baseAt + from, gainScale, baseAt + maxEndSeconds);
+        } else {
+          piano.scheduleNote(note, baseAt, gain, from, false, false, maxEndSeconds);
+        }
+      }
+    } catch (error) {
+      stop();
+      if (onError) onError(error);
+      else throw error;
+    }
+  }
+
+  function start() {
+    if (stopped || timer != null) return;
+    feed();
+    if (!stopped) {
+      timer = setInterval(feed, pollMs);
+      timer?.unref?.();
+    }
+  }
+
+  return { start, stop, feed };
 }
 
 /** Queue successive previews on the original audio-clock grid. */
@@ -224,4 +353,4 @@ function createMixLoop(engine, piano, mix, startAt, firstIteration = 1) {
   };
 }
 
-module.exports = { createPianoPlayer, createMixLoop, SAMPLE_KEYS, BASE64_OF, midiOf };
+module.exports = { createPianoPlayer, createPreviewFeed, createMixLoop, SAMPLE_KEYS, BASE64_OF, midiOf };

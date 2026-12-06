@@ -198,8 +198,10 @@ test('T1-F09-04: Practice cue pitch, piano accompaniment, metronome, and cursor 
 
     await page.handleStart();
     try {
-      // Advance across count-in and into first 2 measures + beyond
-      host.advanceAudioClock((page.planStartClock - host.audio.currentTime) + 0.1);
+      // Advance into lookahead right before beat 1, then into beat 1
+      host.advanceAudioClock((page.planStartClock - host.audio.currentTime) - 0.05);
+      page.feedAudio();
+      host.advanceAudioClock(0.15);
       page.feedAudio();
       page.tick();
       assert.equal(page.data.phase, 'practicing');
@@ -886,6 +888,9 @@ test('T2-F11-04: Missing piano sample decoding (base64ToArrayBuffer absent) cann
 
     await page.handlePreview();
     assert.ok(page.data.notice.includes(branding.practice.previewFallback));
+    assert.ok(host.audio.tones.length > 0);
+    page.stopPreview();
+    assert.equal(page.previewFeed, null);
   } finally {
     host.cleanup();
   }

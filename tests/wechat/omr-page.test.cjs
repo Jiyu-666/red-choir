@@ -36,6 +36,21 @@ test('识谱页 onLoad 落地 branding，缺选择图片接口时给出可见错
   assert.equal(page.data.busy, false);
 });
 
+test('canceling the image picker leaves the current recognition available', () => {
+  const { page } = loadOmrPage({
+    chooseMedia: ({ fail }) => fail({ errMsg: 'chooseMedia:fail cancel' }),
+  });
+  page.onLoad();
+  const cells = [{ index: 0, digit: 3 }];
+  page.setData({ imagePath: '/tmp/score.png', cells, canConfirm: true });
+  page.handleChoose();
+  assert.equal(page.data.error, '');
+  assert.equal(page.data.busy, false);
+  assert.equal(page.data.stage, '');
+  assert.equal(page.data.canConfirm, true);
+  assert.deepEqual(page.data.cells, cells);
+});
+
 test('校对确认：生成四声部 MusicXML、持久化并跳转映射页', () => {
   const stored = {};
   const redirects = [];

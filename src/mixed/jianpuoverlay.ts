@@ -41,6 +41,12 @@ export const JIANPU_DIGIT = "jianpu-digit";
 export const JIANPU_KEY = "jianpu-key";
 export const JIANPU_TIME = "jianpu-time";
 
+export function measureRestZeroCount(chDur: Fraction, measureDur: Fraction): number {
+  if (measureDur.denominator <= 2) return Math.max(1, measureDur.numerator);
+  if (chDur.denominator <= 2) return Math.max(1, chDur.numerator);
+  return Math.max(1, Math.round(chDur.toFloat()));
+}
+
 /** 一个小节的简谱叠层。`grp` 是这个小节在五线谱层里的组（原点在谱表顶线、小节左缘）。 */
 export function drawJianpuOverlay(grp: Group, sys: Sys, st: SysStaff, m: MeasureLayout): void {
   const scr = sys.score;
@@ -196,9 +202,9 @@ function drawColumn(eng: MixedOptions, col: Group, md: PartMeasureLayout, ch: Ch
     // 长于四分音符：增时线（休止写 0）
     const end = ch.dur.plus(ch.offset);
     const endPos = mif.getEntPos(end);
-    // 截断取整（对齐 boost::rational_cast<int>），整小节休止用小节时值分子（render.cpp:920-923）。
+    // 普通音符截断取整；整小节休止须考虑识谱产生的分数时值。
     let cnt = ch.dur.toInt();
-    if (measureRest) cnt = mif.dur.numerator;
+    if (measureRest) cnt = measureRestZeroCount(ch.dur, mif.dur);
     const dx = cnt > 0 ? (endPos - x) / cnt : 0;
     // 增时线走公共那一份（engrave/dash.ts）：墨心对准该拍「数字」的墨心、纵向落在数字墨迹中线上
     const dig = font.charBound(str);

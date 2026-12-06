@@ -122,6 +122,15 @@ Page({
     },
 
     handleBack() {
+        if (typeof getCurrentPages === 'function' && typeof wx.navigateBack === 'function') {
+            const pages = getCurrentPages();
+            for (let index = pages.length - 2; index >= 0; index--) {
+                if (pages[index].route === 'pages/select/select') {
+                    wx.navigateBack({ delta: pages.length - 1 - index });
+                    return;
+                }
+            }
+        }
         wx.redirectTo({ url: '/pages/select/select' });
     },
 });

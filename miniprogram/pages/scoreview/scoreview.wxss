@@ -203,7 +203,34 @@ button.export-button {
     top: 0;
     left: 0;
     width: 100%;
-    pointer-events: none;
+}
+
+.score-browse-bar {
+    display: flex;
+    align-items: center;
+    gap: 10rpx;
+    padding: 4rpx 12rpx;
+    margin: 8rpx 0 12rpx;
+    color: #71362b;
+    font-size: 23rpx;
+}
+
+.score-browse-slider {
+    flex: 1;
+    min-width: 0;
+    margin: 8rpx 22rpx;
+}
+
+button.score-browse-action {
+    flex-shrink: 0;
+    width: auto;
+    margin: 0;
+    padding: 0 12rpx;
+    border-radius: 24rpx;
+    background: #8c3a2b;
+    color: #fff;
+    font-size: 23rpx;
+    line-height: 46rpx;
 }
 
 .note-popup {

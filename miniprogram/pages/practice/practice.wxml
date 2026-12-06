@@ -2,7 +2,7 @@
     <view class="header">
         <text class="song-title">{{songTitle}}</text>
         <text class="role-tag">{{roleName}}</text>
-        <button wx:if="{{measureCount}}" class="btn-secondary score-link" bindtap="handleScore">{{branding.practice.scoreEntry}}</button>
+        <button wx:if="{{measureCount}}" class="btn-secondary score-link" bindtap="handleScore" disabled="{{settingsLocked}}">{{branding.practice.scoreEntry}}</button>
     </view>
     <view class="notice" wx:if="{{isDraft}}">{{branding.practice.draftNotice}}</view>
     <view class="score-meta-bar" wx:if="{{measureCount}}">
@@ -49,17 +49,29 @@
     </view>
     <view class="mixed-score" wx:if="{{measureCount && scoreViewMode === 'mixed' && !mixedFallback}}"
         style="height: {{mixedViewportHeight}}px;">
-        <view class="mixed-score-surface" bindtap="handleMixedScoreTap">
+        <view class="mixed-score-surface">
             <scroll-view class="mixed-scroll" scroll-y="true" scroll-top="{{mixedScrollTopPx}}"
-                scroll-with-animation="true" bindscroll="handleMixedScroll" style="height: {{mixedViewportHeight}}px;">
+                bindscroll="handleMixedScroll" style="height: {{mixedViewportHeight}}px;">
                 <view style="height: {{mixedContentHeight}}px;"></view>
             </scroll-view>
-            <canvas type="2d" id="practice-score-canvas" class="mixed-canvas" style="height: {{mixedViewportHeight}}px;"></canvas>
+            <canvas type="2d" id="practice-score-canvas" class="mixed-canvas" style="height: {{mixedViewportHeight}}px;"
+                disable-scroll="{{mixedMaxScrollTop > 0}}" bindtouchstart="handleMixedTouchStart" bindtouchmove="handleMixedTouchMove"
+                bindtouchend="handleMixedTouchEnd" bindtouchcancel="handleMixedTouchEnd" catchtap="handleMixedScoreTap"></canvas>
         </view>
         <button wx:if="{{tappedNoteHint}}" class="mixed-note-hint" bindtap="clearTappedNoteHint"
             aria-label="{{branding.practice.dismissNoteHint}}">{{tappedNoteHint}} ×</button>
     </view>
-    <block wx:else>
+    <view class="score-browse-bar" wx:if="{{measureCount && scoreViewMode === 'mixed' && !mixedFallback && mixedMaxScrollTop > 0}}">
+        <text>{{branding.practice.browseMeasurePrefix}}{{mixedBrowseMeasure}}/{{measureCount}}{{branding.practice.browseMeasureSuffix}}</text>
+        <slider class="score-browse-slider" min="0" max="{{mixedMaxScrollTop}}" value="{{mixedSliderTop}}"
+            block-size="18" activeColor="#c0392b" backgroundColor="#ead7cb"
+            bindchanging="handleMixedSliderChanging" bindchange="handleMixedSliderChange" />
+        <button wx:if="{{!mixedAutoFollow}}" class="score-browse-action score-browse-resume"
+            bindtap="handleResumeMixedFollow">{{branding.practice.backToCurrentPrefix}}{{currentMeasure}}{{branding.practice.backToCurrentSuffix}}</button>
+        <button wx:elif="{{previewing || phase === 'leadin' || phase === 'practicing'}}" class="score-browse-action"
+            bindtap="handlePauseMixedFollow">{{branding.practice.freeBrowse}}</button>
+    </view>
+    <block wx:if="{{!measureCount || scoreViewMode !== 'mixed' || mixedFallback}}">
         <view class="mixed-fallback" wx:if="{{scoreViewMode === 'mixed' && mixedFallback}}">{{branding.practice.mixedUnavailable}}</view>
         <scroll-view
             wx:if="{{scoreRows.length}}"
@@ -111,7 +123,7 @@
         </scroll-view>
     </block>
 
-    <!-- 实时反馈区 -->
+    <!-- Live feedback -->
     <view class="feedback card">
         <block wx:if="{{phase === 'leadin'}}">
             <text class="phase-text">{{branding.practice.leadinLabel}}</text>
@@ -150,7 +162,7 @@
         </block>
     </view>
 
-    <!-- 操作区 -->
+    <!-- Practice controls -->
     <view class="controls">
         <button
             class="btn-secondary control-btn"
@@ -176,7 +188,7 @@
         >{{demoMode ? branding.practice.followButton : branding.practice.startButton}}</button>
     </view>
     <view class="notice" wx:if="{{notice && phase !== 'unsupported'}}">{{notice}}</view>
-    <!-- 练习设置：BPM 与两个相互独立的伴奏开关（默认均关闭） -->
+    <!-- Tempo and independent accompaniment controls -->
     <view class="settings card">
         <view class="settings-head">
             <text class="settings-title">{{branding.practice.settingsTitle}}</text>
@@ -196,6 +208,7 @@
                     type="number"
                     value="{{bpm}}"
                     bindblur="handleBpmInput"
+                    bindconfirm="handleBpmInput"
                     disabled="{{settingsLocked}}"
                 />
                 <text class="bpm-unit">{{branding.practice.bpmUnit}}</text>

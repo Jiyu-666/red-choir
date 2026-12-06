@@ -8,6 +8,8 @@ const omrstore = require('../../utils/omrstore.js');
 const omrStaff = require('../../utils/omr-staff.js');
 
 const ALTER_TEXT = { 1: '#', '-1': 'b', 2: '##', '-2': 'bb' };
+const ZH_PICKER_TEXT = { keepNote: '保留', splitRemaining: '，其余', pianoBadge: '钢琴', divisiBadge: '分部' };
+const EN_PICKER_TEXT = { keepNote: 'Keep', splitRemaining: ', then ', pianoBadge: 'Piano', divisiBadge: 'Divisi' };
 
 function formatNotePitch(n) {
     if (!n || !n.pitch) return '?';
@@ -107,7 +109,10 @@ Page({
 
     onLoad(options) {
         const branding = app.globalData.branding || {};
-        const i18n = omrStaff.mergePageText(branding, 'mapping');
+        let language;
+        try { language = wx.getAppBaseInfo?.()?.language; } catch (_) { /* Use the default locale. */ }
+        const pickerText = /^en(?:$|[-_])/i.test(language || '') ? EN_PICKER_TEXT : ZH_PICKER_TEXT;
+        const i18n = { ...pickerText, ...omrStaff.mergePageText(branding, 'mapping') };
         this.setData({ branding, i18n });
         const model = getSong(options && options.id);
         if (!model) {

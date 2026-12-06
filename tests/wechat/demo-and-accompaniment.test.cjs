@@ -24,6 +24,13 @@ const DEMOS = [
 const ROLES = ['S', 'A', 'T', 'B'];
 const nearly = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-8, actual + ' != ' + expected);
 
+function feedThrough(host, feed, end) {
+  while (host.audio.currentTime < end) {
+    host.audio.currentTime = Math.min(end, host.audio.currentTime + 0.25);
+    feed.feed();
+  }
+}
+
 test('the listed demo and explicit legacy fixture preserve XML, have confirmed role bindings and lay out both views', () => {
   assert.deepEqual(SONGS.map((s) => s.id), ['demo-jasmine-flower']);
   assert.equal(getDemoSongById('demo-ave-verum'), null);
@@ -340,6 +347,7 @@ test('a piano-only draft opens the original score and plays both staves without 
     await page.handleReference();
     const piano = buildAccompanimentPlan(draft);
     assert.deepEqual([...new Set(piano.notes.map(({ staff }) => staff))], [1, 2]);
+    feedThrough(host, page.referenceFeed, 0.1 + piano.durationSeconds);
     assert.equal(host.audio.buffers.length, piano.notes.length);
     page.unload();
   } finally {
@@ -411,9 +419,13 @@ test('reference audio renders SATB and piano and stops all voices on hide', asyn
     assert.equal(page.data.previewing, true);
     const voiceCount = page.scoreData.roles.reduce((count, role) => count + role.notes.length, 0);
     const piano = buildAccompanimentPlan(getDemoSongById(id));
+    assert.ok(host.audio.buffers.length < voiceCount + piano.notes.length);
+    nearly(host.audio.buffers[0].at, 0.1 + piano.notes[0].startSeconds);
+    feedThrough(host, page.referenceFeed, 0.1 + Math.max(page.scoreData.durationSeconds, piano.durationSeconds));
     assert.equal(host.audio.buffers.length, voiceCount + piano.notes.length);
-    const firstPiano = host.audio.buffers[voiceCount];
-    nearly(host.audio.buffers[0].at - firstPiano.at, 480 / 84);
+    const starts = [...page.scoreData.roles.flatMap(({ notes }) => notes), ...piano.notes]
+      .map(({ startSeconds }) => startSeconds).sort((a, b) => a - b);
+    host.audio.buffers.forEach(({ at }, index) => nearly(at, 0.1 + starts[index]));
     page.hide();
     assert.equal(page.data.previewing, false);
     assert.ok(host.audio.buffers.every((buffer) => buffer.stopped));
@@ -427,16 +439,21 @@ test('piano guide feeds the accompaniment at plan zero during the vocal rest int
   const host = createWxHost();
   try {
     host.bootApp();
-    const practice = host.loadPage('pages/practice/practice.js', { query: { songId: 'demo-jasmine-flower', bpm: '126' } });
-    practice.togglePiano();
-    await practice.handleStart();
-    host.audio.currentTime = practice.planStartClock + 0.02;
-    practice.feedAudio();
-    const accompaniment = practice.accompanimentNotes;
-    assert.ok(accompaniment.length > 1);
-    assert.equal(practice.noteIndex, 0);
-    assert.ok(host.audio.buffers.some((buffer) => Math.abs(buffer.at - practice.planStartClock) < 1e-8));
-    practice.unload();
+    const practice = host.loadPage('pages/practice/practice.js', {
+      query: { songId: 'demo-jasmine-flower', bpm: '126', mixMode: 'solo' },
+    });
+    try {
+      practice.togglePiano();
+      await practice.handleStart();
+      host.audio.currentTime = practice.planStartClock - 0.05;
+      practice.feedAudio();
+      const accompaniment = practice.accompanimentNotes;
+      assert.ok(accompaniment.length > 1);
+      assert.equal(practice.noteIndex, 0);
+      assert.ok(host.audio.buffers.some((buffer) => Math.abs(buffer.at - practice.planStartClock) < 1e-8));
+    } finally {
+      practice.unload();
+    }
   } finally {
     host.cleanup();
   }
@@ -446,15 +463,18 @@ test('changing BPM from 84 to 168 during sample preparation invalidates the audi
   const host = createWxHost();
   try {
     host.bootApp();
-    const page = host.loadPage('pages/practice/practice.js', { query: { songId: 'demo-jasmine-flower', bpm: '84' } });
+    const page = host.loadPage('pages/practice/practice.js', {
+      query: { songId: 'demo-jasmine-flower', bpm: '84', mixMode: 'solo' },
+    });
     page.togglePiano();
     const vocals = [], accompaniment = [];
     let finishDecode;
     page.piano = {
       supported: () => true,
       prepare: () => new Promise((resolve) => { finishDecode = resolve; }),
-      scheduleAll(notes) { vocals.push(...notes); return notes.length; },
-      scheduleAccompaniment(note) { accompaniment.push(note); },
+      scheduleNote(note, _base, gain) {
+        (gain === 0.25 ? accompaniment : vocals).push(note);
+      },
       stopAll() {},
     };
     const oldPreview = page.handlePreview();
@@ -472,8 +492,10 @@ test('changing BPM from 84 to 168 during sample preparation invalidates the audi
     await new Promise(setImmediate);
     finishDecode();
     await preview;
+    feedThrough(host, page.previewFeed, 0.1 + page.plan.durationSeconds);
     assert.deepEqual(vocals, buildImportedPlan(page.model, page.role, 2).notes);
-    assert.deepEqual(accompaniment, buildAccompanimentPlan(page.model, 2).notes);
+    const byStartAndPitch = (a, b) => a.startSeconds - b.startSeconds || a.pitch - b.pitch;
+    assert.deepEqual(accompaniment, buildAccompanimentPlan(page.model, 2).notes.slice().sort(byStartAndPitch));
     nearly(vocals[0].startSeconds, 480 / 168);
     page.unload();
   } finally {
@@ -516,7 +538,7 @@ test('pausing an in-flight resume leaves the context suspended and cancels both 
   }
 });
 
-test('audio resumes a suspended context and piano decode batches and caches its 23 samples', async () => {
+test('audio resumes an interrupted context and decodes at most two samples concurrently', async () => {
   const host = createWxHost();
   try {
     let active = 0;
@@ -524,7 +546,7 @@ test('audio resumes a suspended context and piano decode batches and caches its 
     let decodes = 0;
     const options = [];
     const ctx = {
-      state: 'suspended',
+      state: 'interrupted',
       resume() { this.state = 'running'; },
       suspend() { this.state = 'suspended'; },
       decodeAudioData(_, resolve) {
@@ -542,12 +564,18 @@ test('audio resumes a suspended context and piano decode batches and caches its 
     const engine = createAudioEngine();
     await engine.ensureReady();
     assert.equal(ctx.state, 'running');
-    assert.deepEqual(options, [{ obeyMuteSwitch: false }]);
+    assert.equal(options.length, 2);
+    for (const { obeyMuteSwitch, mixWithOther, success, fail } of options) {
+      assert.equal(obeyMuteSwitch, false);
+      assert.equal(mixWithOther, false);
+      assert.equal(typeof success, 'function');
+      assert.equal(typeof fail, 'function');
+    }
     const first = createPianoPlayer(engine);
     await first.ensureLoaded();
     assert.equal(decodes, 23);
     assert.equal(decodes, SAMPLE_KEYS.length);
-    assert.equal(peak, 4);
+    assert.equal(peak, 2);
     engine.pause();
     await engine.ensureReady();
     const second = createPianoPlayer(engine);
@@ -555,6 +583,83 @@ test('audio resumes a suspended context and piano decode batches and caches its 
     assert.equal(second.decodedCount, 23);
     assert.equal(decodes, 23);
     engine.close();
+  } finally {
+    host.cleanup();
+  }
+});
+
+test('app configures playback on launch and again in the foreground', () => {
+  const host = createWxHost();
+  try {
+    const options = [];
+    host.stub.setInnerAudioOption = (value) => { options.push(value); value.success(); };
+    const app = host.bootApp();
+    app.onLaunch();
+    app.onShow();
+    assert.equal(options.length, 2);
+    for (const { obeyMuteSwitch, mixWithOther, fail } of options) {
+      assert.equal(obeyMuteSwitch, false);
+      assert.equal(mixWithOther, false);
+      assert.equal(typeof fail, 'function');
+    }
+  } finally {
+    host.cleanup();
+  }
+});
+
+test('sample scheduling recreates a closed context and clamps offsets, rate and automation', () => {
+  const host = createWxHost();
+  try {
+    const starts = [];
+    const automation = [];
+    const source = { playbackRate: {}, connect() {}, start: (...args) => starts.push(args) };
+    const gain = {
+      set value(value) { automation.push(['initial', value]); },
+      setValueAtTime(value, at) { automation.push(['set', value, at]); },
+      linearRampToValueAtTime(value, at) { automation.push(['ramp', value, at]); },
+    };
+    const context = {
+      state: 'running',
+      currentTime: 7,
+      createBufferSource: () => source,
+      createGain: () => ({ gain, connect() {} }),
+    };
+    const contexts = [{ state: 'closed' }, context];
+    host.stub.createWebAudioContext = () => contexts.shift();
+    const engine = createAudioEngine();
+    engine.ensureReady();
+    assert.equal(engine.context, context);
+    assert.equal(engine.available, true);
+    const buffer = { duration: 2 };
+    const points = [
+      { at: -1, value: 0.2, ramp: 'set' },
+      { at: 0.25, value: 0.5, ramp: 'linear' },
+      { at: 0.1, value: 0, ramp: 'set' },
+    ];
+    assert.equal(engine.scheduleBuffer(buffer, { at: 5, offset: 1.75, duration: 5, rate: 9, points }), source);
+    assert.equal(source.playbackRate.value, 4);
+    assert.deepEqual(starts, [[7, 1.75, 0.25]]);
+    assert.deepEqual(automation, [['initial', 0.2], ['set', 0.2, 7], ['ramp', 0.5, 7.25], ['set', 0, 7.25]]);
+    assert.equal(engine.scheduleBuffer(buffer, { at: 7, offset: 3, duration: 1 }), null);
+    assert.equal(starts.length, 1);
+  } finally {
+    host.cleanup();
+  }
+});
+
+test('a hung sample decode times out and ignores a late success callback', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const host = createWxHost();
+  try {
+    let complete;
+    host.stub.createWebAudioContext = () => ({
+      decodeAudioData(_buffer, success) { complete = success; },
+    });
+    const engine = createAudioEngine();
+    const pending = assert.rejects(engine.decodeMp3Base64('AAAA'), /decode timed out/);
+    t.mock.timers.tick(8000);
+    await pending;
+    complete({ duration: 2 });
   } finally {
     host.cleanup();
   }

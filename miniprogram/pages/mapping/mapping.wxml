@@ -26,11 +26,11 @@
     </view>
 
     <label class="unison" wx:if="{{hasUnison}}">
-        <checkbox checked="{{unisonAllowed}}" bindchange="handleUnisonChange" />
+        <switch checked="{{unisonAllowed}}" bindchange="handleUnisonChange" color="#c0392b" />
         <text>{{branding.mapping.unisonLabel}}</text>
     </label>
 
-    <!-- 多音和弦逐音分配 -->
+    <!-- Assign individual chord notes. -->
     <view class="card poly-card" wx:if="{{polyphonyItems.length}}">
         <view class="poly-title">{{i18n.polyphonyTitle}}</view>
         <view class="poly-hint">{{i18n.polyphonyHint}}</view>
@@ -53,7 +53,7 @@
         </view>
     </view>
 
-    <!-- 未分配分部音符：拆至声部 2 -->
+    <!-- Split unassigned divisi notes into voice 2. -->
     <view class="card poly-card" wx:if="{{unassignedItems.length}}">
         <view class="poly-title">{{i18n.splitVoiceLabel}}</view>
         <view class="poly-item" wx:for="{{unassignedItems}}" wx:key="id">
@@ -69,12 +69,12 @@
                     data-entry="{{item.entry}}"
                     data-keep-note-index="{{n.noteIndex}}"
                     bindtap="handleSplitDivisiVoice"
-                >保留 {{n.label}}，其余{{i18n.splitVoiceLabel}}</button>
+                >{{i18n.keepNote}} {{n.label}}{{i18n.splitRemaining}}{{i18n.splitVoiceLabel}}</button>
             </view>
         </view>
     </view>
 
-    <!-- 全轨道可滚动选择器（支持 >6 条轨道，标记钢琴排除轨道） -->
+    <!-- Scrollable lane picker with badges for excluded piano lanes. -->
     <view class="picker-mask" wx:if="{{pickerVisible}}">
         <view class="picker-sheet card">
             <view class="picker-head">
@@ -90,8 +90,8 @@
                     bindtap="handlePickLane"
                 >
                     <text>{{item.label}}</text>
-                    <text wx:if="{{item.isPiano}}" class="badge-piano">钢琴</text>
-                    <text wx:if="{{item.isDivisi}}" class="badge-divisi">分部</text>
+                    <text wx:if="{{item.isPiano}}" class="badge-piano">{{i18n.pianoBadge}}</text>
+                    <text wx:if="{{item.isDivisi}}" class="badge-divisi">{{i18n.divisiBadge}}</text>
                 </view>
             </scroll-view>
         </view>

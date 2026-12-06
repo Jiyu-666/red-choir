@@ -12,7 +12,7 @@ const {
 } = require('../../utils/scoredata.js');
 const { buildAccompanimentPlan, sourceDocOf } = require('../../utils/songplan.js');
 const { createAudioEngine } = require('../../utils/audio.js');
-const { createPianoPlayer, createMixLoop } = require('../../utils/piano.js');
+const { createPianoPlayer, createPreviewFeed } = require('../../utils/piano.js');
 const { MIX_MODES, buildMixSchedule, normalizeLoopRange, findMeasureIndexAtSeconds } = require('../../utils/mixer.js');
 const defaultBranding = require('../../config/branding.js');
 const { RELEASE } = require('../../utils/piano-schedule.js');
@@ -25,6 +25,9 @@ const {
   choirFocusPartIndices,
 } = require('../../utils/scorelayout.js');
 const { renderVisible, renderVisibleFull, findHitNoteTarget, findHitMeasureTarget } = require('../../utils/scorerender.js');
+const {
+  clampScrollTop, visibleMeasureNumberAt, createScorePan, createScrollViewSync, resolveCanvasTapPoint, queryCanvasTapRect,
+} = require('../../utils/scorebrowse.js');
 const { putSong } = require('../../utils/songstore.js');
 const { getOmr, savePageTempImage, cleanupPageTempImages } = require('../../utils/omrstore.js');
 const { extractVerifiedCropPage } = require('../../utils/pdfimage.js');
@@ -74,6 +77,11 @@ const ZH_UI = {
   quickConfirm: '确认四声部解锁导出', microUnlocked: '四声部已确认，可以导出 PDF。',
   microFailed: '无法保存这项修改。请核对所选音符，或在完整校对页处理。',
   microPage: '源谱页',
+  browseMeasurePrefix: '看谱 ',
+  browseMeasureSuffix: ' 小节',
+  backToPlayingPrefix: '回到第 ',
+  backToPlayingSuffix: ' 小节',
+  previewFallback: '钢琴采样无法播放，正在使用合成音试听。',
 };
 
 const EN_UI = {
@@ -112,6 +120,11 @@ const EN_UI = {
   quickConfirm: 'Confirm SATB and unlock export', microUnlocked: 'SATB confirmed. PDF export is available.',
   microFailed: 'Could not save this edit. Check the selected note or use the full review page.',
   microPage: 'Source page',
+  browseMeasurePrefix: 'View ',
+  browseMeasureSuffix: '',
+  backToPlayingPrefix: 'Back to m.',
+  backToPlayingSuffix: '',
+  previewFallback: 'Piano samples are unavailable. Playing synthesized preview tones.',
 };
 
 function isEnglishBranding(branding) {
@@ -177,6 +190,10 @@ Page({
     viewportHeight: 520,
     contentHeight: 0,
     scrollTopPx: 0,
+    maxScrollTop: 0,
+    sliderTop: 0,
+    browseMeasure: '1',
+    autoFollow: true,
     systemCount: 0,
     columnCount: 0,
     violations: 0,
@@ -217,6 +234,12 @@ Page({
     const vp = readViewport();
     this.ctx = null;
     this.scrollTop = 0;
+    this._scrollView = createScrollViewSync(this, 'scrollTopPx');
+    this._scorePan = createScorePan({
+      pause: () => this.pauseScoreFollow(),
+      moveBy: (dy) => this.panScoreBy(dy),
+      commit: () => this.syncScoreBrowse(true),
+    });
     this.canvasNotice = '';
     this.pixelRatio = vp.pixelRatio;
     this.fullSource = null;
@@ -304,6 +327,11 @@ Page({
     }
   },
 
+  onReady() {
+    this._viewReady = true;
+    if (!this.ctx && !this.data.fallback) this.initCanvas();
+  },
+
   refreshNotice() {
     const parts = [];
     if (this.canvasNotice) parts.push(this.canvasNotice);
@@ -342,6 +370,7 @@ Page({
 
   /** 视图/分页/字号变化必须整体重排：从 ScoreDoc 重新排版，不做局部缩放。 */
   relayout(prepared) {
+    this._scorePan?.cancel();
     if (!this.scoreData) return;
     this.clearSelectedNote();
     this.pdfViewVersion++;
@@ -365,19 +394,21 @@ Page({
       try {
         const full = prepared?.full || this.layoutFullView(this.fullSource, this.highlightRole);
         this.fullLayout = full;
-        contentHeight = Math.ceil(full.contentHeight);
+        const pageWidth = full.pages[0]?.widthPt;
+        const scale = pageWidth ? this.data.viewportWidth / pageWidth : 1;
+        contentHeight = Math.ceil(full.contentHeight * scale);
         systemCount = full.placed.length;
         pageCount = Math.max(1, full.pageCount);
         pageIndex = Math.max(0, Math.min(pageCount - 1, this.data.pageIndex || 0));
         const activeMeasure = this.data.playingMeasureIndex;
-        if (this.data.previewing && activeMeasure != null) {
+        if (this.data.previewing && this.data.autoFollow && activeMeasure != null) {
           if (this.data.pageMode === 'paged') {
             const activePage = this.pageOfMeasure(activeMeasure);
             if (activePage >= 0) pageIndex = activePage;
           } else {
             const target = full.measureHitTargets[0]?.find((hit) => hit.measureIndex === activeMeasure);
             if (target) {
-              const targetTopPx = target.yPt * this.data.viewportWidth / full.pages[0].widthPt;
+              const targetTopPx = target.yPt * scale;
               const maxScrollTop = Math.max(0, contentHeight - this.data.viewportHeight);
               scrollTopPx = Math.max(0, Math.min(maxScrollTop, Math.round(targetTopPx - 24)));
             }
@@ -396,10 +427,11 @@ Page({
       || (violations
         ? (ui.overlapWarning || '')
         : (hasNotes ? '' : (ui.empty || '')));
-    this.scrollTop = scrollTopPx;
+    const maxScrollTop = this.data.pageMode === 'scroll' ? Math.max(0, contentHeight - this.data.viewportHeight) : 0;
+    this.scrollTop = clampScrollTop(scrollTopPx, maxScrollTop);
     this.setData({
       contentHeight,
-      scrollTopPx,
+      maxScrollTop,
       systemCount,
       columnCount: legacy.columns.length,
       pageCount,
@@ -410,52 +442,63 @@ Page({
     });
     this.refreshNotice();
     this.draw();
+    this.syncScoreBrowse(true);
   },
 
   initCanvas() {
+    if (this.ctx || this.pageHidden) return;
     const ui = this.data.ui || (this.data.branding && this.data.branding.scorePage) || {};
     if (typeof wx.createSelectorQuery !== 'function') {
       this.setFallback(ui.canvasFallback || '');
       return;
     }
+    const token = (this._canvasQueryToken || 0) + 1;
+    this._canvasQueryToken = token;
     try {
       wx.createSelectorQuery().in(this).select('#score-canvas')
         .fields({ node: true, size: true })
         .exec((res) => {
-          const item = res && res[0];
-          if (!item || !item.node || typeof item.node.getContext !== 'function') {
-            this.setFallback((ui.canvasFallback || '') + '（canvas 节点不可用）');
-            return;
+          if (token !== this._canvasQueryToken || this.pageHidden) return;
+          try {
+            const item = res?.[0];
+            const canvas = item?.node;
+            const ctx = canvas?.getContext?.('2d');
+            if (!(typeof ctx?.setTransform === 'function' || typeof ctx?.scale === 'function')) {
+              if (this._viewReady) this.setFallback(ui.canvasFallback || '');
+              return;
+            }
+            const widthChanged = Number.isFinite(item.width) && item.width > 0 && item.width !== this.data.viewportWidth;
+            const width = widthChanged ? item.width : this.data.viewportWidth;
+            const dpr = this.pixelRatio;
+            canvas.width = Math.round(width * dpr);
+            canvas.height = Math.round(this.data.viewportHeight * dpr);
+            if (typeof ctx.setTransform === 'function') ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            else ctx.scale(dpr, dpr);
+            this.ctx = ctx;
+            this.canvasNotice = '';
+            this.setData({ fallback: false, viewportWidth: width });
+            this.refreshNotice();
+            if (widthChanged) this.relayout();
+            else this.draw();
+          } catch (_) {
+            if (this._viewReady) this.setFallback(ui.canvasFallback || '');
           }
-          const canvas = item.node;
-          const ctx = canvas.getContext('2d');
-          if (!ctx || typeof ctx.scale !== 'function') {
-            this.setFallback((ui.canvasFallback || '') + '（2d 上下文不可用）');
-            return;
-          }
-          canvas.width = Math.round(this.data.viewportWidth * this.pixelRatio);
-          canvas.height = Math.round(this.data.viewportHeight * this.pixelRatio);
-          ctx.scale(this.pixelRatio, this.pixelRatio);
-          this.ctx = ctx;
-          this.canvasNotice = '';
-          this.setData({ fallback: false });
-          this.refreshNotice();
-          this.draw();
         });
     } catch (err) {
-      this.setFallback((ui.canvasFallback || '') + (err ? '：' + (err.message || String(err)) : ''));
+      if (this._viewReady) this.setFallback((ui.canvasFallback || '') + (err ? '：' + (err.message || String(err)) : ''));
     }
   },
 
   setFallback(reason) {
+    this._scorePan?.cancel();
     this.ctx = null;
     this.canvasNotice = reason;
     this.setData({ fallback: true, visibleInfo: '' });
     this.refreshNotice();
   },
 
-  /** 只画可视区 ±1 屏（或当前页）；canvas 固定覆盖视口，滚动由 scroll-view 驱动。 */
-  draw() {
+  /** Draw the current page or the visible part of the long score. */
+  draw(updateInfo = true) {
     if (!this.ctx || (!this.fullLayout && !this.legacyLayout)) return;
     try {
       if (this.fullLayout) {
@@ -477,9 +520,10 @@ Page({
             },
           },
         );
-        this.setData({
-          visibleInfo: `${stat.pageNo}/${stat.pageCount} · ${stat.systemsDrawn || this.data.systemCount}`,
-        });
+        this._scoreVisibleInfo = `${stat.pageNo}/${stat.pageCount} · ${stat.systemsDrawn || this.data.systemCount}`;
+        if (updateInfo && this._scoreVisibleInfo !== this.data.visibleInfo) {
+          this.setData({ visibleInfo: this._scoreVisibleInfo });
+        }
         return;
       }
       const stat = renderVisible(
@@ -489,7 +533,10 @@ Page({
         this.data.viewportHeight,
         { width: this.data.viewportWidth, highlightRole: this.highlightRole },
       );
-      this.setData({ visibleInfo: stat.drawn + '/' + this.legacyLayout.systems.length });
+      this._scoreVisibleInfo = stat.drawn + '/' + this.legacyLayout.systems.length;
+      if (updateInfo && this._scoreVisibleInfo !== this.data.visibleInfo) {
+        this.setData({ visibleInfo: this._scoreVisibleInfo });
+      }
     } catch (err) {
       const ui = this.data.ui || (this.data.branding && this.data.branding.scorePage) || {};
       this.setFallback((ui.canvasFallback || '') + '（绘制失败：' + (err.message || String(err)) + '）');
@@ -497,9 +544,66 @@ Page({
   },
 
   handleScroll(event) {
-    const detail = (event && event.detail) || {};
-    this.scrollTop = Number(detail.scrollTop) || 0;
+    if (this.data.pageMode !== 'scroll' || this.data.fallback || this.pageHidden) return;
+    const next = clampScrollTop(event?.detail?.scrollTop, this.data.maxScrollTop);
+    if (this._scrollView.isEcho(next) || this._scorePan.active || next === this.scrollTop) return;
+    this.pauseScoreFollow();
+    this.scrollTop = next;
     this.draw();
+    this.syncScoreBrowse();
+  },
+
+  syncScoreBrowse(syncScroll = false, throttle = false) {
+    if (this.data.fallback) return;
+    const now = Date.now();
+    if (throttle && now - (this._scoreBrowseUpdatedAt || 0) < 120) return;
+    this._scoreBrowseUpdatedAt = now;
+    const top = Math.round(this.scrollTop);
+    const patch = { sliderTop: top, browseMeasure: visibleMeasureNumberAt(this.fullLayout, this.data.viewportWidth,
+      top, this.scoreData?.measureNumbers[0] || '1') };
+    if (this._scoreVisibleInfo !== undefined) patch.visibleInfo = this._scoreVisibleInfo;
+    if (syncScroll) this._scrollView.write(top, patch);
+    else this.setData(patch);
+  },
+
+  pauseScoreFollow() {
+    if (this.data.autoFollow) this.setData({ autoFollow: false });
+  },
+
+  panScoreBy(dy) {
+    this.scrollTop = clampScrollTop(this.scrollTop + dy, this.data.maxScrollTop);
+    this.draw(false);
+    this.syncScoreBrowse(false, true);
+    return dy < 0 ? this.scrollTop === 0 : this.scrollTop >= this.data.maxScrollTop;
+  },
+
+  handleScoreTouchStart(event) {
+    if (this.data.pageMode === 'scroll' && !this.data.fallback && !this.pageHidden) this._scorePan.start(event);
+  },
+
+  handleScoreTouchMove(event) { this._scorePan?.move(event); },
+
+  handleScoreTouchEnd() {
+    if (this._scorePan?.end()) this._suppressScoreTapUntil = Date.now() + 350;
+  },
+
+  handleScoreSliderChanging(event) {
+    this._scorePan.cancel();
+    this.pauseScoreFollow();
+    this.scrollTop = clampScrollTop(event.detail.value, this.data.maxScrollTop);
+    this.draw(false);
+    this.syncScoreBrowse(false, true);
+  },
+
+  handleScoreSliderChange(event) {
+    this.handleScoreSliderChanging(event);
+    this.syncScoreBrowse(true);
+  },
+
+  handleJumpToPlaying() {
+    this._scorePan.cancel();
+    this.setData({ autoFollow: true });
+    this.followScoreMeasure(this.data.playingMeasureIndex ?? this.data.startMeasureIndex, true);
   },
 
   handleViewChange(event) {
@@ -514,7 +618,7 @@ Page({
   handlePageModeToggle() {
     const next = this.data.pageMode === 'paged' ? 'scroll' : 'paged';
     this.scrollTop = 0;
-    this.setData({ pageMode: next, pageIndex: 0 });
+    this.setData({ pageMode: next, pageIndex: 0, autoFollow: next === 'paged' || this.data.autoFollow });
     this.relayout();
   },
 
@@ -590,29 +694,26 @@ Page({
   },
 
   async handleScoreTap(event) {
+    if (Date.now() < (this._suppressScoreTapUntil || 0)) return;
     const layout = this.fullLayout;
     if (!layout || this.pageHidden) return;
+    try { this.referenceEngine?.ensureReady?.()?.catch?.(() => {}); }
+    catch (_) { /* The note can still be selected when audio is unavailable. */ }
     const tapToken = (this.scoreTapToken || 0) + 1;
     this.scoreTapToken = tapToken;
     const { pageMode, pageIndex, viewportWidth, viewportHeight } = this.data;
     const scrollTop = this.scrollTop;
     const detail = event?.detail || event || {};
-    let { xPx, yPx } = detail;
-    if (!Number.isFinite(xPx) || !Number.isFinite(yPx)) {
-      const touch = event?.changedTouches?.[0];
-      const x = touch?.clientX ?? detail.x;
-      const y = touch?.clientY ?? detail.y;
-      if (!Number.isFinite(x) || !Number.isFinite(y) || typeof wx.createSelectorQuery !== 'function') return;
-      const rect = await new Promise((resolve) => {
-        wx.createSelectorQuery().in(this).select('#score-canvas').fields({ rect: true, size: true })
-          .exec((res) => resolve(res?.[0]));
-      });
-      if (!rect?.width || !rect.height || !Number.isFinite(rect.left) || !Number.isFinite(rect.top)) return;
-      xPx = (x - rect.left) * viewportWidth / rect.width;
-      yPx = (y - rect.top) * viewportHeight / rect.height;
+    let point = detail;
+    if (!Number.isFinite(point.xPx) || !Number.isFinite(point.yPx)) {
+      try {
+        const [rect, scrollOffset] = await queryCanvasTapRect(this, '#score-canvas', event);
+        point = resolveCanvasTapPoint(event, rect, viewportWidth, viewportHeight, scrollOffset);
+      } catch (_) { return; }
     }
+    if (!point) return;
+    const { xPx, yPx } = point;
     if (tapToken !== this.scoreTapToken || xPx < 0 || xPx > viewportWidth || yPx < 0 || yPx > viewportHeight) return;
-    const point = { xPx, yPx };
     const view = { pageMode, pageIndex, scrollTop, viewportWidth };
     const measure = findHitMeasureTarget(layout, point, view);
     if (measure && this.data.uncertainMeasures.includes(measure.measureIndex)) {
@@ -651,12 +752,21 @@ Page({
     this.ensureAudioPlayer();
     const engine = this.referenceEngine;
     const piano = this.referencePiano;
-    if (this.data.audioNotice) this.setData({ audioNotice: '' });
     try {
-      if (await engine.ensureReady() === false || token !== this.noteAudioToken) return;
-      await piano.prepare([{ pitch: target.midi }]);
-      if (token !== this.noteAudioToken) return;
-      if (!piano.playSingleNote(target.midi)) throw new Error('Piano sample unavailable');
+      const ready = engine.ensureReady();
+      engine.stopTones?.();
+      if (this.data.audioNotice) this.setData({ audioNotice: '' });
+      if (await ready === false || token !== this.noteAudioToken) return;
+      try {
+        await piano.prepare([{ pitch: target.midi }]);
+        if (token !== this.noteAudioToken) return;
+        if (piano.playSingleNote(target.midi)) return;
+      } catch (_) {
+        if (token !== this.noteAudioToken) return;
+      }
+      if (!engine.available || !engine.playTone(target.midi, 0.45)) {
+        this.setData({ audioNotice: this.data.ui.noteAudioUnavailable });
+      }
     } catch (_) {
       if (token === this.noteAudioToken) this.setData({ audioNotice: this.data.ui.noteAudioUnavailable });
     }
@@ -666,6 +776,7 @@ Page({
     this.scoreTapToken = (this.scoreTapToken || 0) + 1;
     this.noteAudioToken = (this.noteAudioToken || 0) + 1;
     this.referencePiano?.stopSingleNote?.();
+    if (!this.data.previewing) this.referenceEngine?.stopTones?.();
     this.selectedNote = null;
     if (this.data.selectedNote || this.data.selectedMeasure) this.setData({ selectedNote: null, selectedMeasure: null });
   },
@@ -903,13 +1014,16 @@ Page({
     const startMeasureIndex = selection.measureIndex;
     this.startMeasureChosen = true;
     const inside = this.data.loopEnabled && this.loopMeasureIndices?.has(startMeasureIndex);
-    this.setData({ startMeasureIndex, startMeasureNumber: selection.measureNumber, loopEnabled: inside });
+    this._scorePan.cancel();
+    this.setData({ startMeasureIndex, startMeasureNumber: selection.measureNumber, loopEnabled: inside, autoFollow: true });
     return this.startReference(true);
   },
 
   handleResetStartMeasure() {
     this.startMeasureChosen = false;
-    this.setData({ startMeasureIndex: 0, startMeasureNumber: this.scoreData.measureNumbers[0] || '1', loopEnabled: false });
+    this._scorePan.cancel();
+    this.setData({ startMeasureIndex: 0, startMeasureNumber: this.scoreData.measureNumbers[0] || '1',
+      loopEnabled: false, autoFollow: true });
     if (this.data.previewing) return this.startReference();
     this.draw();
   },
@@ -993,14 +1107,16 @@ Page({
     this.ensureAudioPlayer();
     const engine = this.referenceEngine;
     const piano = this.referencePiano;
-    this.setData({ previewing: true, audioNotice: '' });
     try {
-      const ready = await engine.ensureReady();
+      const ready = engine.ensureReady();
+      this.setData({ previewing: true, audioNotice: '' });
+      const readyResult = await ready;
       if (!current()) return;
-      if (ready === false) {
+      if (readyResult === false) {
         this.stopReference();
         return;
       }
+      if (!engine.available) throw new Error('WebAudio unavailable');
       const model = loadScoreRecord(this.scoreData.songId);
       const bpmDefault = this.scoreData.bpmDefault ?? model.meta.bpmDefault;
       const speed = this.bpm === null ? 1 : speedForBpm(bpmDefault, clampPracticeBpm(bpmDefault, this.bpm));
@@ -1022,9 +1138,9 @@ Page({
         totalDurationSeconds: Math.max(score.durationSeconds, accompanimentPlan?.durationSeconds ?? 0),
       };
       const mix = buildMixSchedule(options);
-      if (mix.pianoUnavailable) {
+      if (mix.pianoUnavailable || !mix.hasPlayableNotes) {
         this.stopReference();
-        this.setData({ audioNotice: this.data.ui.pianoUnavailable });
+        this.setData({ audioNotice: mix.pianoUnavailable ? this.data.ui.pianoUnavailable : this.data.ui.playbackRangeUnavailable });
         return;
       }
       const { window } = mix;
@@ -1034,20 +1150,32 @@ Page({
       const first = fromSelection && window.looping && selectedIndex > window.startIndex
         ? buildMixSchedule({ ...options, loop: { ...range.loop, startIndex: selectedIndex } })
         : mix;
-      await piano.ensureLoaded(mix.events.map(({ note }) => note));
+      let useSynth = !piano?.supported();
+      if (!useSynth) {
+        try {
+          await piano.ensureLoaded(mix.events.map(({ note }) => note));
+        } catch (error) {
+          if (!current()) return;
+          if (!engine.available) throw error;
+          useSynth = true;
+        }
+      }
       if (!current()) return;
 
       const at = engine.now() + 0.1;
       const firstWindow = first.window;
       const firstEnd = at + firstWindow.windowDurationSeconds;
-      // Preserve full-window reference node order. Absolute audio timestamps
-      // still place the piano introduction ahead of the first vocal entrance.
-      const events = window.looping ? first.events : [
-        ...first.events.filter(({ channel }) => channel !== 'piano'),
-        ...first.events.filter(({ channel }) => channel === 'piano'),
-      ];
-      const count = piano.scheduleMixEvents(events, at - firstWindow.windowStartSeconds);
-      if (!count && first.hasPlayableNotes) throw new Error('Piano samples unavailable');
+      this.referenceFeed = createPreviewFeed(engine, piano, mix, at, {
+        lookaheadSeconds: 1.5, pollMs: 80, firstEvents: first.events, firstWindow, useSynth,
+        onError: () => {
+          if (!current()) return;
+          this.stopReference();
+          this.setData({ audioNotice: this.data.ui.referenceUnavailable });
+        },
+      });
+      this.referenceFeed.start();
+      if (!current()) return;
+      if (useSynth) this.setData({ audioNotice: this.data.ui.previewFallback });
       const tick = () => {
         if (!current()) return;
         const now = engine.now();
@@ -1059,20 +1187,7 @@ Page({
       };
       tick();
       this.referenceTickTimer = setInterval(tick, 100);
-      if (window.looping) {
-        const loop = createMixLoop(engine, piano, mix, firstEnd, 0);
-        const repeat = () => {
-          if (!current()) return;
-          try {
-            loop.queueNext();
-            this.referenceTimer = setTimeout(repeat, loop.delayMs());
-          } catch (_) {
-            this.stopReference();
-            this.setData({ audioNotice: this.data.ui.referenceUnavailable });
-          }
-        };
-        this.referenceTimer = setTimeout(repeat, loop.delayMs());
-      } else {
+      if (!window.looping) {
         this.referenceTimer = setTimeout(() => {
           if (current()) this.stopReference();
         }, Math.max(4, (firstEnd + RELEASE - engine.now()) * 1000));
@@ -1092,30 +1207,56 @@ Page({
 
   showPlayingMeasure(index) {
     if (!Number.isInteger(index) || index === this.data.playingMeasureIndex) return;
-    const patch = { playingMeasureIndex: index, playingMeasureNumber: this.scoreData.measureNumbers[index] || String(index + 1) };
+    this.setData({ playingMeasureIndex: index, playingMeasureNumber: this.scoreData.measureNumbers[index] || String(index + 1) });
+    if (this.data.autoFollow) this.followScoreMeasure(index);
+    else this.draw(!this._scorePan.active);
+  },
+
+  followScoreMeasure(index, force = false) {
+    let scrollChanged = false;
     if (this.data.pageMode === 'paged') {
       const pageIndex = this.pageOfMeasure(index);
-      if (pageIndex >= 0) patch.pageIndex = pageIndex;
+      if (pageIndex >= 0 && pageIndex !== this.data.pageIndex) this.setData({ pageIndex });
+    } else {
+      const target = this.fullLayout?.measureHitTargets[0]?.find((hit) => hit.measureIndex === index);
+      if (target) {
+        const y = target.yPt * this.data.viewportWidth / this.fullLayout.pages[0].widthPt;
+        if (force || y < this.scrollTop + 24 || y > this.scrollTop + this.data.viewportHeight - 90) {
+          const top = clampScrollTop(Math.round(y - 24), this.data.maxScrollTop);
+          scrollChanged = this.scrollTop !== top;
+          this.scrollTop = top;
+        }
+      }
     }
-    this.setData(patch);
     this.draw();
+    if (force || scrollChanged) this.syncScoreBrowse(true);
   },
 
   stopReference() {
     this.referenceToken = (this.referenceToken || 0) + 1;
+    this.referenceFeed?.stop();
+    this.referenceFeed = null;
     if (this.referenceTimer != null) clearTimeout(this.referenceTimer);
     if (this.referenceTickTimer != null) clearInterval(this.referenceTickTimer);
     this.referenceTimer = null;
     this.referenceTickTimer = null;
     this.referencePiano?.stopAll();
+    this.referenceEngine?.stopTones?.();
     if (this.data.previewing || this.data.playingMeasureIndex != null) {
-      this.setData({ previewing: false, playingMeasureIndex: null, playingMeasureNumber: null });
+      const patch = { previewing: false, playingMeasureIndex: null, playingMeasureNumber: null };
+      if (this.data.ui?.previewFallback && this.data.audioNotice === this.data.ui.previewFallback) {
+        patch.audioNotice = '';
+      }
+      this.setData(patch);
       this.draw();
     }
   },
 
   onHide() {
     this.pageHidden = true;
+    this._scorePan?.cancel();
+    this._scrollView?.cancel();
+    this._canvasQueryToken = (this._canvasQueryToken || 0) + 1;
     this.handleCloseMicroEdit();
     this.handleCloseNote();
     this.stopReference();
@@ -1124,10 +1265,16 @@ Page({
 
   onShow() {
     this.pageHidden = false;
+    if (this.data.fallback) return;
+    if (this.ctx) this.draw();
+    else if (this._viewReady) this.initCanvas();
   },
 
   onUnload() {
     this.pageHidden = true;
+    this._scorePan?.cancel();
+    this._scrollView?.cancel();
+    this._canvasQueryToken = (this._canvasQueryToken || 0) + 1;
     this.handleCloseMicroEdit();
     this.clearSelectedNote();
     this.pdfViewVersion++;
@@ -1253,6 +1400,7 @@ Page({
   handlePractice() {
     if (!this.data.choirReady) return;
     if (this.data.fromPractice) {
+      this.stopReference();
       wx.navigateBack();
       return;
     }
@@ -1282,6 +1430,7 @@ Page({
       url += '&loopA=' + (loop.startIndex + 1) + '&loopB=' + (loop.endIndex + 1);
     }
     if (this.data.isDraft) url += '&draft=1';
+    this.stopReference();
     wx.navigateTo({ url });
   },
 });

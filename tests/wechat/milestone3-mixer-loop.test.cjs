@@ -15,8 +15,8 @@ const {
   resolvePlaybackWindow, findMeasureIndexAtSeconds,
 } = require('../../miniprogram/utils/mixer.js');
 const { RELEASE, LEVEL, gainPoints, noteWindow } = require('../../miniprogram/utils/piano-schedule.js');
-const { createPianoPlayer } = require('../../miniprogram/utils/piano.js');
-const { buildFullScoreSource } = require('../../miniprogram/utils/scoredata.js');
+const { createPianoPlayer, createPreviewFeed } = require('../../miniprogram/utils/piano.js');
+const { buildFullScoreSource, buildSourcePlayback } = require('../../miniprogram/utils/scoredata.js');
 const { layoutFullScore } = require('../../miniprogram/utils/scorelayout.js');
 const { findHitMeasureTarget, findHitNoteTarget, renderVisibleFull } = require('../../miniprogram/utils/scorerender.js');
 
@@ -34,12 +34,90 @@ const measureEvent = (index) => ({ currentTarget: { dataset: { index } } });
 const center = ({ xPt, yPt, wPt, hPt }, top = 0) => ({ xPx: xPt + wPt / 2, yPx: yPt + hPt / 2 - top });
 const closeTo = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-7, `${actual} ≠ ${expected}`);
 
+function feedThrough(host, feed, end) {
+  while (host.audio.currentTime < end) {
+    host.audio.currentTime = Math.min(end, host.audio.currentTime + 0.25);
+    feed.feed();
+  }
+}
+
+function assertPreviewBuffers(buffers, mix, at) {
+  assert.equal(buffers.length, mix.events.length);
+  for (const [index, event] of mix.events.entries()) {
+    closeTo(buffers[index].at, at + event.fromSeconds - mix.window.windowStartSeconds);
+    const attack = buffers[index].gainEvents.find((gain) => gain.op === 'linearRampToValueAtTime');
+    closeTo(attack.value, LEVEL * event.note.velocity / 127 * event.gain);
+  }
+}
+
 function mixInputs(model, speed = 1, activeRole = 'A') {
   const rolePlans = roles.map((role) => buildImportedPlan(model, role, speed));
   const accompanimentPlan = buildAccompanimentPlan(model, speed);
   return { rolePlans, accompanimentPlan, activeRole, measures: rolePlans[0].measures,
     totalDurationSeconds: Math.max(rolePlans[0].durationSeconds, accompanimentPlan?.durationSeconds ?? 0) };
 }
+
+test('preview feed schedules a bounded initial batch and streams all 600 notes in order', () => {
+  let now = 0;
+  const engine = { now: () => now };
+  const calls = [];
+  const piano = { scheduleNote: (...args) => calls.push(args) };
+  const events = Array.from({ length: 600 }, (_, i) => {
+    const fromSeconds = i / 8;
+    const note = { pitch: 60 + i % 12, startSeconds: fromSeconds, endSeconds: fromSeconds + 0.1 };
+    return { note, fromSeconds, gain: i % 2 ? 0.32 : 1, maxEndSeconds: note.endSeconds + RELEASE };
+  });
+  const window = { windowStartSeconds: 0, windowEndSeconds: 75, windowDurationSeconds: 75, looping: false };
+  const feed = createPreviewFeed(engine, piano, { events, window }, 0.1);
+  try {
+    feed.start();
+    assert.ok(calls.length > 0 && calls.length < 15);
+    for (now = 0.25; now <= 75; now += 0.25) feed.feed();
+    assert.deepEqual(calls, events.map(({ note, gain, fromSeconds, maxEndSeconds }) =>
+      [note, 0.1, gain, fromSeconds, false, false, maxEndSeconds]));
+  } finally {
+    feed.stop();
+  }
+});
+
+test('sampled and synthesized feeds start mid-AB, wrap on time, and skip expired notes after a late poll', () => {
+  const events = [4, 5, 7].map((fromSeconds, i) => ({
+    note: { pitch: 60 + i, startSeconds: fromSeconds, endSeconds: fromSeconds + 0.6 },
+    fromSeconds, gain: 0.32, maxEndSeconds: 8,
+  }));
+  const window = { windowStartSeconds: 4, windowEndSeconds: 8, windowDurationSeconds: 4, looping: true };
+  const firstWindow = { ...window, windowStartSeconds: 7, windowDurationSeconds: 1 };
+  for (const useSynth of [false, true]) {
+    let now = 9.9;
+    const calls = [];
+    const engine = { now: () => now, playTone: (pitch, duration, at) => calls.push({ pitch, at, duration }) };
+    const piano = { scheduleNote: (note, base, gain, from) => calls.push({ pitch: note.pitch, at: base + from, gain }) };
+    const feed = createPreviewFeed(engine, piano, { events, window }, 10, {
+      firstEvents: events.slice(-1), firstWindow, lookaheadSeconds: 0.4, useSynth,
+    });
+    try {
+      feed.start();
+      assert.deepEqual(calls.map(({ pitch, at }) => [pitch, at]), [[62, 10]]);
+      now = 10.75;
+      feed.feed();
+      assert.deepEqual(calls.map(({ pitch, at }) => [pitch, at]), [[62, 10], [60, 11]]);
+      now = 18.15;
+      feed.feed();
+      assert.equal(calls.length, 3);
+      assert.equal(calls[2].pitch, 62);
+      closeTo(calls[2].at, 18.15);
+      if (useSynth) closeTo(calls[2].duration, 0.45);
+      else closeTo(calls[2].gain, 0.32);
+      feed.stop();
+      now = 30;
+      feed.feed();
+      feed.start();
+      assert.equal(calls.length, 3);
+    } finally {
+      feed.stop();
+    }
+  }
+});
 
 test('Jasmine Flower mixes exactly the canonical SATB and piano notes at each requested gain', () => {
   const inputs = mixInputs(getDemoSongById(jasmine));
@@ -232,11 +310,9 @@ test('scoreview rest and note popups control playback, loop across a page break 
     assert.equal(page.data.pageIndex, 1);
     const measures = page.scoreData.measures;
     const firstEnd = 0.1 + measures[note.measureIndex].endSeconds - measures[note.measureIndex].startSeconds;
-    const firstBuffers = host.audio.buffers.length;
-    host.advanceAudioClock(firstEnd - 0.05);
-    t.mock.timers.tick(Math.ceil((firstEnd - 0.05) * 1000));
-    assert.ok(host.audio.buffers.length > firstBuffers, 'next iteration queued ahead of the boundary');
-    closeTo(host.audio.buffers[firstBuffers].at, firstEnd);
+    feedThrough(host, page.referenceFeed, firstEnd - 0.05);
+    const nextDownbeat = host.audio.buffers.find((node) => Math.abs(node.at - firstEnd) < 1e-7);
+    assert.ok(nextDownbeat, 'next iteration queued ahead of the boundary');
     host.advanceAudioClock(0.16);
     t.mock.timers.tick(160);
     assert.equal(page.data.playingMeasureIndex, 0);
@@ -281,18 +357,24 @@ test('scoreview switches all four mixes and active roles without leaving old nod
     assert.equal(page.data.ui.playFromMeasure, 'Play from here');
     for (const mode of MIX_MODES) {
       const before = host.audio.buffers.length;
+      const at = host.audio.currentTime + 0.1;
       await page.handleMixChange(modeEvent(mode));
       if (!page.data.previewing) await page.handlePreviewToggle();
       assert.equal(page.data.mixMode, mode);
       const planned = buildMixSchedule({ ...inputs, mixMode: mode });
-      assert.equal(host.audio.buffers.length - before, planned.events.length);
+      assert.ok(host.audio.buffers.length - before < planned.events.length);
+      feedThrough(host, page.referenceFeed, at + planned.window.windowDurationSeconds);
+      assertPreviewBuffers(host.audio.buffers.slice(before), planned, at);
       assert.ok(host.audio.buffers.slice(0, before).every((node) => node.stopped));
       assert.equal(page.data.playingMeasureIndex, 0);
     }
     await page.handleMixChange(modeEvent('solo'));
     const beforeRoleChange = host.audio.buffers.length;
+    const at = host.audio.currentTime + 0.1;
     await page.handleRoleChange({ detail: { value: 3 } });
-    assert.equal(host.audio.buffers.length - beforeRoleChange, inputs.rolePlans[3].notes.length);
+    const bass = buildMixSchedule({ ...inputs, activeRole: 'B', mixMode: 'solo' });
+    feedThrough(host, page.referenceFeed, at + bass.window.windowDurationSeconds);
+    assertPreviewBuffers(host.audio.buffers.slice(beforeRoleChange), bass, at);
     assert.ok(host.audio.buffers.slice(0, beforeRoleChange).every((node) => node.stopped));
     page.stopReference();
     assert.equal(page.referenceTimer, null);
@@ -363,6 +445,7 @@ test('source-only draft previews the written polyphony without projecting four c
     assert.equal(page.data.partScope, 'source');
     await page.handlePreviewToggle();
     assert.equal(page.data.previewing, true);
+    feedThrough(host, page.referenceFeed, 0.1 + buildSourcePlayback(model, 1).durationSeconds);
     assert.equal(host.audio.buffers.length, 16);
   } finally {
     page.unload();
@@ -377,22 +460,19 @@ test('practice previews and rehearses each mixer mode with its own gains and leg
   try {
     assert.equal(page.data.pianoOn, false);
     assert.equal(page.data.metronomeOn, false);
-    assert.equal(page.data.mixMode, 'solo');
+    assert.equal(page.data.mixMode, 'lead');
     const inputs = mixInputs(getDemoSongById(jasmine));
     for (const mode of MIX_MODES) {
       page.handleMixChange(modeEvent(mode));
       const planned = buildMixSchedule({ ...inputs, mixMode: mode });
       const before = host.audio.buffers.length;
+      const at = host.audio.currentTime + 0.1;
       await page.handlePreview();
       assert.equal(page.data.previewing, true);
+      assert.ok(host.audio.buffers.length - before < planned.events.length);
+      feedThrough(host, page.previewFeed, at + planned.window.windowDurationSeconds);
       const previews = host.audio.buffers.slice(before);
-      assert.equal(previews.length, planned.events.length, mode);
-      if (mode !== 'solo') {
-        for (const [index, event] of planned.events.entries()) {
-          const attack = previews[index].gainEvents.find((gain) => gain.op === 'linearRampToValueAtTime');
-          closeTo(attack.value, LEVEL * event.note.velocity / 127 * event.gain);
-        }
-      }
+      assertPreviewBuffers(previews, planned, at);
       page.stopPreview();
       assert.equal(page.previewTimer, null);
       assert.ok(previews.every((node) => node.stopped));
@@ -420,6 +500,7 @@ test('practice previews and rehearses each mixer mode with its own gains and leg
       }
       page.piano.scheduleNote = schedule;
       page.handleStop();
+      if (page.data.pianoOn) page.togglePiano();
       assert.equal(page.data.phase, 'ready');
       assert.equal(page.timer, null);
       assert.equal(page.feedTimer, null);
@@ -507,11 +588,8 @@ test('practice query loop wraps the running attempt, requeues audio and clicks, 
     assert.ok(host.audio.buffers.length > before);
     const duration = b - a;
     const nextAt = host.audio.currentTime + 0.1 + duration;
-    host.audio.currentTime = nextAt - 0.03;
-    const firstPass = host.audio.buffers.length;
-    t.mock.timers.tick(Math.ceil((duration + 0.07) * 1000));
-    assert.ok(host.audio.buffers.length > firstPass);
-    closeTo(host.audio.buffers[firstPass].at, nextAt);
+    feedThrough(host, page.previewFeed, nextAt - 0.03);
+    assert.ok(host.audio.buffers.slice(before).some(({ at }) => Math.abs(at - nextAt) < 1e-7));
     page.onHide();
     assert.equal(page.previewTimer, null);
     assert.equal(page.data.previewing, false);
@@ -529,7 +607,7 @@ test('practice query loop wraps the running attempt, requeues audio and clicks, 
 test('practice supports one-bar solo loops and cancels an active attempt on hide', async () => {
   const host = createWxHost();
   host.bootApp();
-  const page = host.loadPage('pages/practice/practice.js', { query: { songId: jasmine, role: 'S' } });
+  const page = host.loadPage('pages/practice/practice.js', { query: { songId: jasmine, role: 'S', mixMode: 'solo' } });
   try {
     page.handleMeasureTap(measureEvent(3));
     page.handleSetLoopA();
@@ -750,6 +828,7 @@ test('non-looping Solo starts a tied note from bar 2 at its elapsed sample offse
   host.bootApp();
   const page = host.loadPage('pages/practice/practice.js', { query: { songId: saveHeldNoteFixture(), role: 'S', startMeasure: '2' } });
   try {
+    assert.equal(page.data.mixMode, 'solo');
     assert.equal(page.data.loopEnabled, false);
     assert.deepEqual(page.plan.notes.map((note) => [note.startSeconds, note.endSeconds]), [[0, 8]]);
     page.engine.decodeMp3Base64 = async () => ({ duration: 4 });
@@ -841,12 +920,13 @@ test('piano-only practice skips the cue in an all-rest bar and prepares and fall
     const cues = [];
     let prepared;
     const tones = [];
+    const basePrepare = page.piano.prepare;
+    const baseScheduleCue = page.piano.scheduleCue;
     function watchCue(fallback) {
-      const { prepare, scheduleCue } = page.piano;
-      page.piano.prepare = (notes) => { prepared = notes; return prepare(notes); };
+      page.piano.prepare = (notes) => { prepared = notes; return basePrepare(notes); };
       page.piano.scheduleCue = (...args) => {
         cues.push(args);
-        return fallback ? null : scheduleCue(...args);
+        return fallback ? null : baseScheduleCue(...args);
       };
       page.engine.playTone = (...args) => { tones.push(args); return true; };
     }
@@ -882,14 +962,17 @@ test('piano-only practice skips the cue in an all-rest bar and prepares and fall
 test('Solo preview includes enabled 0.25 accompaniment from bar 3 and in AB windows', async () => {
   const host = createWxHost();
   host.bootApp();
-  const page = host.loadPage('pages/practice/practice.js', { query: { songId: jasmine, role: 'S', startMeasure: '3' } });
+  const page = host.loadPage('pages/practice/practice.js', {
+    query: { songId: jasmine, role: 'S', startMeasure: '3', mixMode: 'solo' },
+  });
   try {
+    assert.equal(page.data.mixMode, 'solo');
     const accompaniment = buildAccompanimentPlan(page.model, page.plan.speed);
-    const { scheduleMixEvents } = page.piano;
-    let events;
-    page.piano.scheduleMixEvents = (schedule, ...args) => {
-      events = schedule;
-      return scheduleMixEvents(schedule, ...args);
+    const { scheduleNote } = page.piano;
+    const scheduled = [];
+    page.piano.scheduleNote = (...args) => {
+      scheduled.push(args);
+      return scheduleNote(...args);
     };
     page.togglePiano();
     for (const looping of [false, true]) {
@@ -900,21 +983,28 @@ test('Solo preview includes enabled 0.25 accompaniment from bar 3 and in AB wind
       const pianoNotes = accompaniment.notes.filter((note) => note.endSeconds > start && note.startSeconds < end);
       assert.ok(pianoNotes.length > 0);
       const before = host.audio.buffers.length;
+      const at = host.audio.currentTime + 0.1;
+      const seam = at + end - start;
+      const planned = page.mixSchedule(page.plan, accompaniment, page.playbackRange());
       await page.handlePreview();
-      const preview = host.audio.buffers.slice(before);
+      feedThrough(host, page.previewFeed, at + planned.window.windowDurationSeconds);
+      const preview = host.audio.buffers.slice(before).filter((node) => node.at < seam - 1e-7);
       assert.equal(preview.length, vocalCount + pianoNotes.length);
-      const pianoEvents = events.filter((event) => event.channel === 'piano');
-      assert.equal(pianoEvents.length, pianoNotes.length);
-      assert.ok(pianoEvents.every((event) => event.gain === 0.25));
-      assert.deepEqual(pianoEvents.map((event) => event.note.pitch).sort(), pianoNotes.map((note) => note.pitch).sort());
-      if (looping) assert.ok(preview.every((node) => node.at + node.duration / node.rate <= 0.1 + end - start + 1e-7));
+      const pianoPitches = scheduled.filter(([, baseAt, gain]) => baseAt === at - start && gain === 0.25)
+        .map(([note]) => note.pitch);
+      assert.deepEqual(pianoPitches.sort(), pianoNotes.map((note) => note.pitch).sort());
+      if (looping) assert.ok(preview.every((node) => node.at + node.duration / node.rate <= seam + 1e-7));
       page.stopPreview();
+      scheduled.length = 0;
     }
     page.togglePiano();
     const before = host.audio.buffers.length;
+    const at = host.audio.currentTime + 0.1;
     await page.handlePreview();
     const measure = page.plan.measures[2];
-    assert.equal(host.audio.buffers.length - before,
+    const seam = at + measure.endSeconds - measure.startSeconds;
+    feedThrough(host, page.previewFeed, seam);
+    assert.equal(host.audio.buffers.slice(before).filter((node) => node.at < seam - 1e-7).length,
       page.plan.notes.filter((note) => note.endSeconds > measure.startSeconds && note.startSeconds < measure.endSeconds).length);
   } finally { page.unload(); host.cleanup(); }
 });
@@ -1131,7 +1221,7 @@ test('M4: Solo preview from bar 1 plays enabled accompaniment for an entirely re
     (_, start, part, end) => start + part.replace(/<pitch>[\s\S]*?<\/pitch>/g, '<rest/>') + end,
   );
   const page = host.loadPage('pages/practice/practice.js', {
-    query: { songId: saveMappedFixture(xml), role: 'S' },
+    query: { songId: saveMappedFixture(xml), role: 'S', mixMode: 'solo' },
   });
   try {
     assert.equal(page.data.mixMode, 'solo');
@@ -1142,27 +1232,15 @@ test('M4: Solo preview from bar 1 plays enabled accompaniment for an entirely re
     await page.handlePreview();
     assert.equal(page.data.notice, page.data.branding.practice.noPlayableNotes);
     assert.equal(host.audio.buffers.length, 0);
-    const gains = [];
-    const context = page.engine.context;
-    const createGain = context.createGain;
-    context.createGain = () => {
-      const node = createGain();
-      gains.push(node);
-      return node;
-    };
     page.togglePiano();
     await page.handlePreview();
     assert.equal(page.data.previewing, true);
     assert.equal(page.data.notice, '');
-    assert.equal(host.audio.buffers.length, accompaniment.notes.length);
-    assert.equal(gains.length, accompaniment.notes.length + 1);
-    closeTo(gains[0].gain.value, 0.25);
-    for (const [index, note] of accompaniment.notes.entries()) {
-      const buffer = host.audio.buffers[index];
-      closeTo(buffer.at, 0.1 + note.startSeconds);
-      closeTo(buffer.gainEvents.find((event) => event.op === 'linearRampToValueAtTime').value,
-        LEVEL * note.velocity / 127);
-    }
+    const planned = page.mixSchedule(page.plan, accompaniment, page.playbackRange());
+    assert.equal(planned.events.length, accompaniment.notes.length);
+    assert.ok(planned.events.every((event) => event.gain === 0.25));
+    feedThrough(host, page.previewFeed, 0.1 + planned.window.windowDurationSeconds);
+    assertPreviewBuffers(host.audio.buffers, planned, 0.1);
   } finally { page.unload(); host.cleanup(); }
 });
 

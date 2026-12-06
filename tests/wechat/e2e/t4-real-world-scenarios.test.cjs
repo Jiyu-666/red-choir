@@ -405,8 +405,9 @@ test('T4-03: Mid-song tempo-changing choir score practice under BPM slowdown/spe
 
       // Step through all 16 beats across the 2 tempo boundaries (beat 8: 60->120, beat 12: 120->80)
       for (let b = 0; b < 16; b++) {
-        const sec = clock.secondsAt(b) + 0.02;
-        host.audio.currentTime = pr.planStartClock + sec;
+        host.audio.currentTime = pr.planStartClock + clock.secondsAt(b) - 0.05;
+        pr.feedAudio();
+        host.audio.currentTime = pr.planStartClock + clock.secondsAt(b) + 0.02;
         pr.feedAudio();
         pr.tick();
       }

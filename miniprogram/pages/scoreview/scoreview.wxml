@@ -111,8 +111,17 @@
     <view class="notice" wx:if="{{audioNotice}}">{{audioNotice}}</view>
     <view class="legend">{{branding.scorePage.legend}}</view>
 
-    <!-- 真机路径：scroll-view 提供滚动位置，canvas 固定覆盖视口并只画可视区 ±1 屏 / 当前页 -->
-    <view class="canvas-layer" wx:if="{{!fallback}}" style="height: {{viewportHeight}}px;" bindtap="handleScoreTap">
+    <view class="score-browse-bar" wx:if="{{!fallback && pageMode === 'scroll' && maxScrollTop > 0}}">
+        <text>{{ui.browseMeasurePrefix}}{{browseMeasure}}/{{measureCount}}{{ui.browseMeasureSuffix}}</text>
+        <slider class="score-browse-slider" min="0" max="{{maxScrollTop}}" value="{{sliderTop}}"
+            block-size="18" activeColor="#8c3a2b" backgroundColor="#ead7cb"
+            bindchanging="handleScoreSliderChanging" bindchange="handleScoreSliderChange" />
+        <button wx:if="{{previewing && !autoFollow}}" class="score-browse-action"
+            bindtap="handleJumpToPlaying">{{ui.backToPlayingPrefix}}{{playingMeasureNumber || startMeasureNumber}}{{ui.backToPlayingSuffix}}</button>
+    </view>
+
+    <!-- The canvas stays over the viewport while scroll-view tracks position. -->
+    <view class="canvas-layer" wx:if="{{!fallback}}" style="height: {{viewportHeight}}px;">
         <scroll-view
             class="score-scroll"
             scroll-y="{{pageMode === 'scroll'}}"
@@ -120,13 +129,19 @@
             bindscroll="handleScroll"
             style="height: {{viewportHeight}}px;"
         >
-            <view style="height: {{contentHeight}}px; width: 1px;"></view>
+            <view style="height: {{contentHeight}}px; width: 100%;"></view>
         </scroll-view>
         <canvas
             type="2d"
             id="score-canvas"
             class="score-canvas"
             style="height: {{viewportHeight}}px;"
+            disable-scroll="{{pageMode === 'scroll' && maxScrollTop > 0}}"
+            bindtouchstart="handleScoreTouchStart"
+            bindtouchmove="handleScoreTouchMove"
+            bindtouchend="handleScoreTouchEnd"
+            bindtouchcancel="handleScoreTouchEnd"
+            catchtap="handleScoreTap"
         ></canvas>
         <view class="note-popup {{selectedNote.popupTop || selectedMeasure.popupTop ? 'note-popup-top' : ''}}"
             wx:if="{{selectedNote || selectedMeasure}}" catchtap="handleNotePopupTap">
@@ -149,8 +164,8 @@
         </view>
     </view>
 
-    <!-- 预览宿主 / 老基础库兜底：文本四声部谱面，内容不缺失 -->
-    <scroll-view class="fallback-scroll" scroll-y="true" wx:else style="height: {{viewportHeight}}px;">
+    <!-- Text score fallback for hosts without a 2D canvas. -->
+    <scroll-view class="fallback-scroll" scroll-y="true" wx:if="{{fallback}}" style="height: {{viewportHeight}}px;">
         <view wx:if="{{hasPiano && showPiano}}">{{ui.fallbackPiano}}</view>
         <view class="fallback-system" wx:for="{{fallbackSystems}}" wx:key="index" wx:for-item="sys">
             <view class="fallback-sysno">{{ui.fallbackRowPrefix}}{{sys.index}}{{ui.fallbackRowSuffix}}</view>

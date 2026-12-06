@@ -13,6 +13,51 @@ const { ACCOMPANIMENT_GAIN } = require('./piano-schedule.js');
 
 function frequencyOfMidi(midi) { return 440 * Math.pow(2, (midi - 69) / 12); }
 
+const SILENT_WAV_BASE64 =
+  'UklGRsQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YaAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+let silentWavPath = '';
+
+function applyInnerAudioOption() {
+  if (typeof wx === 'undefined' || typeof wx.setInnerAudioOption !== 'function') return;
+  const options = { obeyMuteSwitch: false, mixWithOther: false, success() {}, fail() {} };
+  try {
+    wx.setInnerAudioOption({ ...options, speakerOn: true })?.catch?.(() => {});
+  } catch (_) {
+    try { wx.setInnerAudioOption(options)?.catch?.(() => {}); }
+    catch (_) { /* Older hosts may not expose audio session options. */ }
+  }
+}
+
+function primeIosAudioSession() {
+  if (typeof wx === 'undefined' || typeof wx.createInnerAudioContext !== 'function') return;
+  try {
+    const userDir = wx.env && wx.env.USER_DATA_PATH;
+    const fs = typeof wx.getFileSystemManager === 'function' ? wx.getFileSystemManager() : null;
+    if (!userDir || !fs || typeof fs.writeFileSync !== 'function') return;
+    const filePath = `${userDir}/_dolce_audio_unlock.wav`;
+    if (silentWavPath !== filePath) {
+      fs.writeFileSync(filePath, SILENT_WAV_BASE64, 'base64');
+      silentWavPath = filePath;
+    }
+    const inner = wx.createInnerAudioContext();
+    let destroyed = false;
+    const cleanup = () => {
+      if (destroyed) return;
+      destroyed = true;
+      clearTimeout(guard);
+      try { inner.destroy?.(); } catch (_) { /* ignore */ }
+    };
+    const guard = setTimeout(cleanup, 1500);
+    guard?.unref?.();
+    if ('obeyMuteSwitch' in inner) inner.obeyMuteSwitch = false;
+    inner.volume = 0.01;
+    inner.onEnded?.(cleanup);
+    inner.onError?.(cleanup);
+    inner.src = filePath;
+    inner.play?.();
+  } catch (_) { /* Best-effort iOS AVAudioSession unlock when mute switch is on. */ }
+}
+
 function createAudioEngine() {
   let ctx = null;
   let available = false;
@@ -20,46 +65,89 @@ function createAudioEngine() {
   let resuming;
   let suspending;
   let accompanimentBus;
+  let sessionPrimed = false;
   const tones = new Set();
+  const clicks = new Set();
   const fadeGains = new WeakMap();
-  if (typeof wx !== 'undefined' && typeof wx.setInnerAudioOption === 'function') {
+  function openContext() {
+    resuming = null;
+    accompanimentBus = null;
     try {
-      wx.setInnerAudioOption({ obeyMuteSwitch: false })?.catch?.(() => {});
-    } catch (_) { /* 旧基础库可继续使用默认音频选项。 */ }
-  }
-  try {
-    if (typeof wx !== 'undefined' && wx.createWebAudioContext) {
-      ctx = wx.createWebAudioContext();
-      available = true;
+      ctx = typeof wx !== 'undefined' && typeof wx.createWebAudioContext === 'function'
+        ? wx.createWebAudioContext() : null;
+    } catch (_) {
+      ctx = null;
     }
-  } catch (err) {
-    ctx = null;
-    available = false;
+    available = !!ctx;
   }
+  applyInnerAudioOption();
+  openContext();
   const startWallClock = Date.now();
 
   function ensureReady() {
+    applyInnerAudioOption();
+    if (!sessionPrimed) {
+      sessionPrimed = true;
+      primeIosAudioSession();
+    }
     const gen = lifecycleGen;
     if (suspending) return suspending.then(() => gen === lifecycleGen ? ensureReady() : false);
-    if (!resuming && ctx?.state === 'suspended' && typeof ctx.resume === 'function') {
-      resuming = Promise.resolve(ctx.resume()).finally(() => { resuming = null; });
+    if (!ctx || ctx.state === 'closed') openContext();
+    if (!resuming && ctx?.state && ctx.state !== 'running' && ctx.state !== 'closed'
+      && typeof ctx.resume === 'function') {
+      const context = ctx;
+      const pending = Promise.resolve(context.resume()).then(() => true);
+      let timer;
+      const timeout = new Promise((resolve) => {
+        timer = setTimeout(() => resolve(false), 2000);
+        timer?.unref?.();
+      });
+      const resume = Promise.race([pending, timeout]).then((resumed) => {
+        if (gen !== lifecycleGen || ctx !== context) return false;
+        if (resumed) return true;
+        closeContext();
+        openContext();
+        return !!ctx && (!ctx.state || ctx.state === 'running');
+      }).finally(() => {
+        clearTimeout(timer);
+        if (resuming === resume) resuming = null;
+      });
+      resuming = resume;
     }
     if (!resuming) return;
-    return resuming.then(() => gen === lifecycleGen, (error) => {
+    return resuming.then((ready) => ready && gen === lifecycleGen, (error) => {
       if (gen !== lifecycleGen) return false;
       throw error;
     });
   }
 
-  function trackTone(node) {
-    tones.add(node);
-    node.onended = () => tones.delete(node);
+  function trackTone(node, cleanup, nodes = tones) {
+    nodes.add(node);
+    node.onended = () => {
+      nodes.delete(node);
+      node.disconnect?.();
+      cleanup?.();
+    };
+  }
+
+  function stopNodes(nodes) {
+    for (const node of nodes) stopSource(node);
+    nodes.clear();
+  }
+
+  function stopClicks() {
+    stopNodes(clicks);
+  }
+
+  function stopTones() {
+    stopNodes(tones);
+    stopClicks();
   }
 
   function pause() {
     lifecycleGen++;
-    for (const node of tones) stopSource(node);
-    tones.clear();
+    sessionPrimed = false;
+    stopTones();
     if (suspending) return suspending;
     if (ctx && typeof ctx.suspend === 'function' && typeof ctx.resume === 'function') {
       const context = ctx;
@@ -74,7 +162,7 @@ function createAudioEngine() {
 
   /** 统一时钟（秒）。WebAudio 用 currentTime，否则用墙钟。 */
   function now() {
-    if (ctx) return ctx.currentTime;
+    if (ctx) return Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
     return (Date.now() - startWallClock) / 1000;
   }
 
@@ -82,9 +170,14 @@ function createAudioEngine() {
    * 播放一个钢琴式衰减音。
    * @param midi 音高；durationSeconds 名义时长；at 起始时钟（缺省立即）
    */
-  function playTone(midi, durationSeconds, at) {
+  function playTone(midi, durationSeconds, at, gainScale = 1, maxEndAt) {
     if (!ctx) return false;
-    const t = at === undefined ? ctx.currentTime : at;
+    const t = at === undefined ? ctx.currentTime : Math.max(ctx.currentTime, at);
+    const endAt = Math.min(t + durationSeconds + 0.1, Number.isFinite(maxEndAt) ? maxEndAt : Infinity);
+    if (!(endAt > t)) return false;
+    const attackAt = Math.min(t + 0.02, t + (endAt - t) / 2);
+    const decayAt = Math.min(t + Math.max(0.2, durationSeconds), endAt);
+    const peak = Math.max(0.01, Math.min(0.6, 0.6 * gainScale));
     const osc = ctx.createOscillator();
     const osc2 = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -96,39 +189,43 @@ function createAudioEngine() {
     const g2 = ctx.createGain();
     g2.gain.value = 0.25;
     gain.gain.setValueAtTime(0.0001, t);
-    gain.gain.exponentialRampToValueAtTime(0.6, t + 0.02);
-    gain.gain.exponentialRampToValueAtTime(0.0001, t + Math.max(0.2, durationSeconds));
+    gain.gain.exponentialRampToValueAtTime(peak, attackAt);
+    gain.gain.exponentialRampToValueAtTime(0.0001, decayAt);
     osc.connect(gain);
     osc2.connect(g2);
     g2.connect(gain);
     gain.connect(ctx.destination);
-    trackTone(osc);
-    trackTone(osc2);
+    trackTone(osc, () => gain.disconnect?.());
+    trackTone(osc2, () => g2.disconnect?.());
     osc.start(t);
     osc2.start(t);
-    osc.stop(t + durationSeconds + 0.1);
-    osc2.stop(t + durationSeconds + 0.1);
+    osc.stop(endAt);
+    osc2.stop(endAt);
     return true;
   }
 
   /** 节拍器咔哒声：短促高频脉冲。accent 为强拍。 */
   function playClick(at, accent, maxEndAt) {
+    if (!ctx || !Number.isFinite(at)) return false;
+    const now = ctx.currentTime;
+    if (at < now - 0.05) return false;
+    const startAt = Math.max(now, at);
     const limit = Number.isFinite(maxEndAt) ? maxEndAt : Infinity;
-    if (!ctx || limit <= at) return false;
-    const endAt = Math.min(at + 0.06, limit);
-    const attackAt = Math.min(at + 0.005, at + (endAt - at) / 2);
+    const endAt = Math.min(startAt + 0.06, limit);
+    if (endAt <= startAt + 0.002) return false;
+    const attackAt = Math.min(startAt + 0.005, startAt + (endAt - startAt) / 2);
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'square';
     osc.frequency.value = accent ? 1320 : 880; // 与网页端 transport.ts::click 一致
-    gain.gain.setValueAtTime(0.0001, at);
+    gain.gain.setValueAtTime(0.0001, startAt);
     gain.gain.exponentialRampToValueAtTime(accent ? 0.4 : 0.25, attackAt);
     gain.gain.exponentialRampToValueAtTime(0.0001, endAt);
     osc.connect(gain);
     gain.connect(ctx.destination);
-    trackTone(osc);
-    osc.start(at);
-    osc.stop(Math.min(at + 0.1, limit));
+    trackTone(osc, () => gain.disconnect?.(), clicks);
+    osc.start(startAt);
+    osc.stop(Math.min(startAt + 0.1, limit));
     return true;
   }
 
@@ -146,11 +243,22 @@ function createAudioEngine() {
         reject(new Error('MP3 base64 解码失败: ' + (err && err.message)));
         return;
       }
+      let settled = false;
+      function settle(callback, value) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        callback(value);
+      }
+      const fail = (error) => settle(reject, error);
+      const done = (decoded) => settle(resolve, decoded);
+      const timeout = setTimeout(() => fail(new Error('MP3 sample decode timed out')), 8000);
+      timeout?.unref?.();
       try {
-        const ret = ctx.decodeAudioData(buffer, resolve, reject);
-        if (ret && typeof ret.then === 'function') ret.then(resolve, reject);
+        const ret = ctx.decodeAudioData(buffer, done, fail);
+        if (ret && typeof ret.then === 'function') ret.then(done, fail);
       } catch (err) {
-        reject(err);
+        fail(err);
       }
     });
   }
@@ -162,10 +270,18 @@ function createAudioEngine() {
    */
   function scheduleBuffer(buffer, spec, output) {
     if (!ctx || !buffer) return null;
+    const now = Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+    const startAt = Number.isFinite(spec.at) ? Math.max(now, spec.at) : now;
+    const bufferDuration = Number.isFinite(buffer.duration) && buffer.duration > 0 ? buffer.duration : Infinity;
+    const safeOffset = Math.max(0, Math.min(bufferDuration, Number(spec.offset) || 0));
+    const maxDur = Math.max(0, bufferDuration - safeOffset);
+    const safeDuration = Number.isFinite(spec.duration) ? Math.min(spec.duration, maxDur) : undefined;
+    if (!Number.isFinite(safeOffset) || maxDur <= 0 || (safeDuration !== undefined && safeDuration <= 0)) return null;
     const src = ctx.createBufferSource();
     const amp = ctx.createGain();
     src.buffer = buffer;
-    if (spec.rate && src.playbackRate) src.playbackRate.value = spec.rate;
+    const rate = Math.max(0.5, Math.min(4.0, spec.rate));
+    if (spec.rate != null && Number.isFinite(rate) && src.playbackRate) src.playbackRate.value = rate;
     src.connect(amp);
     const destination = output || ctx.destination;
     const fade = spec.fadeOnStop ? ctx.createGain() : null;
@@ -177,8 +293,11 @@ function createAudioEngine() {
     const points = spec.points && spec.points.length
       ? spec.points
       : [{ at: 0, value: 1, ramp: 'set' }];
+    amp.gain.value = points[0].value;
+    let prevT = startAt;
     for (const p of points) {
-      const t = spec.at + p.at;
+      const t = Number.isFinite(p.at) ? Math.max(prevT, startAt + p.at) : prevT;
+      prevT = t;
       if (p.ramp === 'linear') amp.gain.linearRampToValueAtTime(p.value, t);
       else amp.gain.setValueAtTime(p.value, t);
     }
@@ -189,7 +308,7 @@ function createAudioEngine() {
       fadeGains.delete(src);
     };
     try {
-      src.start(spec.at, spec.offset || 0, spec.duration);
+      src.start(startAt, safeOffset, safeDuration);
     } catch (error) {
       src.onended = null;
       fadeGains.delete(src);
@@ -226,15 +345,21 @@ function createAudioEngine() {
     try { node.stop(); } catch (err) { /* 已结束 */ }
   }
 
-  function close() {
-    lifecycleGen++;
+  function closeContext() {
+    stopTones();
     if (ctx && ctx.close) {
-      try { ctx.close(); } catch (err) { /* 已关闭 */ }
+      try { ctx.close()?.catch?.(() => {}); } catch (err) { /* 已关闭 */ }
     }
     ctx = null;
     accompanimentBus = null;
     available = false;
-    tones.clear();
+  }
+
+  function close() {
+    lifecycleGen++;
+    sessionPrimed = false;
+    resuming = null;
+    closeContext();
   }
 
   /** 支持解码 MP3 采样需要 decodeAudioData + base64ToArrayBuffer 两个接口。 */
@@ -251,6 +376,8 @@ function createAudioEngine() {
     pause,
     now,
     playTone,
+    stopTones,
+    stopClicks,
     playClick,
     decodeMp3Base64,
     scheduleBuffer,
@@ -260,4 +387,4 @@ function createAudioEngine() {
   };
 }
 
-module.exports = { createAudioEngine, frequencyOfMidi };
+module.exports = { applyInnerAudioOption, createAudioEngine, frequencyOfMidi };
