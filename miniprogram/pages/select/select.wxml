@@ -8,7 +8,7 @@
                 </view>
                 <view class="choir-top-title-row">
                     <text class="choir-top-name">{{activeChoir.name}}</text>
-                    <text class="choir-role-badge {{activeChoir.role === 'leader' ? 'choir-role-leader' : (activeChoir.role === 'section_leader' ? 'choir-role-section' : 'choir-role-member')}}">{{activeChoir.roleLabel}}</text>
+                    <text class="choir-role-badge {{(activeChoir.role === 'cto' || activeChoir.role === 'leader') ? 'choir-role-leader' : (activeChoir.role === 'section_leader' ? 'choir-role-section' : 'choir-role-member')}}">{{activeChoir.roleLabel}}</text>
                     <text wx:if="{{activeChoir.partRoleLabel}}" class="choir-part-badge">{{activeChoir.partRoleLabel}}</text>
                 </view>
             </view>
@@ -81,7 +81,7 @@
 
         <view wx:if="{{!filteredChoirSongs.length && activeChoir && !searchQuery}}" class="card choir-empty-card">
             <text class="option-sub">{{branding.select.choirEmptyScores}}</text>
-            <button wx:if="{{activeChoir.role === 'leader' || activeChoir.role === 'section_leader'}}" size="mini" class="btn-secondary inline-action-btn" bindtap="handleOpenActiveChoir">
+            <button wx:if="{{activeChoir.role === 'cto' || activeChoir.role === 'leader' || activeChoir.role === 'section_leader'}}" size="mini" class="btn-secondary inline-action-btn" bindtap="handleOpenActiveChoir">
                 {{branding.select.choirPublishQuick}} ›
             </button>
         </view>

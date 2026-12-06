@@ -136,6 +136,7 @@ function writeChoirHomeCache(cache) {
 }
 
 function formatRoleLabel(role, choirText) {
+    if (role === 'cto') return (choirText && choirText.ctoTag) || 'CTO';
     if (role === 'leader') return (choirText && choirText.leaderTag) || '团长';
     if (role === 'section_leader') return (choirText && choirText.sectionLeaderTag) || '声部长';
     return (choirText && choirText.memberTag) || '团员';

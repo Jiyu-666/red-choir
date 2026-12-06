@@ -52,11 +52,13 @@ function mapChoirItems(rawItems, branding) {
     if (!Array.isArray(rawItems)) return [];
     const choirText = (branding && branding.choir) || defaultBranding.choir;
     return rawItems.filter(Boolean).map((item) => {
-        const roleLabel = item.role === 'leader'
-            ? (choirText.leaderTag || '团长')
-            : (item.role === 'section_leader'
-                ? (choirText.sectionLeaderTag || '声部长')
-                : (choirText.memberTag || '团员'));
+        const roleLabel = item.role === 'cto'
+            ? (choirText.ctoTag || 'CTO')
+            : (item.role === 'leader'
+                ? (choirText.leaderTag || '团长')
+                : (item.role === 'section_leader'
+                    ? (choirText.sectionLeaderTag || '声部长')
+                    : (choirText.memberTag || '团员')));
         const partRoleLabel = formatPartLabel(item.partRole);
         return {
             ...item,

@@ -37,7 +37,7 @@
                         bindtap="handleSelectChoir"
                     >
                         <text class="pill-name">{{item.name}}</text>
-                        <text class="pill-role">{{item.role === 'leader' ? branding.choir.leaderTag : (item.role === 'section_leader' ? branding.choir.sectionLeaderTag : branding.choir.memberTag)}}</text>
+                        <text class="pill-role">{{item.role === 'cto' ? (branding.choir.ctoTag || 'CTO') : (item.role === 'leader' ? branding.choir.leaderTag : (item.role === 'section_leader' ? branding.choir.sectionLeaderTag : branding.choir.memberTag))}}</text>
                     </view>
                 </view>
             </view>
@@ -66,7 +66,7 @@
                         bindtap="handleSwitchTab"
                     >{{branding.choir.checkin.tab}}</view>
                     <view
-                        wx:if="{{activeChoir.role === 'leader' || activeChoir.role === 'section_leader'}}"
+                        wx:if="{{activeChoir.role === 'cto' || activeChoir.role === 'leader' || activeChoir.role === 'section_leader'}}"
                         class="choir-pill {{activeTab === 'members' ? 'choir-pill-active' : ''}}"
                         data-tab="members"
                         bindtap="handleSwitchTab"
@@ -84,13 +84,13 @@
                             <button size="mini" class="btn-primary inline-btn" data-score-id="{{item.scoreId}}" disabled="{{busy}}" bindtap="handleOpenChoirScore">
                                 {{branding.choir.openScoreBtn}}
                             </button>
-                            <button wx:if="{{activeChoir.role === 'leader' || activeChoir.role === 'section_leader'}}" size="mini" class="btn-secondary inline-btn" data-score-id="{{item.scoreId}}" disabled="{{busy}}" bindtap="handleUpdateScore">
+                            <button wx:if="{{activeChoir.role === 'cto' || activeChoir.role === 'leader' || activeChoir.role === 'section_leader'}}" size="mini" class="btn-secondary inline-btn" data-score-id="{{item.scoreId}}" disabled="{{busy}}" bindtap="handleUpdateScore">
                                 {{branding.choir.updateBtn}}
                             </button>
                         </view>
                     </view>
 
-                    <block wx:if="{{activeChoir.role === 'leader' || activeChoir.role === 'section_leader'}}">
+                    <block wx:if="{{activeChoir.role === 'cto' || activeChoir.role === 'leader' || activeChoir.role === 'section_leader'}}">
                         <view class="section-sub">{{branding.choir.publishTitle}}</view>
                         <view wx:if="{{!publishableSongs.length}}" class="muted">{{branding.choir.publishEmpty}}</view>
                         <block wx:else>
@@ -115,7 +115,7 @@
                 </block>
 
                 <block wx:if="{{activeTab === 'homework'}}">
-                    <view wx:if="{{activeChoir.role === 'leader' || activeChoir.role === 'section_leader'}}" class="hw-create-box">
+                    <view wx:if="{{activeChoir.role === 'cto' || activeChoir.role === 'leader' || activeChoir.role === 'section_leader'}}" class="hw-create-box">
                         <view class="section-sub">{{branding.choir.homework.createTitle}}</view>
                         <input class="input" maxlength="60" value="{{hwTitle}}" placeholder="{{branding.choir.homework.titlePlaceholder}}" bindinput="handleHwTitleInput" />
                         <input class="input" maxlength="32" value="{{hwMeasureRange}}" placeholder="{{branding.choir.homework.measurePlaceholder}}" bindinput="handleHwMeasureInput" />
@@ -211,7 +211,7 @@
                             </block>
                         </view>
 
-                        <view wx:if="{{activeChoir.role === 'leader' || activeChoir.role === 'section_leader'}}" class="hw-leader-bar">
+                        <view wx:if="{{activeChoir.role === 'cto' || activeChoir.role === 'leader' || activeChoir.role === 'section_leader'}}" class="hw-leader-bar">
                             <view class="btn-row">
                                 <button
                                     size="mini"
@@ -283,7 +283,7 @@
                 </block>
 
                 <block wx:if="{{activeTab === 'checkin'}}">
-                    <view wx:if="{{activeChoir.role === 'leader' || activeChoir.role === 'section_leader'}}" class="checkin-subview-bar">
+                    <view wx:if="{{activeChoir.role === 'cto' || activeChoir.role === 'leader' || activeChoir.role === 'section_leader'}}" class="checkin-subview-bar">
                         <view class="choir-tabs">
                             <view
                                 class="choir-pill {{checkinSubView === 'sessions' ? 'choir-pill-active' : ''}}"
@@ -297,15 +297,15 @@
                             >{{branding.choir.checkin.summaryTabButton}}</view>
                         </view>
                         <button
-                            wx:if="{{activeChoir.role === 'leader' && checkinSubView === 'sessions'}}"
+                            wx:if="{{(activeChoir.role === 'cto' || activeChoir.role === 'leader') && checkinSubView === 'sessions'}}"
                             size="mini"
                             class="btn-primary inline-btn"
                             bindtap="handleToggleCreateCheckin"
                         >{{showCreateCheckin ? branding.choir.checkin.cancelCreate : branding.choir.checkin.createButton}}</button>
                     </view>
 
-                    <block wx:if="{{checkinSubView === 'sessions' || (activeChoir.role !== 'leader' && activeChoir.role !== 'section_leader')}}">
-                        <view wx:if="{{activeChoir.role === 'leader' && showCreateCheckin}}" class="hw-create-box checkin-create-box">
+                    <block wx:if="{{checkinSubView === 'sessions' || (activeChoir.role !== 'cto' && activeChoir.role !== 'leader' && activeChoir.role !== 'section_leader')}}">
+                        <view wx:if="{{(activeChoir.role === 'cto' || activeChoir.role === 'leader') && showCreateCheckin}}" class="hw-create-box checkin-create-box">
                             <text class="checkin-field-label">{{branding.choir.checkin.titleLabel}}</text>
                             <input
                                 class="input"
@@ -385,7 +385,7 @@
                                 bindtap="handleSubmitGpsCheckin"
                             >{{checkinBusyId === item.checkinId ? branding.choir.checkin.checkingIn : branding.choir.checkin.gpsCheckinButton}}</button>
 
-                            <view wx:if="{{activeChoir.role === 'leader' || activeChoir.role === 'section_leader'}}" class="checkin-leader-bar">
+                            <view wx:if="{{activeChoir.role === 'cto' || activeChoir.role === 'leader' || activeChoir.role === 'section_leader'}}" class="checkin-leader-bar">
                                 <text wx:if="{{item.statsLine}}" class="muted">{{item.statsLine}}</text>
                                 <view class="btn-row">
                                     <button
@@ -420,7 +420,7 @@
                                             </view>
                                             <text wx:if="{{m.sourceNote}}" class="muted">{{m.sourceNote}}</text>
                                         </view>
-                                        <view wx:if="{{activeChoir.role === 'leader'}}" class="btn-row">
+                                        <view wx:if="{{activeChoir.role === 'cto' || activeChoir.role === 'leader'}}" class="btn-row">
                                             <button
                                                 wx:if="{{m.status !== 'present'}}"
                                                 size="mini"
@@ -458,7 +458,7 @@
                         </view>
                     </block>
 
-                    <block wx:if="{{checkinSubView === 'summary' && (activeChoir.role === 'leader' || activeChoir.role === 'section_leader')}}">
+                    <block wx:if="{{checkinSubView === 'summary' && (activeChoir.role === 'cto' || activeChoir.role === 'leader' || activeChoir.role === 'section_leader')}}">
                         <view wx:if="{{!checkinSummary || !checkinSummary.totalSessions}}" class="muted checkin-empty">{{branding.choir.checkin.emptySummaryText}}</view>
                         <block wx:else>
                             <view class="checkin-summary-overview">
@@ -496,22 +496,31 @@
                 </block>
 
                 <block wx:if="{{activeTab === 'members'}}">
-                    <view class="invite-box" wx:if="{{activeChoir.role === 'leader' && activeChoir.inviteCode}}">
+                    <view class="invite-box" wx:if="{{(activeChoir.role === 'cto' || activeChoir.role === 'leader') && activeChoir.inviteCode}}">
                         <view class="btn-row">
                             <button size="mini" class="btn-primary inline-btn" open-type="share">{{branding.choir.shareInviteBtn}}</button>
                             <button size="mini" class="btn-secondary inline-btn" disabled="{{busy}}" bindtap="handleRotateInviteCode">{{branding.choir.rotateInviteBtn}}</button>
                         </view>
                     </view>
 
-                    <block wx:if="{{activeChoir.role === 'leader'}}">
+                    <block wx:if="{{activeChoir.role === 'cto' || activeChoir.role === 'leader'}}">
                         <view class="section-sub">{{branding.choir.membersTitle}}</view>
                         <view wx:for="{{members}}" wx:key="memberId" class="member-row">
                             <view class="member-info">
                                 <text class="member-label">{{item.alias}} · {{item.partLabel}}</text>
                                 <text class="muted">{{item.roleBadge}}</text>
                             </view>
-                            <view class="btn-row" wx:if="{{item.role !== 'leader' && item.status === 'active'}}">
+                            <view class="btn-row" wx:if="{{item.canToggleLeader || item.canToggleSectionLeader || item.canRevoke}}">
                                 <button
+                                    wx:if="{{item.canToggleLeader}}"
+                                    size="mini"
+                                    class="btn-secondary inline-btn"
+                                    data-id="{{item.memberId}}"
+                                    disabled="{{busy}}"
+                                    bindtap="handleToggleLeader"
+                                >{{item.role === 'leader' ? branding.choir.unsetLeader : branding.choir.setLeader}}</button>
+                                <button
+                                    wx:if="{{item.canToggleSectionLeader}}"
                                     size="mini"
                                     class="btn-secondary inline-btn"
                                     data-id="{{item.memberId}}"
@@ -519,6 +528,7 @@
                                     bindtap="handleToggleSectionLeader"
                                 >{{item.role === 'section_leader' ? branding.choir.unsetSectionLeaderBtn : branding.choir.setSectionLeaderBtn}}</button>
                                 <button
+                                    wx:if="{{item.canRevoke}}"
                                     size="mini"
                                     class="btn-secondary inline-btn"
                                     data-id="{{item.memberId}}"
@@ -537,7 +547,7 @@
                     </block>
                 </block>
 
-                <button wx:if="{{activeChoir.role !== 'leader'}}" size="mini" class="btn-secondary leave-btn" disabled="{{busy}}" bindtap="handleLeaveChoir">
+                <button wx:if="{{activeChoir.role !== 'cto' && activeChoir.role !== 'leader'}}" size="mini" class="btn-secondary leave-btn" disabled="{{busy}}" bindtap="handleLeaveChoir">
                     {{branding.choir.leaveBtn}}
                 </button>
             </view>

@@ -225,13 +225,14 @@ test('GPS check-in full lifecycle: leader creates/marks/closes, member checks in
     null,
   );
 
-  // Verify WXML template role gating for leader-only vs section_leader/member controls
+  // Verify WXML template role gating for admin-only (cto/leader) vs section_leader/member controls
   const wsWxml = fs.readFileSync(path.join(MP, 'subpackages/choir/workspace/workspace.wxml'), 'utf8');
-  assert.match(wsWxml, /activeChoir\.role === 'leader' && checkinSubView === 'sessions'/);
-  assert.match(wsWxml, /activeChoir\.role === 'leader' && showCreateCheckin/);
-  assert.match(wsWxml, /wx:if="\{\{activeChoir\.role === 'leader'\}\}" class="btn-row"/);
+  assert.match(wsWxml, /\(activeChoir\.role === 'cto' \|\| activeChoir\.role === 'leader'\) && checkinSubView === 'sessions'/);
+  assert.match(wsWxml, /\(activeChoir\.role === 'cto' \|\| activeChoir\.role === 'leader'\) && showCreateCheckin/);
+  assert.match(wsWxml, /wx:if="\{\{activeChoir\.role === 'cto' \|\| activeChoir\.role === 'leader'\}\}" class="btn-row"/);
   assert.match(wsWxml, /wx:if="\{\{item\.canClose\}\}"/);
-  assert.match(wsWxml, /checkinSubView === 'summary' && \(activeChoir\.role === 'leader' \|\| activeChoir\.role === 'section_leader'\)/);
+  assert.match(wsWxml, /checkinSubView === 'summary' && \(activeChoir\.role === 'cto' \|\| activeChoir\.role === 'leader' \|\| activeChoir\.role === 'section_leader'\)/);
+  assert.match(wsWxml, /bindtap="handleToggleLeader"/);
 });
 
 test('workspace supports injected _choirApi for all 7 check-in endpoints and useCurrentLocation', async (t) => {
@@ -377,4 +378,73 @@ test('pages/select shows activeCheckinCount badge when open uncompleted check-in
   await page.refreshHomeChoir();
   assert.equal(page.data.activeCheckinCount, 0);
   assert.equal(page.data.notice, '');
+});
+
+test('CTO role displays CTO label on select & workspace and toggles leader role on classmates', async (t) => {
+  const host = createWxHost();
+  t.after(host.cleanup);
+  const server = createLibraryHost({ openid: 'cto-1' });
+  attachCloud(host, server);
+  host.bootApp();
+
+  const wsCreator = host.loadPage('subpackages/choir/workspace/workspace', { query: {} });
+  wsCreator.handleCreateNameInput({ detail: { value: '红声首席团' } });
+  wsCreator.handleCreateAliasInput({ detail: { value: '技术总监' } });
+  wsCreator.handleCreateRoleTap({ currentTarget: { dataset: { role: 'T' } } });
+  const choir = await wsCreator.handleCreateChoir();
+  assert.ok(choir && choir.choirId);
+
+  // Elevate cto-1 to 'cto' in DB
+  for (const [docId, row] of server.tables.get('choir_members')) {
+    if (row.choirId === choir.choirId && row._openid === 'cto-1') {
+      server.tables.get('choir_members').set(docId, { ...row, role: 'cto' });
+    }
+  }
+
+  server.user('mate-1');
+  const mateWs = host.loadPage('subpackages/choir/workspace/workspace', { query: {} });
+  mateWs.handleJoinCodeInput({ detail: { value: choir.inviteCode } });
+  mateWs.handleJoinAliasInput({ detail: { value: '女高同学' } });
+  mateWs.handleJoinRoleTap({ currentTarget: { dataset: { role: 'S' } } });
+  await mateWs.handleJoinChoir();
+
+  // Select page shows CTO label
+  server.user('cto-1');
+  const selectPage = host.loadPage('select', { autoLoad: true, query: {} });
+  selectPage.show();
+  await selectPage.pendingChoirRefresh;
+  assert.equal(selectPage.data.activeChoir.role, 'cto');
+  assert.equal(selectPage.data.activeChoir.roleLabel, 'CTO');
+
+  // Workspace shows CTO badge, sets isCto/isLeader, and renders canToggleLeader on non-CTO members
+  const ctoWs = host.loadPage('subpackages/choir/workspace/workspace', {
+    query: { choirId: choir.choirId, tab: 'members' },
+  });
+  await ctoWs.pendingLoad;
+  assert.equal(ctoWs.data.activeChoir.role, 'cto');
+  assert.equal(ctoWs.data.isCto, true);
+  assert.equal(ctoWs.data.isLeader, true);
+  assert.equal(ctoWs.data.canManageChoir, true);
+
+  const selfEntry = ctoWs.data.members.find((m) => m.role === 'cto');
+  const mateEntry = ctoWs.data.members.find((m) => m.alias === '女高同学');
+  assert.equal(selfEntry.roleBadge, 'CTO');
+  assert.equal(selfEntry.canToggleLeader, false);
+  assert.equal(mateEntry.canToggleLeader, true);
+  assert.equal(mateEntry.roleBadge, '团员');
+
+  // Promote mate-1 to leader, preserving partRole 'S'
+  await ctoWs.handleToggleLeader({ currentTarget: { dataset: { id: mateEntry.memberId } } });
+  const afterPromote = ctoWs.data.members.find((m) => m.memberId === mateEntry.memberId);
+  assert.equal(afterPromote.role, 'leader');
+  assert.equal(afterPromote.partRole, 'S');
+  assert.equal(afterPromote.roleBadge, '团长');
+  assert.equal(afterPromote.canToggleLeader, true);
+
+  // Demote mate-1 back to member
+  await ctoWs.handleToggleLeader({ currentTarget: { dataset: { id: mateEntry.memberId } } });
+  const afterDemote = ctoWs.data.members.find((m) => m.memberId === mateEntry.memberId);
+  assert.equal(afterDemote.role, 'member');
+  assert.equal(afterDemote.partRole, 'S');
+  assert.equal(afterDemote.roleBadge, '团员');
 });

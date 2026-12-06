@@ -25,6 +25,33 @@ const CHECKIN_DURATION_OPTIONS = [
 ];
 const CHECKIN_RADIUS_OPTIONS = [50, 100, 200, 500, 1000];
 
+function isChoirCtoRole(role) {
+    return role === 'cto';
+}
+
+function isChoirAdminRole(role) {
+    return role === 'cto' || role === 'leader';
+}
+
+function isChoirStaffRole(role) {
+    return role === 'cto' || role === 'leader' || role === 'section_leader';
+}
+
+function roleFlagsForChoir(choir) {
+    const role = choir && choir.role ? choir.role : '';
+    const isCto = isChoirCtoRole(role);
+    const isLeader = isChoirAdminRole(role);
+    const isStaff = isChoirStaffRole(role);
+    return {
+        isCto,
+        isLeader,
+        canManageChoir: isLeader,
+        canManageCheckins: isLeader,
+        canCreateHomework: isStaff,
+        canPublishScore: isStaff,
+    };
+}
+
 function isEnglishLocale() {
     try {
         const info = typeof wx !== 'undefined' && typeof wx.getAppBaseInfo === 'function' ? wx.getAppBaseInfo() : null;
@@ -201,7 +228,7 @@ function formatCheckinSessionsForView(list, choir, text) {
             myStatusLabel,
             myStatusNote,
             canGpsCheckin: phase === 'open' && myStatus !== 'present',
-            canClose: Boolean(choir && choir.role === 'leader' && (phase === 'open' || phase === 'upcoming')),
+            canClose: Boolean(choir && isChoirAdminRole(choir.role) && (phase === 'open' || phase === 'upcoming')),
             statsLine,
         };
     });
@@ -215,16 +242,30 @@ function buildTargetPartMap(parts) {
     return map;
 }
 
-function formatMembersForView(list, text) {
+function formatMembersForView(list, text, activeChoir) {
+    const activeRole = activeChoir && activeChoir.role ? activeChoir.role : '';
+    const isCto = isChoirCtoRole(activeRole);
     return (Array.isArray(list) ? list : []).map((m) => {
         const partShort = PART_SHORT_NAMES[m.partRole] || '';
         let roleBadge = text.memberTag;
-        if (m.role === 'leader') roleBadge = text.leaderTag;
+        if (m.role === 'cto') roleBadge = text.ctoTag || 'CTO';
+        else if (m.role === 'leader') roleBadge = text.leaderTag;
         else if (m.role === 'section_leader') roleBadge = partShort ? (partShort + text.sectionLeaderTag) : text.sectionLeaderTag;
+        const isActiveMember = !m.status || m.status === 'active';
+        const canToggleLeader = Boolean(isCto && isActiveMember && m.role !== 'cto');
+        const canToggleSectionLeader = Boolean(
+            isActiveMember && ((isCto && m.role !== 'cto') || (activeRole === 'leader' && m.role !== 'leader' && m.role !== 'cto'))
+        );
+        const canRevoke = Boolean(
+            isActiveMember && ((isCto && m.role !== 'cto') || (activeRole === 'leader' && m.role !== 'leader' && m.role !== 'cto'))
+        );
         return {
             ...m,
             partLabel: PART_LABELS[m.partRole] || m.partRole || '-',
             roleBadge,
+            canToggleLeader,
+            canToggleSectionLeader,
+            canRevoke,
         };
     });
 }
@@ -256,6 +297,12 @@ Page({
         choirs: [],
         activeChoirId: '',
         activeChoir: null,
+        isCto: false,
+        isLeader: false,
+        canManageChoir: false,
+        canManageCheckins: false,
+        canCreateHomework: false,
+        canPublishScore: false,
         activeTab: 'scores',
         choirScores: [],
         members: [],
@@ -513,6 +560,7 @@ Page({
                 choirs,
                 activeChoirId: currentId,
                 activeChoir,
+                ...roleFlagsForChoir(activeChoir),
                 ...(background ? {} : { busy: false }),
             });
             if (activeChoir) {
@@ -547,7 +595,7 @@ Page({
         try {
             const scores = await resolveApi(this, 'listChoirScores')(target.choirId);
             let members = [];
-            if (target.role === 'leader' || target.role === 'section_leader') {
+            if (isChoirStaffRole(target.role)) {
                 members = await resolveApi(this, 'listChoirMembers')(target.choirId);
             }
             let assignments = [];
@@ -565,14 +613,14 @@ Page({
             }
             this.setData({
                 choirScores: scores || [],
-                members: formatMembersForView(members, text),
+                members: formatMembersForView(members, text, target),
                 assignments: formatAssignmentsForView(assignments, target, text),
                 checkinSessions: formatCheckinSessionsForView(checkinItems, target, text),
             });
             if (
                 this.data.activeTab === 'checkin'
                 && this.data.checkinSubView === 'summary'
-                && (target.role === 'leader' || target.role === 'section_leader')
+                && isChoirStaffRole(target.role)
             ) {
                 await this.loadCheckinSummary(target);
             }
@@ -589,6 +637,7 @@ Page({
         this.setData({
             activeChoirId: choirId,
             activeChoir,
+            ...roleFlagsForChoir(activeChoir),
             expandedSubmissionsId: '',
             submissionsByAssignment: {},
             expandedCheckinId: '',
@@ -614,7 +663,7 @@ Page({
             if (tab === 'checkin' && this.data.activeChoir) {
                 if (
                     this.data.checkinSubView === 'summary'
-                    && (this.data.activeChoir.role === 'leader' || this.data.activeChoir.role === 'section_leader')
+                    && isChoirStaffRole(this.data.activeChoir.role)
                 ) {
                     return this.loadCheckinSummary();
                 }
@@ -714,7 +763,7 @@ Page({
 
     async handleRotateInviteCode() {
         const choir = this.data.activeChoir;
-        if (!choir || choir.role !== 'leader' || this.data.busy) return null;
+        if (!choir || !isChoirAdminRole(choir.role) || this.data.busy) return null;
         const text = (this.data.branding || resolveChoirBranding()).choir;
         this.setData({ busy: true, notice: '' });
         try {
@@ -743,14 +792,39 @@ Page({
 
     async handleLeaveChoir() {
         const choir = this.data.activeChoir;
-        if (!choir || choir.role === 'leader' || this.data.busy) return null;
+        if (!choir || isChoirAdminRole(choir.role) || this.data.busy) return null;
         const text = (this.data.branding || resolveChoirBranding()).choir;
         this.setData({ busy: true, notice: '' });
         try {
             const res = await cloudLibrary.leaveChoir(choir.choirId);
             this.cleanupMedia();
-            this.setData({ busy: false, activeChoirId: '', activeChoir: null });
+            this.setData({ busy: false, activeChoirId: '', activeChoir: null, ...roleFlagsForChoir(null) });
             await this.refreshWorkspaces();
+            return res;
+        } catch (err) {
+            this.setData({ busy: false, notice: mapCloudError(err, text) });
+            return null;
+        }
+    },
+
+    async handleToggleLeader(event) {
+        const choir = this.data.activeChoir;
+        const memberId = event?.currentTarget?.dataset?.id;
+        if (!choir || !isChoirCtoRole(choir.role) || !memberId || this.data.busy) return null;
+        const target = this.data.members.find((m) => m.memberId === memberId);
+        if (!target || target.role === 'cto') return null;
+        const nextRole = target.role === 'leader' ? 'member' : 'leader';
+        const text = (this.data.branding || resolveChoirBranding()).choir;
+        this.setData({ busy: true, notice: '' });
+        try {
+            const res = await resolveApi(this, 'setChoirMemberRole')({
+                choirId: choir.choirId,
+                memberId,
+                role: nextRole,
+                ...(target.partRole ? { partRole: target.partRole } : {}),
+            });
+            this.setData({ busy: false });
+            await this.loadActiveChoirDetails(choir);
             return res;
         } catch (err) {
             this.setData({ busy: false, notice: mapCloudError(err, text) });
@@ -761,14 +835,15 @@ Page({
     async handleToggleSectionLeader(event) {
         const choir = this.data.activeChoir;
         const memberId = event?.currentTarget?.dataset?.id;
-        if (!choir || choir.role !== 'leader' || !memberId || this.data.busy) return null;
+        if (!choir || !isChoirAdminRole(choir.role) || !memberId || this.data.busy) return null;
         const target = this.data.members.find((m) => m.memberId === memberId);
-        if (!target || target.role === 'leader') return null;
+        if (!target || target.role === 'cto') return null;
+        if (!isChoirCtoRole(choir.role) && target.role === 'leader') return null;
         const nextRole = target.role === 'section_leader' ? 'member' : 'section_leader';
         const text = (this.data.branding || resolveChoirBranding()).choir;
         this.setData({ busy: true, notice: '' });
         try {
-            const res = await cloudLibrary.setChoirMemberRole({
+            const res = await resolveApi(this, 'setChoirMemberRole')({
                 choirId: choir.choirId,
                 memberId,
                 role: nextRole,
@@ -786,11 +861,13 @@ Page({
     async handleRevokeMember(event) {
         const choir = this.data.activeChoir;
         const memberId = event?.currentTarget?.dataset?.id;
-        if (!choir || choir.role !== 'leader' || !memberId || this.data.busy) return null;
+        if (!choir || !isChoirAdminRole(choir.role) || !memberId || this.data.busy) return null;
+        const target = this.data.members.find((m) => m.memberId === memberId);
+        if (target && (target.role === 'cto' || (!isChoirCtoRole(choir.role) && target.role === 'leader'))) return null;
         const text = (this.data.branding || resolveChoirBranding()).choir;
         this.setData({ busy: true, notice: '' });
         try {
-            const res = await cloudLibrary.revokeChoirMember({ choirId: choir.choirId, memberId });
+            const res = await resolveApi(this, 'revokeChoirMember')({ choirId: choir.choirId, memberId });
             this.setData({ busy: false });
             await this.loadActiveChoirDetails(choir);
             return res;
@@ -813,7 +890,7 @@ Page({
     async handlePublishScore() {
         const choir = this.data.activeChoir;
         const songId = this.data.selectedPublishId;
-        if (!choir || (choir.role !== 'leader' && choir.role !== 'section_leader') || !songId || this.data.busy) return null;
+        if (!choir || !isChoirStaffRole(choir.role) || !songId || this.data.busy) return null;
         const model = getSong(songId);
         if (!model) return null;
         const text = (this.data.branding || resolveChoirBranding()).choir;
@@ -836,7 +913,7 @@ Page({
         const scoreId = event?.currentTarget?.dataset?.scoreId;
         const songId = event?.currentTarget?.dataset?.songId || this.data.selectedPublishId;
         const existing = this.data.choirScores.find((s) => s.scoreId === scoreId);
-        if (!choir || (choir.role !== 'leader' && choir.role !== 'section_leader') || !scoreId || !songId || !existing || this.data.busy) return null;
+        if (!choir || !isChoirStaffRole(choir.role) || !scoreId || !songId || !existing || this.data.busy) return null;
         const model = getSong(songId);
         if (!model) return null;
         const text = (this.data.branding || resolveChoirBranding()).choir;
@@ -922,7 +999,7 @@ Page({
     async handleCreateHomework() {
         const choir = this.data.activeChoir;
         const text = (this.data.branding || resolveChoirBranding()).choir;
-        if (!choir || (choir.role !== 'leader' && choir.role !== 'section_leader') || this.data.busy) return null;
+        if (!choir || !isChoirStaffRole(choir.role) || this.data.busy) return null;
         const title = String(this.data.hwTitle || '').trim();
         if (!title) {
             this.setData({ notice: text.homework.titlePlaceholder });
@@ -1258,7 +1335,7 @@ Page({
         const view = event?.currentTarget?.dataset?.view;
         const choir = this.data.activeChoir;
         if (view !== 'sessions' && view !== 'summary') return null;
-        if (view === 'summary' && (!choir || (choir.role !== 'leader' && choir.role !== 'section_leader'))) {
+        if (view === 'summary' && (!choir || !isChoirStaffRole(choir.role))) {
             return null;
         }
         this.setData({ checkinSubView: view, notice: '' });
@@ -1268,7 +1345,7 @@ Page({
 
     handleToggleCreateCheckin() {
         const choir = this.data.activeChoir;
-        if (!choir || choir.role !== 'leader') return;
+        if (!choir || !isChoirAdminRole(choir.role)) return;
         this.setData({ showCreateCheckin: !this.data.showCreateCheckin, notice: '' });
     },
 
@@ -1365,7 +1442,7 @@ Page({
     async handleCreateCheckin() {
         const choir = this.data.activeChoir;
         const text = (this.data.branding || resolveChoirBranding()).choir;
-        if (!choir || choir.role !== 'leader' || this.data.busy) return null;
+        if (!choir || !isChoirAdminRole(choir.role) || this.data.busy) return null;
         const title = String(this.data.checkinTitle || '').trim();
         if (!title) {
             this.setData({ notice: text.checkin.titlePlaceholder });
@@ -1481,7 +1558,7 @@ Page({
     async handleCloseCheckin(event) {
         const choir = this.data.activeChoir;
         const checkinId = event?.currentTarget?.dataset?.id;
-        if (!choir || choir.role !== 'leader' || !checkinId || this.data.busy) return null;
+        if (!choir || !isChoirAdminRole(choir.role) || !checkinId || this.data.busy) return null;
         const text = (this.data.branding || resolveChoirBranding()).choir;
         this.setData({ busy: true, notice: '' });
         try {
@@ -1500,7 +1577,7 @@ Page({
 
     async loadCheckinDetail(checkinId) {
         const choir = this.data.activeChoir;
-        if (!choir || !checkinId || (choir.role !== 'leader' && choir.role !== 'section_leader')) return null;
+        if (!choir || !checkinId || !isChoirStaffRole(choir.role)) return null;
         const text = (this.data.branding || resolveChoirBranding()).choir;
         const en = isEnglishLocale();
         try {
@@ -1550,7 +1627,7 @@ Page({
     async handleToggleCheckinDetail(event) {
         const choir = this.data.activeChoir;
         const checkinId = event?.currentTarget?.dataset?.id;
-        if (!choir || !checkinId || (choir.role !== 'leader' && choir.role !== 'section_leader')) return null;
+        if (!choir || !checkinId || !isChoirStaffRole(choir.role)) return null;
         if (this.data.expandedCheckinId === checkinId) {
             this.setData({ expandedCheckinId: '' });
             return null;
@@ -1565,7 +1642,7 @@ Page({
         const checkinId = ds.id;
         const targetOpenId = ds.openId;
         const status = ds.status;
-        if (!choir || choir.role !== 'leader' || !checkinId || !targetOpenId || !status || this.data.busy) return null;
+        if (!choir || !isChoirAdminRole(choir.role) || !checkinId || !targetOpenId || !status || this.data.busy) return null;
         const text = (this.data.branding || resolveChoirBranding()).choir;
         this.setData({ busy: true, notice: '' });
         try {
@@ -1587,7 +1664,7 @@ Page({
 
     async loadCheckinSummary(choirArg) {
         const choir = choirArg || this.data.activeChoir;
-        if (!choir || (choir.role !== 'leader' && choir.role !== 'section_leader')) return null;
+        if (!choir || !isChoirStaffRole(choir.role)) return null;
         const text = (this.data.branding || resolveChoirBranding()).choir;
         const en = isEnglishLocale();
         try {

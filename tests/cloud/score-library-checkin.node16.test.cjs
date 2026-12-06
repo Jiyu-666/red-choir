@@ -524,6 +524,156 @@ async function run() {
     assert.deepEqual(rules.database[col], { read: false, write: false }, col);
   }
 
+  // 8. CTO role & multi-leader appointment RBAC
+  host.user('cto_owner');
+  const ctoChoirRes = await call(host, 'createChoir', {
+    name: '红声 CTO 权限测试团',
+    alias: '技术总监',
+    partRole: 'T',
+  });
+  assert.equal(ctoChoirRes.ok, true);
+  const ctoChoirId = ctoChoirRes.choir.choirId;
+  const ctoInvite = ctoChoirRes.choir.inviteCode;
+
+  // Elevate cto_owner membership to 'cto' in DB
+  for (const [docId, row] of host.tables.get('choir_members')) {
+    if (row.choirId === ctoChoirId && row._openid === 'cto_owner') {
+      host.tables.get('choir_members').set(docId, { ...row, role: 'cto' });
+    }
+  }
+
+  const joinMate = async (openid, alias, partRole) => {
+    host.user(openid);
+    const res = await call(host, 'joinChoir', { inviteCode: ctoInvite, alias, partRole });
+    assert.equal(res.ok, true);
+    return res;
+  };
+  await joinMate('mate_a', '同学A', 'S');
+  await joinMate('mate_b', '同学B', 'A');
+  await joinMate('mate_c', '同学C', 'T');
+
+  host.user('cto_owner');
+  const myCtoChoirs = await call(host, 'listMyChoirs');
+  const ctoEntry = myCtoChoirs.items.find((c) => c.choirId === ctoChoirId);
+  assert.equal(ctoEntry.role, 'cto');
+  assert.equal(ctoEntry.inviteCode, ctoInvite);
+  assert.equal((await call(host, 'leaveChoir', { choirId: ctoChoirId })).code, 'LIBRARY_RIGHTS_FORBIDDEN');
+
+  const ctoMembers = (await call(host, 'listChoirMembers', { choirId: ctoChoirId })).items;
+  const ctoByAlias = Object.fromEntries(ctoMembers.map((m) => [m.alias, m]));
+  assert.equal(ctoByAlias['技术总监'].role, 'cto');
+
+  // CTO promotes two classmates to leader and one to section_leader
+  const promA = await call(host, 'setChoirMemberRole', {
+    choirId: ctoChoirId,
+    memberId: ctoByAlias['同学A'].memberId,
+    role: 'leader',
+  });
+  assert.equal(promA.ok, true);
+  assert.equal(promA.member.role, 'leader');
+
+  const promB = await call(host, 'setChoirMemberRole', {
+    choirId: ctoChoirId,
+    memberId: ctoByAlias['同学B'].memberId,
+    role: 'leader',
+  });
+  assert.equal(promB.ok, true);
+  assert.equal(promB.member.role, 'leader');
+
+  const promC = await call(host, 'setChoirMemberRole', {
+    choirId: ctoChoirId,
+    memberId: ctoByAlias['同学C'].memberId,
+    role: 'section_leader',
+  });
+  assert.equal(promC.ok, true);
+  assert.equal(promC.member.role, 'section_leader');
+
+  // CTO has full choir admin privileges: publishChoirScore, createCheckin, getCheckinDetail, markCheckinMember, getAttendanceSummary
+  const ctoPub = await call(host, 'publishChoirScore', {
+    ...baseScorePayload,
+    choirId: ctoChoirId,
+    title: 'CTO 发布曲目',
+  });
+  assert.equal(ctoPub.ok, true);
+
+  const ctoChk = await call(host, 'createCheckin', {
+    choirId: ctoChoirId,
+    title: 'CTO 发起签到',
+    startsAt: new Date(nowMs - 60000).toISOString(),
+    endsAt: new Date(nowMs + 3600000).toISOString(),
+    location: venue,
+  });
+  assert.equal(ctoChk.ok, true);
+
+  const ctoMark = await call(host, 'markCheckinMember', {
+    choirId: ctoChoirId,
+    checkinId: ctoChk.checkin.checkinId,
+    targetOpenId: 'mate_a',
+    status: 'present',
+    note: 'CTO 补签',
+  });
+  assert.equal(ctoMark.ok, true);
+
+  const ctoDetail = await call(host, 'getCheckinDetail', {
+    choirId: ctoChoirId,
+    checkinId: ctoChk.checkin.checkinId,
+  });
+  assert.equal(ctoDetail.ok, true);
+  assert.equal(ctoDetail.scope, 'choir');
+  assert.equal(ctoDetail.members.length, 4);
+
+  const ctoSummary = await call(host, 'getAttendanceSummary', { choirId: ctoChoirId });
+  assert.equal(ctoSummary.ok, true);
+  assert.equal(ctoSummary.scope, 'choir');
+  assert.equal(ctoSummary.totalSessions, 1);
+
+  // CTO demotes leader B back to member, then re-promotes B to leader for cross-leader RBAC test
+  const demoteB = await call(host, 'setChoirMemberRole', {
+    choirId: ctoChoirId,
+    memberId: ctoByAlias['同学B'].memberId,
+    role: 'member',
+  });
+  assert.equal(demoteB.ok, true);
+  assert.equal(demoteB.member.role, 'member');
+
+  // Leader A cannot promote B to leader, cannot demote/revoke CTO or another leader
+  host.user('mate_a');
+  assert.equal(
+    (await call(host, 'setChoirMemberRole', { choirId: ctoChoirId, memberId: ctoByAlias['同学B'].memberId, role: 'leader' })).code,
+    'LIBRARY_RIGHTS_FORBIDDEN',
+  );
+  assert.equal(
+    (await call(host, 'setChoirMemberRole', { choirId: ctoChoirId, memberId: ctoByAlias['技术总监'].memberId, role: 'member' })).code,
+    'LIBRARY_RIGHTS_FORBIDDEN',
+  );
+  assert.equal(
+    (await call(host, 'revokeChoirMember', { choirId: ctoChoirId, memberId: ctoByAlias['技术总监'].memberId })).code,
+    'LIBRARY_RIGHTS_FORBIDDEN',
+  );
+
+  host.user('cto_owner');
+  assert.equal(
+    (await call(host, 'setChoirMemberRole', { choirId: ctoChoirId, memberId: ctoByAlias['同学B'].memberId, role: 'leader' })).ok,
+    true,
+  );
+
+  host.user('mate_a');
+  assert.equal(
+    (await call(host, 'setChoirMemberRole', { choirId: ctoChoirId, memberId: ctoByAlias['同学B'].memberId, role: 'member' })).code,
+    'LIBRARY_RIGHTS_FORBIDDEN',
+  );
+  assert.equal(
+    (await call(host, 'revokeChoirMember', { choirId: ctoChoirId, memberId: ctoByAlias['同学B'].memberId })).code,
+    'LIBRARY_RIGHTS_FORBIDDEN',
+  );
+
+  // CTO can revoke a leader
+  host.user('cto_owner');
+  assert.equal(
+    (await call(host, 'revokeChoirMember', { choirId: ctoChoirId, memberId: ctoByAlias['同学B'].memberId })).ok,
+    true,
+  );
+
   console.log('score-library-checkin Node 16 verification passed');
 }
 

@@ -64,7 +64,7 @@ Page({
         const measureNumber = options?.measureNumber ? String(options.measureNumber) : '1';
         const occ = Number(options?.occurrenceIndex);
         const occurrenceIndex = Number.isSafeInteger(occ) && occ >= 0 ? occ : 0;
-        const isLeader = options?.role === 'leader';
+        const isLeader = options?.role === 'leader' || options?.role === 'cto';
 
         this.setData({
             branding,

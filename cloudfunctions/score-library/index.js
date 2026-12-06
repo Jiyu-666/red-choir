@@ -94,6 +94,14 @@ function isPositiveInt(value) {
   return Number.isSafeInteger(value) && value > 0;
 }
 
+function isChoirCto(role) {
+  return role === 'cto';
+}
+
+function isChoirAdmin(role) {
+  return role === 'cto' || role === 'leader';
+}
+
 function randomInviteCode(length = 8) {
   const bytes = randomBytes(length);
   let code = '';
@@ -255,7 +263,7 @@ function sanitizeAssignment(doc, member, openid) {
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,
     ...(member ? {
-      canClose: member.role === 'leader' || (member.role === 'section_leader' && doc.createdByOpenId === openid),
+      canClose: isChoirAdmin(member.role) || (member.role === 'section_leader' && doc.createdByOpenId === openid),
     } : {}),
   };
 }
@@ -480,6 +488,20 @@ function createHandler({
       fail('LIBRARY_RIGHTS_REVOKED', 'Active choir membership is required.');
     }
     return { choir, member };
+  }
+
+  async function isActiveChoirCto(choirId, openid) {
+    if (!choirId || !openid) return false;
+    const memRes = await querySafe(CHOIR_MEMBERS, (col) => col.where({ choirId, _openid: openid }).limit(1).get());
+    const member = memRes.data?.[0];
+    return Boolean(member && member.status === 'active' && isChoirCto(member.role));
+  }
+
+  async function isActiveChoirAdmin(choirId, openid) {
+    if (!choirId || !openid) return false;
+    const memRes = await querySafe(CHOIR_MEMBERS, (col) => col.where({ choirId, _openid: openid }).limit(1).get());
+    const member = memRes.data?.[0];
+    return Boolean(member && member.status === 'active' && isChoirAdmin(member.role));
   }
 
   async function syncChoirMemberCount(choirId, nowIso = new Date().toISOString()) {
@@ -1003,7 +1025,7 @@ function createHandler({
               alias: member.alias,
               memberCount: choir.memberCount || 1,
               updatedAt: choir.updatedAt,
-              ...(member.role === 'leader' ? {
+              ...(isChoirAdmin(member.role) ? {
                 inviteCode: choir.inviteCode,
                 inviteCodeExpiresAt: choir.inviteCodeExpiresAt,
               } : {}),
@@ -1015,6 +1037,9 @@ function createHandler({
         case 'leaveChoir': {
           assertTierFeature(tierMode, 'choir');
           const { choir, member } = await getChoirAndMembership(request.choirId, openid);
+          if (isChoirCto(member.role)) {
+            fail('LIBRARY_RIGHTS_FORBIDDEN', 'Choir CTO cannot leave without disbanding or takedown.');
+          }
           if (member.role === 'leader') {
             fail('LIBRARY_RIGHTS_FORBIDDEN', 'Choir leader cannot leave without disbanding or takedown.');
           }
@@ -1027,7 +1052,7 @@ function createHandler({
         case 'listChoirMembers': {
           assertTierFeature(tierMode, 'choir');
           const { choir, member } = await getChoirAndMembership(request.choirId, openid);
-          if (member.role === 'leader') {
+          if (isChoirAdmin(member.role)) {
             const res = await querySafe(CHOIR_MEMBERS, (col) => col.where({ choirId: choir.choirId }).limit(MAX_CHOIR_MEMBERS).get());
             return {
               ok: true,
@@ -1064,26 +1089,32 @@ function createHandler({
         case 'setChoirMemberRole': {
           assertTierFeature(tierMode, 'choir');
           const { choir, member } = await getChoirAndMembership(request.choirId, openid);
-          if (member.role !== 'leader') {
-            fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader can change member roles.');
+          if (!isChoirAdmin(member.role)) {
+            fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir CTO or leader can change member roles.');
           }
           if (!localIdOf(request.memberId)) {
             fail('LIBRARY_INVALID_SCORE', 'A valid memberId is required.');
           }
-          if (request.role !== 'section_leader' && request.role !== 'member') {
-            fail('LIBRARY_INVALID_SCORE', 'Role must be section_leader or member.');
+          const callerIsCto = isChoirCto(member.role);
+          const allowedRoles = callerIsCto ? ['leader', 'section_leader', 'member'] : ['section_leader', 'member'];
+          if (!allowedRoles.includes(request.role)) {
+            if (request.role === 'leader' && !callerIsCto) {
+              fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir CTO can appoint or change choir leaders.');
+            }
+            fail('LIBRARY_INVALID_SCORE', callerIsCto ? 'Role must be leader, section_leader, or member.' : 'Role must be section_leader or member.');
           }
           if (request.partRole !== undefined && request.partRole !== null && !PART_ROLES.has(request.partRole)) {
             fail('LIBRARY_INVALID_SCORE', 'Invalid partRole.');
           }
           if (request.memberId === (member.memberId || member._id)) {
-            fail('LIBRARY_RIGHTS_FORBIDDEN', 'Cannot change choir leader role.');
+            fail('LIBRARY_RIGHTS_FORBIDDEN', 'Cannot change own choir role.');
           }
           const targetRes = await querySafe(CHOIR_MEMBERS, (col) =>
             col.where({ _id: request.memberId, choirId: choir.choirId }).limit(1).get());
           const target = targetRes.data?.[0];
           if (!target) fail('LIBRARY_NOT_FOUND', 'Choir member not found.');
-          if (target.role === 'leader') fail('LIBRARY_RIGHTS_FORBIDDEN', 'Cannot change choir leader role.');
+          if (isChoirCto(target.role)) fail('LIBRARY_RIGHTS_FORBIDDEN', 'Cannot change choir CTO role.');
+          if (!callerIsCto && target.role === 'leader') fail('LIBRARY_RIGHTS_FORBIDDEN', 'Cannot change choir leader role.');
           if (target.status !== 'active') fail('LIBRARY_RIGHTS_REVOKED', 'Cannot change role of inactive member.');
 
           const nextPartRole = request.partRole !== undefined && request.partRole !== null
@@ -1116,7 +1147,7 @@ function createHandler({
         case 'revokeChoirMember': {
           assertTierFeature(tierMode, 'choir');
           const { choir, member } = await getChoirAndMembership(request.choirId, openid);
-          if (member.role !== 'leader') fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader can revoke members.');
+          if (!isChoirAdmin(member.role)) fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader can revoke members.');
           const targetId = request.memberId || (localIdOf(request.memberOpenId) ? memberDocId(choir.choirId, request.memberOpenId) : null);
           if (!targetId) fail('LIBRARY_INVALID_SCORE', 'A valid memberId or memberOpenId is required.');
           if (targetId === (member.memberId || member._id) || request.memberOpenId === openid) {
@@ -1125,6 +1156,10 @@ function createHandler({
           const targetRes = await querySafe(CHOIR_MEMBERS, (col) => col.where({ _id: targetId, choirId: choir.choirId }).limit(1).get());
           const target = targetRes.data?.[0];
           if (!target) fail('LIBRARY_NOT_FOUND', 'Choir member not found.');
+          if (isChoirCto(target.role)) fail('LIBRARY_RIGHTS_FORBIDDEN', 'Cannot revoke choir CTO.');
+          if (!isChoirCto(member.role) && target.role === 'leader') {
+            fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir CTO can revoke a choir leader.');
+          }
           const nowIso = new Date().toISOString();
           await conditionalUpdate(CHOIR_MEMBERS, { _id: target._id, choirId: choir.choirId }, { status: 'revoked', updatedAt: nowIso });
           const memberCount = await syncChoirMemberCount(choir.choirId, nowIso);
@@ -1134,7 +1169,7 @@ function createHandler({
         case 'rotateInviteCode': {
           assertTierFeature(tierMode, 'choir');
           const { choir, member } = await getChoirAndMembership(request.choirId, openid);
-          if (member.role !== 'leader') fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader can rotate invite code.');
+          if (!isChoirAdmin(member.role)) fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader can rotate invite code.');
           const inviteCode = randomInviteCode(8);
           const nowIso = new Date().toISOString();
           const inviteCodeExpiresAt = new Date(Date.now() + INVITE_CODE_TTL_MS).toISOString();
@@ -1147,7 +1182,7 @@ function createHandler({
           assertTierFeature(tierMode, 'choir');
           const isUpdate = action === 'updateChoirScore';
           const { choir, member } = await getChoirAndMembership(request.choirId, openid);
-          if (member.role !== 'leader' && member.role !== 'section_leader') {
+          if (!isChoirAdmin(member.role) && member.role !== 'section_leader') {
             fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader or section leader can publish or update choir scores.');
           }
 
@@ -1314,11 +1349,11 @@ function createHandler({
         case 'createHomeworkAssignment': {
           assertTierFeature(tierMode, 'choir');
           const { choir, member } = await getChoirAndMembership(request.choirId, openid);
-          if (member.role !== 'leader' && member.role !== 'section_leader') {
+          if (!isChoirAdmin(member.role) && member.role !== 'section_leader') {
             fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader or section leader can create homework assignments.');
           }
           let targetParts;
-          if (member.role === 'leader') {
+          if (isChoirAdmin(member.role)) {
             if (request.targetParts === undefined) {
               targetParts = ['S', 'A', 'T', 'B'];
             } else {
@@ -1380,7 +1415,7 @@ function createHandler({
             scoreTitle,
             targetParts,
             createdByOpenId: openid,
-            createdByAlias: member.alias || (member.role === 'leader' ? '团长' : '声部长'),
+            createdByAlias: member.alias || (isChoirCto(member.role) ? 'CTO' : (member.role === 'leader' ? '团长' : '声部长')),
             createdByRole: member.role,
             status: 'active',
             contentStatus: 'active',
@@ -1400,7 +1435,7 @@ function createHandler({
           const visible = (assignRes.data || []).filter((a) => {
             if (!a || (a.contentStatus && a.contentStatus !== 'active')) return false;
             if (a.status !== 'active' && a.status !== 'closed') return false;
-            if (member.role === 'leader') return true;
+            if (isChoirAdmin(member.role)) return true;
             if (!PART_ROLES.has(member.partRole)) return true;
             return Array.isArray(a.targetParts) && a.targetParts.includes(member.partRole);
           });
@@ -1418,7 +1453,7 @@ function createHandler({
               ...sanitizeAssignment(a, member, openid),
               mySubmission: mine ? sanitizeHomeworkItem(mine) : null,
             };
-            if (member.role === 'leader') {
+            if (isChoirAdmin(member.role)) {
               item.submittedCount = forAssignment.length;
             } else if (member.role === 'section_leader') {
               item.submittedCount = PART_ROLES.has(member.partRole)
@@ -1438,8 +1473,8 @@ function createHandler({
             col.where({ choirId: choir.choirId, assignmentId: request.assignmentId }).limit(1).get());
           const assignment = res.data?.[0];
           assertActiveContent(assignment, 'homework assignment');
-          if (member.role === 'leader') {
-            // Leader can close any assignment in choir.
+          if (isChoirAdmin(member.role)) {
+            // Leader or CTO can close any assignment in choir.
           } else if (member.role === 'section_leader' && assignment.createdByOpenId === openid) {
             // Section leader can close assignments they created.
           } else {
@@ -1646,7 +1681,7 @@ function createHandler({
             col.where({ _id: targetHwId, choirId: choir.choirId }).limit(1).get());
           const submission = res.data?.[0];
           if (!submission) fail('LIBRARY_NOT_FOUND', 'Homework submission not found.');
-          if (submission._openid !== openid && member.role !== 'leader') {
+          if (submission._openid !== openid && !isChoirAdmin(member.role)) {
             fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only the submitter or choir leader can withdraw homework.');
           }
           if (submission.audioFileID) {
@@ -1733,8 +1768,8 @@ function createHandler({
           const submission = res.data?.[0];
           if (!submission) fail('LIBRARY_NOT_FOUND', 'Homework submission not found.');
 
-          if (member.role === 'leader') {
-            // Leader can access any active non-expired submission in their choir.
+          if (isChoirAdmin(member.role)) {
+            // Leader or CTO can access any active non-expired submission in their choir.
           } else if (member.role === 'section_leader') {
             if (submission.partRole !== member.partRole) {
               fail('LIBRARY_RIGHTS_FORBIDDEN', 'Section leader can only listen to submissions from their own voice part.');
@@ -1782,7 +1817,7 @@ function createHandler({
         case 'reviewHomework': {
           assertTierFeature(tierMode, 'choir');
           const { choir, member } = await getChoirAndMembership(request.choirId, openid);
-          if (member.role !== 'leader' && member.role !== 'section_leader') {
+          if (!isChoirAdmin(member.role) && member.role !== 'section_leader') {
             fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader or section leader can review homework.');
           }
           if (!localIdOf(request.homeworkId)) fail('LIBRARY_INVALID_SCORE', 'Invalid homeworkId.');
@@ -1808,7 +1843,7 @@ function createHandler({
           const nowIso = new Date().toISOString();
           const feedback = {
             text: feedbackText,
-            byAlias: member.alias || (member.role === 'leader' ? '团长' : '声部长'),
+            byAlias: member.alias || (isChoirCto(member.role) ? 'CTO' : (member.role === 'leader' ? '团长' : '声部长')),
             byRole: member.role,
             updatedAt: nowIso,
           };
@@ -1824,7 +1859,7 @@ function createHandler({
         case 'createCheckin': {
           assertTierFeature(tierMode, 'choir');
           const { choir, member } = await getChoirAndMembership(request.choirId, openid);
-          if (member.role !== 'leader') {
+          if (!isChoirAdmin(member.role)) {
             fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader can create rehearsal check-ins.');
           }
           const title = typeof request.title === 'string' ? request.title.trim() : '';
@@ -1869,7 +1904,7 @@ function createHandler({
             status: 'active',
             contentStatus: 'active',
             createdByOpenId: openid,
-            createdByAlias: member.alias || '团长',
+            createdByAlias: member.alias || (isChoirCto(member.role) ? 'CTO' : '团长'),
             closedAt: null,
             createdAt: nowIso,
             updatedAt: nowIso,
@@ -1881,7 +1916,7 @@ function createHandler({
         case 'closeCheckin': {
           assertTierFeature(tierMode, 'choir');
           const { choir, member } = await getChoirAndMembership(request.choirId, openid);
-          if (member.role !== 'leader') {
+          if (!isChoirAdmin(member.role)) {
             fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader can close rehearsal check-ins.');
           }
           if (!localIdOf(request.checkinId)) fail('LIBRARY_INVALID_SCORE', 'Invalid checkinId.');
@@ -1922,7 +1957,7 @@ function createHandler({
             .length;
 
           let scopedMembers = null;
-          if (member.role === 'leader') {
+          if (isChoirAdmin(member.role)) {
             const memRes = await querySafe(CHOIR_MEMBERS, (col) =>
               col.where({ choirId: choir.choirId, status: 'active' }).limit(MAX_CHOIR_MEMBERS).get());
             scopedMembers = memRes.data || [];
@@ -1947,7 +1982,7 @@ function createHandler({
             const recordsByOpenId = new Map(rows.map((r) => [r.memberOpenId, r]));
             const myRec = recordsByOpenId.get(openid) || null;
             let stats = null;
-            if (member.role === 'leader') {
+            if (isChoirAdmin(member.role)) {
               stats = { ...computeCheckinStats(scopedMembers, recordsByOpenId), scope: 'choir' };
             } else if (member.role === 'section_leader') {
               stats = {
@@ -2040,7 +2075,7 @@ function createHandler({
         case 'markCheckinMember': {
           assertTierFeature(tierMode, 'choir');
           const { choir, member } = await getChoirAndMembership(request.choirId, openid);
-          if (member.role !== 'leader') {
+          if (!isChoirAdmin(member.role)) {
             fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader can manually mark attendance.');
           }
           if (!localIdOf(request.checkinId)) fail('LIBRARY_INVALID_SCORE', 'Invalid checkinId.');
@@ -2113,7 +2148,7 @@ function createHandler({
         case 'getCheckinDetail': {
           assertTierFeature(tierMode, 'choir');
           const { choir, member } = await getChoirAndMembership(request.choirId, openid);
-          if (member.role !== 'leader' && member.role !== 'section_leader') {
+          if (!isChoirAdmin(member.role) && member.role !== 'section_leader') {
             fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader or section leader can inspect check-in details.');
           }
           if (!localIdOf(request.checkinId)) fail('LIBRARY_INVALID_SCORE', 'Invalid checkinId.');
@@ -2124,7 +2159,7 @@ function createHandler({
             fail('LIBRARY_NOT_FOUND', 'Check-in session not found.');
           }
 
-          const isLeader = member.role === 'leader';
+          const isLeader = isChoirAdmin(member.role);
           const memRes = isLeader
             ? await querySafe(CHOIR_MEMBERS, (col) =>
                 col.where({ choirId: choir.choirId, status: 'active' }).limit(MAX_CHOIR_MEMBERS).get())
@@ -2191,7 +2226,7 @@ function createHandler({
         case 'getAttendanceSummary': {
           assertTierFeature(tierMode, 'choir');
           const { choir, member } = await getChoirAndMembership(request.choirId, openid);
-          if (member.role !== 'leader' && member.role !== 'section_leader') {
+          if (!isChoirAdmin(member.role) && member.role !== 'section_leader') {
             fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader or section leader can inspect attendance summary.');
           }
           let limit = 30;
@@ -2207,7 +2242,7 @@ function createHandler({
           const sessions = (chkRes.data || []).filter((c) => c && (!c.contentStatus || c.contentStatus === 'active'));
           const totalSessions = sessions.length;
 
-          const isLeader = member.role === 'leader';
+          const isLeader = isChoirAdmin(member.role);
           const memRes = isLeader
             ? await querySafe(CHOIR_MEMBERS, (col) =>
                 col.where({ choirId: choir.choirId, status: 'active' }).limit(MAX_CHOIR_MEMBERS).get())
@@ -2645,7 +2680,7 @@ function createHandler({
           const filter = {
             choirId: choir.choirId,
             ...(request.scoreId ? { scoreId: request.scoreId } : {}),
-            ...(member.role === 'leader' ? {} : { reporterOpenId: openid }),
+            ...(isChoirAdmin(member.role) ? {} : { reporterOpenId: openid }),
           };
           const res = await querySafe(ERRATA_INBOX, (col) => col.where(filter).orderBy('createdAt', 'desc').limit(100).get());
           const items = (res.data || []).map((row) => pick(row, [
@@ -2659,7 +2694,7 @@ function createHandler({
         case 'resolveErrata': {
           assertTierFeature(tierMode, 'errata_choir');
           const { choir, member } = await getChoirAndMembership(request.choirId, openid);
-          if (member.role !== 'leader') fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader can resolve errata.');
+          if (!isChoirAdmin(member.role)) fail('LIBRARY_RIGHTS_FORBIDDEN', 'Only choir leader can resolve errata.');
           if (!localIdOf(request.errataId)) fail('LIBRARY_INVALID_SCORE', 'Invalid errataId.');
           if (request.status !== 'resolved' && request.status !== 'dismissed') {
             fail('LIBRARY_INVALID_SCORE', 'Errata status must be resolved or dismissed.');
@@ -2758,14 +2793,16 @@ function createHandler({
             if (targetType === 'choir') {
               const res = await querySafe(CHOIRS, (col) => col.where({ choirId: targetId }).limit(1).get());
               if (!res.data?.[0]) fail('LIBRARY_NOT_FOUND', 'Choir not found.');
-              authorized = res.data[0].leaderOpenId === openid;
+              authorized = res.data[0].leaderOpenId === openid || await isActiveChoirCto(targetId, openid);
             } else if (targetType === 'choir_score') {
               const filter = choirId ? { choirId, scoreId: targetId } : { scoreId: targetId };
               const res = await querySafe(CHOIR_SCORES, (col) => col.where(filter).limit(1).get());
               if (!res.data?.[0]) fail('LIBRARY_NOT_FOUND', 'Choir score not found.');
               const cId = res.data[0].choirId;
               const choirRes = await querySafe(CHOIRS, (col) => col.where({ choirId: cId }).limit(1).get());
-              authorized = res.data[0].ownerOpenId === openid || choirRes.data?.[0]?.leaderOpenId === openid;
+              authorized = res.data[0].ownerOpenId === openid
+                || choirRes.data?.[0]?.leaderOpenId === openid
+                || await isActiveChoirAdmin(cId, openid);
             } else if (targetType === 'share_token' || targetType === 'share_snapshot') {
               const col = targetType === 'share_token' ? SHARE_TOKENS : SHARE_SNAPSHOTS;
               const res = await querySafe(col, (c) => c.where({ token: targetId }).limit(1).get());
@@ -2778,20 +2815,29 @@ function createHandler({
             } else if (targetType === 'errata') {
               const res = await querySafe(ERRATA_INBOX, (col) => col.where({ errataId: targetId }).limit(1).get());
               if (!res.data?.[0]) fail('LIBRARY_NOT_FOUND', 'Errata not found.');
-              const choirRes = await querySafe(CHOIRS, (col) => col.where({ choirId: res.data[0].choirId }).limit(1).get());
-              authorized = res.data[0].reporterOpenId === openid || choirRes.data?.[0]?.leaderOpenId === openid;
+              const cId = res.data[0].choirId;
+              const choirRes = await querySafe(CHOIRS, (col) => col.where({ choirId: cId }).limit(1).get());
+              authorized = res.data[0].reporterOpenId === openid
+                || choirRes.data?.[0]?.leaderOpenId === openid
+                || await isActiveChoirAdmin(cId, openid);
             } else if (targetType === 'choir_assignment') {
               const filter = choirId ? { choirId, assignmentId: targetId } : { assignmentId: targetId };
               const res = await querySafe(CHOIR_ASSIGNMENTS, (col) => col.where(filter).limit(1).get());
               if (!res.data?.[0]) fail('LIBRARY_NOT_FOUND', 'Homework assignment not found.');
-              const choirRes = await querySafe(CHOIRS, (col) => col.where({ choirId: res.data[0].choirId }).limit(1).get());
-              authorized = res.data[0].createdByOpenId === openid || choirRes.data?.[0]?.leaderOpenId === openid;
+              const cId = res.data[0].choirId;
+              const choirRes = await querySafe(CHOIRS, (col) => col.where({ choirId: cId }).limit(1).get());
+              authorized = res.data[0].createdByOpenId === openid
+                || choirRes.data?.[0]?.leaderOpenId === openid
+                || await isActiveChoirAdmin(cId, openid);
             } else if (targetType === 'choir_homework') {
               const filter = choirId ? { choirId, homeworkId: targetId } : { homeworkId: targetId };
               const res = await querySafe(CHOIR_HOMEWORK, (col) => col.where(filter).limit(1).get());
               if (!res.data?.[0]) fail('LIBRARY_NOT_FOUND', 'Homework submission not found.');
-              const choirRes = await querySafe(CHOIRS, (col) => col.where({ choirId: res.data[0].choirId }).limit(1).get());
-              authorized = res.data[0]._openid === openid || choirRes.data?.[0]?.leaderOpenId === openid;
+              const cId = res.data[0].choirId;
+              const choirRes = await querySafe(CHOIRS, (col) => col.where({ choirId: cId }).limit(1).get());
+              authorized = res.data[0]._openid === openid
+                || choirRes.data?.[0]?.leaderOpenId === openid
+                || await isActiveChoirAdmin(cId, openid);
             }
           }
           if (!authorized) fail('LIBRARY_RIGHTS_FORBIDDEN', 'Caller is not authorized to take down this content.');
