@@ -188,6 +188,7 @@ Page({
         activeChoirId: '',
         activeChoir: null,
         activeChoirCloudScores: [],
+        activeCheckinCount: 0,
         choirLoading: false,
         syncingScoreId: '',
         demoFolded: false,
@@ -516,6 +517,7 @@ Page({
             const prevCache = readChoirHomeCache();
             const scoresByChoir = { ...(prevCache.scoresByChoir || {}) };
             let activeChoirCloudScores = [];
+            let activeCheckinCount = 0;
             if (activeChoirId) {
                 try {
                     const rawScores = api && typeof api.listChoirScores === 'function'
@@ -527,6 +529,18 @@ Page({
                 } catch (_) {
                     activeChoirCloudScores = Array.isArray(scoresByChoir[activeChoirId]) ? scoresByChoir[activeChoirId] : [];
                 }
+                try {
+                    const checkinRes = api
+                        ? (typeof api.listChoirCheckins === 'function' ? await api.listChoirCheckins(activeChoirId, { limit: 5 }) : null)
+                        : await cloudLibrary.listChoirCheckins(activeChoirId, { limit: 5 });
+                    if (seq !== this._choirRefreshSeq) return myChoirs;
+                    const checkinItems = Array.isArray(checkinRes?.items) ? checkinRes.items : (Array.isArray(checkinRes) ? checkinRes : []);
+                    activeCheckinCount = checkinItems.filter(
+                        (item) => item && item.phase === 'open' && !(item.myRecord && item.myRecord.status === 'present'),
+                    ).length;
+                } catch (_) {
+                    activeCheckinCount = 0;
+                }
             }
             writeChoirHomeCache({ choirs: myChoirs, activeChoirId, scoresByChoir });
             this.recomputeSelectState({
@@ -537,6 +551,7 @@ Page({
                     activeChoirId,
                     activeChoir,
                     activeChoirCloudScores,
+                    activeCheckinCount,
                     choirLoading: false,
                 },
             });
@@ -601,6 +616,7 @@ Page({
                             activeChoirId: picked.choirId,
                             activeChoir: picked,
                             activeChoirCloudScores: cachedScores,
+                            activeCheckinCount: 0,
                         },
                     });
                     if (this._choirApi || hasCloudRuntime()) {
@@ -621,6 +637,14 @@ Page({
             ? `/subpackages/choir/workspace/workspace?choirId=${encodeURIComponent(choirId)}`
             : '/subpackages/choir/workspace/workspace';
         wx.navigateTo({ url });
+    },
+
+    handleOpenChoirCheckin() {
+        if (cloudConfig.TIER_MODE !== 'tier1' || !cloudConfig.ENABLE_CHOIR_WORKSPACE) {
+            this.setData({ notice: this.data.branding.select.cloud.tierDisabled });
+            return;
+        }
+        wx.navigateTo({ url: '/subpackages/choir/workspace/workspace?tab=checkin' });
     },
 
     handleFoldDemo() {

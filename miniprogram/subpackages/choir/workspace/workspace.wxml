@@ -61,6 +61,11 @@
                         bindtap="handleSwitchTab"
                     >{{branding.choir.tabHomework}}</view>
                     <view
+                        class="choir-pill {{activeTab === 'checkin' ? 'choir-pill-active' : ''}}"
+                        data-tab="checkin"
+                        bindtap="handleSwitchTab"
+                    >{{branding.choir.checkin.tab}}</view>
+                    <view
                         wx:if="{{activeChoir.role === 'leader' || activeChoir.role === 'section_leader'}}"
                         class="choir-pill {{activeTab === 'members' ? 'choir-pill-active' : ''}}"
                         data-tab="members"
@@ -275,6 +280,219 @@
                             </view>
                         </view>
                     </view>
+                </block>
+
+                <block wx:if="{{activeTab === 'checkin'}}">
+                    <view wx:if="{{activeChoir.role === 'leader' || activeChoir.role === 'section_leader'}}" class="checkin-subview-bar">
+                        <view class="choir-tabs">
+                            <view
+                                class="choir-pill {{checkinSubView === 'sessions' ? 'choir-pill-active' : ''}}"
+                                data-view="sessions"
+                                bindtap="handleSwitchCheckinSubView"
+                            >{{branding.choir.checkin.sessionsTabButton}}</view>
+                            <view
+                                class="choir-pill {{checkinSubView === 'summary' ? 'choir-pill-active' : ''}}"
+                                data-view="summary"
+                                bindtap="handleSwitchCheckinSubView"
+                            >{{branding.choir.checkin.summaryTabButton}}</view>
+                        </view>
+                        <button
+                            wx:if="{{activeChoir.role === 'leader' && checkinSubView === 'sessions'}}"
+                            size="mini"
+                            class="btn-primary inline-btn"
+                            bindtap="handleToggleCreateCheckin"
+                        >{{showCreateCheckin ? branding.choir.checkin.cancelCreate : branding.choir.checkin.createButton}}</button>
+                    </view>
+
+                    <block wx:if="{{checkinSubView === 'sessions' || (activeChoir.role !== 'leader' && activeChoir.role !== 'section_leader')}}">
+                        <view wx:if="{{activeChoir.role === 'leader' && showCreateCheckin}}" class="hw-create-box checkin-create-box">
+                            <text class="checkin-field-label">{{branding.choir.checkin.titleLabel}}</text>
+                            <input
+                                class="input"
+                                maxlength="60"
+                                value="{{checkinTitle}}"
+                                placeholder="{{branding.choir.checkin.titlePlaceholder}}"
+                                bindinput="handleCheckinTitleInput"
+                            />
+
+                            <text class="checkin-field-label">{{branding.choir.checkin.durationLabel}}</text>
+                            <view class="choir-tabs">
+                                <view
+                                    wx:for="{{checkinDurationOptions}}"
+                                    wx:key="min"
+                                    class="choir-pill checkin-chip {{checkinDurationMin === item.min ? 'choir-pill-active' : ''}}"
+                                    data-min="{{item.min}}"
+                                    bindtap="handleCheckinDurationTap"
+                                >{{isEnglish ? item.labelEn : item.label}}</view>
+                            </view>
+
+                            <view wx:if="{{checkinDurationMin === 0}}" class="checkin-time-row">
+                                <picker mode="time" value="{{checkinCustomStart}}" bindchange="handleCheckinStartTimeChange">
+                                    <view class="checkin-time-pill">{{branding.choir.checkin.startTimeLabel}} {{checkinCustomStart}}</view>
+                                </picker>
+                                <text class="muted">~</text>
+                                <picker mode="time" value="{{checkinCustomEnd}}" bindchange="handleCheckinEndTimeChange">
+                                    <view class="checkin-time-pill">{{branding.choir.checkin.endTimeLabel}} {{checkinCustomEnd}}</view>
+                                </picker>
+                            </view>
+
+                            <text class="checkin-field-label">{{branding.choir.checkin.locationLabel}}</text>
+                            <view class="btn-row checkin-loc-btns">
+                                <button size="mini" class="btn-secondary inline-btn" bindtap="handlePickCheckinLocation">{{branding.choir.checkin.pickLocationButton}}</button>
+                                <button size="mini" class="btn-secondary inline-btn" bindtap="handleUseCurrentLocation">{{branding.choir.checkin.useCurrentLocationButton}}</button>
+                            </view>
+                            <view wx:if="{{checkinLocation}}" class="checkin-loc-preview">
+                                <text class="member-label">{{checkinLocation.name}}</text>
+                                <text wx:if="{{checkinLocation.address}}" class="muted">{{checkinLocation.address}}</text>
+                            </view>
+                            <text wx:else class="muted checkin-loc-empty">{{branding.choir.checkin.locationEmpty}}</text>
+
+                            <text class="checkin-field-label">{{branding.choir.checkin.radiusLabel}}</text>
+                            <view class="choir-tabs">
+                                <view
+                                    wx:for="{{checkinRadiusOptions}}"
+                                    wx:key="*this"
+                                    class="choir-pill checkin-chip {{checkinRadius === item ? 'choir-pill-active' : ''}}"
+                                    data-radius="{{item}}"
+                                    bindtap="handleCheckinRadiusTap"
+                                >{{item}}{{isEnglish ? 'm' : '米'}}</view>
+                            </view>
+
+                            <button class="btn-primary checkin-submit-create" disabled="{{busy}}" bindtap="handleCreateCheckin">{{branding.choir.checkin.submitCreateButton}}</button>
+                        </view>
+
+                        <view wx:if="{{!checkinSessions.length}}" class="muted checkin-empty">{{branding.choir.checkin.emptyText}}</view>
+                        <view wx:for="{{checkinSessions}}" wx:key="checkinId" class="hw-card checkin-card">
+                            <view class="row-between">
+                                <text class="score-title">{{item.title}}</text>
+                                <text class="checkin-phase-pill {{item.phaseClass}}">{{item.phaseLabel}}</text>
+                            </view>
+                            <view class="hw-meta">
+                                <text wx:if="{{item.timeWindowText}}" class="muted">{{item.timeWindowText}}</text>
+                                <text class="muted">{{item.locationLine}}</text>
+                            </view>
+
+                            <view wx:if="{{item.myStatus === 'present' || item.myStatus === 'leave'}}" class="checkin-my-row">
+                                <text class="checkin-status-tag {{item.myStatus === 'present' ? 'checkin-status-present' : 'checkin-status-leave'}}">{{item.myStatusLabel}}</text>
+                                <text wx:if="{{item.myStatusNote}}" class="muted">{{item.myStatusNote}}</text>
+                            </view>
+
+                            <button
+                                wx:if="{{item.canGpsCheckin}}"
+                                class="btn-primary checkin-gps-btn"
+                                data-id="{{item.checkinId}}"
+                                disabled="{{busy || checkinBusyId === item.checkinId}}"
+                                bindtap="handleSubmitGpsCheckin"
+                            >{{checkinBusyId === item.checkinId ? branding.choir.checkin.checkingIn : branding.choir.checkin.gpsCheckinButton}}</button>
+
+                            <view wx:if="{{activeChoir.role === 'leader' || activeChoir.role === 'section_leader'}}" class="checkin-leader-bar">
+                                <text wx:if="{{item.statsLine}}" class="muted">{{item.statsLine}}</text>
+                                <view class="btn-row">
+                                    <button
+                                        size="mini"
+                                        class="btn-secondary inline-btn"
+                                        data-id="{{item.checkinId}}"
+                                        bindtap="handleToggleCheckinDetail"
+                                    >{{expandedCheckinId === item.checkinId ? branding.choir.checkin.hideDetailButton : branding.choir.checkin.detailButton}}</button>
+                                    <button
+                                        wx:if="{{item.canClose}}"
+                                        size="mini"
+                                        class="btn-secondary inline-btn"
+                                        data-id="{{item.checkinId}}"
+                                        disabled="{{busy}}"
+                                        bindtap="handleCloseCheckin"
+                                    >{{branding.choir.checkin.closeButton}}</button>
+                                </view>
+
+                                <view wx:if="{{expandedCheckinId === item.checkinId && checkinDetailsById[item.checkinId]}}" class="hw-subs-panel checkin-roster-panel">
+                                    <text class="muted checkin-scope-label">{{checkinDetailsById[item.checkinId].scopeLabel}}</text>
+                                    <view
+                                        wx:for="{{checkinDetailsById[item.checkinId].members}}"
+                                        wx:for-item="m"
+                                        wx:key="openId"
+                                        class="checkin-roster-row"
+                                    >
+                                        <view class="checkin-roster-main">
+                                            <view class="checkin-roster-name-row">
+                                                <text class="member-label">{{m.alias}}</text>
+                                                <text class="pill-role">{{m.partLabel}}</text>
+                                                <text class="checkin-status-tag {{m.statusClass}}">{{m.statusLabel}}</text>
+                                            </view>
+                                            <text wx:if="{{m.sourceNote}}" class="muted">{{m.sourceNote}}</text>
+                                        </view>
+                                        <view wx:if="{{activeChoir.role === 'leader'}}" class="btn-row">
+                                            <button
+                                                wx:if="{{m.status !== 'present'}}"
+                                                size="mini"
+                                                class="btn-primary inline-btn"
+                                                data-id="{{item.checkinId}}"
+                                                data-open-id="{{m.openId}}"
+                                                data-status="present"
+                                                disabled="{{busy}}"
+                                                bindtap="handleMarkCheckinMember"
+                                            >{{branding.choir.checkin.markPresent}}</button>
+                                            <button
+                                                wx:if="{{m.status !== 'leave'}}"
+                                                size="mini"
+                                                class="btn-secondary inline-btn"
+                                                data-id="{{item.checkinId}}"
+                                                data-open-id="{{m.openId}}"
+                                                data-status="leave"
+                                                disabled="{{busy}}"
+                                                bindtap="handleMarkCheckinMember"
+                                            >{{branding.choir.checkin.markLeave}}</button>
+                                            <button
+                                                wx:if="{{m.status !== 'absent'}}"
+                                                size="mini"
+                                                class="btn-secondary inline-btn"
+                                                data-id="{{item.checkinId}}"
+                                                data-open-id="{{m.openId}}"
+                                                data-status="absent"
+                                                disabled="{{busy}}"
+                                                bindtap="handleMarkCheckinMember"
+                                            >{{branding.choir.checkin.markAbsent}}</button>
+                                        </view>
+                                    </view>
+                                </view>
+                            </view>
+                        </view>
+                    </block>
+
+                    <block wx:if="{{checkinSubView === 'summary' && (activeChoir.role === 'leader' || activeChoir.role === 'section_leader')}}">
+                        <view wx:if="{{!checkinSummary || !checkinSummary.totalSessions}}" class="muted checkin-empty">{{branding.choir.checkin.emptySummaryText}}</view>
+                        <block wx:else>
+                            <view class="checkin-summary-overview">
+                                <view class="row-between">
+                                    <text class="score-title">{{isEnglish ? 'Sessions: ' : '累计签到 '}}{{checkinSummary.totalSessions}}{{isEnglish ? '' : ' 次'}}</text>
+                                    <text class="checkin-scope-pill">{{checkinSummary.scopeLabel}}</text>
+                                </view>
+                                <text class="checkin-rate-big">{{isEnglish ? 'Attendance ' : '平均出勤率 '}}{{checkinSummary.overallAttendanceRate}}%</text>
+                            </view>
+
+                            <view wx:if="{{checkinSummary.byPartList.length}}" class="checkin-part-grid">
+                                <view wx:for="{{checkinSummary.byPartList}}" wx:key="partRole" class="checkin-part-card">
+                                    <view class="row-between">
+                                        <text class="member-label">{{item.partLabel}}</text>
+                                        <text class="checkin-part-rate">{{item.attendanceRate}}%</text>
+                                    </view>
+                                    <text class="muted">{{item.presentCount}} / {{item.leaveCount}} / {{item.absentCount}}</text>
+                                </view>
+                            </view>
+
+                            <view class="checkin-member-summary-list">
+                                <view wx:for="{{checkinSummary.members}}" wx:key="openId" class="checkin-roster-row">
+                                    <view class="checkin-roster-name-row">
+                                        <text class="member-label">{{item.alias}}</text>
+                                        <text class="pill-role">{{item.partLabel}}</text>
+                                    </view>
+                                    <view class="checkin-member-rate-box">
+                                        <text class="muted">{{item.presentCount}} / {{checkinSummary.totalSessions}}</text>
+                                        <text class="checkin-part-rate">{{item.attendanceRate}}%</text>
+                                    </view>
+                                </view>
+                            </view>
+                        </block>
+                    </block>
                 </block>
 
                 <block wx:if="{{activeTab === 'members'}}">

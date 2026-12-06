@@ -15,6 +15,15 @@ const PART_ROLE_OPTIONS = [
     { code: 'B', label: '男低 B' },
 ];
 const USER_PROFILE_KEY = 'dolce_user_profile_v1';
+const CHOIR_HOME_CACHE_KEY = 'dolce_choir_home_cache_v1';
+const CHECKIN_DURATION_OPTIONS = [
+    { min: 15, label: '15分钟', labelEn: '15m' },
+    { min: 30, label: '30分钟', labelEn: '30m' },
+    { min: 60, label: '60分钟', labelEn: '60m' },
+    { min: 120, label: '2小时', labelEn: '2h' },
+    { min: 0, label: '自定义', labelEn: 'Custom' },
+];
+const CHECKIN_RADIUS_OPTIONS = [50, 100, 200, 500, 1000];
 
 function isEnglishLocale() {
     try {
@@ -37,8 +46,57 @@ function resolveChoirBranding() {
             ...(override || {}),
             errata: { ...base.errata, ...(override && override.errata ? override.errata : {}) },
             homework: { ...base.homework, ...(override && override.homework ? override.homework : {}) },
+            checkin: { ...base.checkin, ...(override && override.checkin ? override.checkin : {}) },
         },
     };
+}
+
+function resolveApi(page, name) {
+    const injected = page && page._choirApi;
+    if (injected && typeof injected[name] === 'function') {
+        return (...args) => injected[name](...args);
+    }
+    return (...args) => cloudLibrary[name](...args);
+}
+
+function callWxAsync(fn, opts = {}) {
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        const doneOk = (res) => { if (!settled) { settled = true; resolve(res); } };
+        const doneErr = (err) => { if (!settled) { settled = true; reject(err); } };
+        try {
+            const ret = fn({ ...opts, success: doneOk, fail: doneErr });
+            if (ret && typeof ret.then === 'function') {
+                ret.then(doneOk, doneErr);
+            }
+        } catch (err) {
+            doneErr(err);
+        }
+    });
+}
+
+function isLocationPermissionError(err) {
+    const msg = String(err?.errMsg || err?.message || '').toLowerCase();
+    return msg.includes('auth deny')
+        || msg.includes('auth denied')
+        || msg.includes('permission')
+        || msg.includes('authorize')
+        || msg.includes('denied');
+}
+
+function pad2(n) {
+    return n < 10 ? '0' + n : String(n);
+}
+
+function formatCheckinWindow(startsAt, endsAt) {
+    const s = new Date(startsAt);
+    const e = new Date(endsAt);
+    if (!Number.isFinite(s.getTime()) || !Number.isFinite(e.getTime())) return '';
+    const sDay = `${pad2(s.getMonth() + 1)}-${pad2(s.getDate())}`;
+    const sTime = `${pad2(s.getHours())}:${pad2(s.getMinutes())}`;
+    const eDay = `${pad2(e.getMonth() + 1)}-${pad2(e.getDate())}`;
+    const eTime = `${pad2(e.getHours())}:${pad2(e.getMinutes())}`;
+    return sDay === eDay ? `${sDay} ${sTime} ~ ${eTime}` : `${sDay} ${sTime} ~ ${eDay} ${eTime}`;
 }
 
 function readLocalUserProfile() {
@@ -84,7 +142,69 @@ function mapCloudError(error, text) {
     if (code === 'LIBRARY_SCORE_TOO_LARGE') return '上传的语音文件超过 3 MB 上限。';
     if (code === 'LIBRARY_STORAGE_FORBIDDEN') return '上传凭证无效或已过期，请重新录制提交。';
     if (code === 'LIBRARY_INVALID_SCORE') return error?.message || '输入内容格式不正确，请核对后重试。';
+    if (code === 'OUT_OF_RANGE') {
+        const dist = error?.distanceMeters !== undefined ? error.distanceMeters : '?';
+        const rad = error?.radiusMeters !== undefined ? error.radiusMeters : '?';
+        return `不在签到范围内，当前距离 ${dist} 米，要求 ${rad} 米内`;
+    }
+    if (code === 'CHECKIN_EXPIRED') return '本次签到已截止，无法再定位签到。';
+    if (code === 'CHECKIN_CLOSED') return '本次签到已结束。';
+    if (code === 'CHECKIN_NOT_STARTED') return '本次签到尚未开始，请稍后再试。';
     return text.offline;
+}
+
+function formatCheckinSessionsForView(list, choir, text) {
+    const chkText = text.checkin || {};
+    const en = isEnglishLocale();
+    return (Array.isArray(list) ? list : []).map((item) => {
+        const phase = item.phase || 'closed';
+        let phaseLabel = chkText.phaseClosed || '已结束';
+        let phaseClass = 'checkin-phase-closed';
+        if (phase === 'open') {
+            phaseLabel = chkText.phaseOpen || '进行中';
+            phaseClass = 'checkin-phase-open';
+        } else if (phase === 'upcoming') {
+            phaseLabel = chkText.phaseUpcoming || '未开始';
+            phaseClass = 'checkin-phase-upcoming';
+        } else if (phase === 'ended') {
+            phaseLabel = chkText.phaseEnded || '已截止';
+            phaseClass = 'checkin-phase-closed';
+        }
+        const locName = (item.location && item.location.name) || (en ? 'Rehearsal Venue' : '排练签到点');
+        const radius = item.radiusMeters || 200;
+        const locationLine = en ? `${locName} · ${radius}m` : `${locName} · ${radius}米内`;
+        const myRec = item.myRecord || null;
+        const myStatus = myRec && myRec.status ? myRec.status : '';
+        let myStatusLabel = '';
+        let myStatusNote = '';
+        if (myStatus === 'present') {
+            myStatusLabel = chkText.statusPresent || '已签到';
+            if (myRec.source === 'leader_manual') {
+                myStatusNote = en ? 'Marked by leader' : '团长补签';
+            } else if (myRec.distanceMeters !== null && myRec.distanceMeters !== undefined) {
+                myStatusNote = en ? `${myRec.distanceMeters}m away` : `距离 ${myRec.distanceMeters} 米`;
+            }
+        } else if (myStatus === 'leave') {
+            myStatusLabel = chkText.statusLeave || '请假';
+        }
+        const stats = item.stats || null;
+        const statsLine = stats
+            ? `${chkText.statusPresent} ${stats.presentCount || 0} · ${chkText.statusLeave} ${stats.leaveCount || 0} · ${chkText.statusAbsent} ${stats.absentCount || 0}`
+            : '';
+        return {
+            ...item,
+            phaseLabel,
+            phaseClass,
+            timeWindowText: formatCheckinWindow(item.startsAt, item.endsAt),
+            locationLine,
+            myStatus,
+            myStatusLabel,
+            myStatusNote,
+            canGpsCheckin: phase === 'open' && myStatus !== 'present',
+            canClose: Boolean(choir && choir.role === 'leader' && (phase === 'open' || phase === 'upcoming')),
+            statsLine,
+        };
+    });
 }
 
 function buildTargetPartMap(parts) {
@@ -166,6 +286,22 @@ Page({
         submissionsByAssignment: {},
         playingHomeworkId: '',
         feedbackDrafts: {},
+        checkinSessions: [],
+        checkinSubView: 'sessions',
+        showCreateCheckin: false,
+        checkinTitle: '排练签到',
+        checkinDurationMin: 30,
+        checkinDurationOptions: CHECKIN_DURATION_OPTIONS,
+        checkinCustomStart: '19:00',
+        checkinCustomEnd: '20:00',
+        checkinLocation: null,
+        checkinRadius: 200,
+        checkinRadiusOptions: CHECKIN_RADIUS_OPTIONS,
+        checkinBusyId: '',
+        expandedCheckinId: '',
+        checkinDetailsById: {},
+        checkinSummary: null,
+        isEnglish: false,
         reportOpen: false,
         reportTargetType: 'choir',
         reportTargetId: '',
@@ -177,11 +313,26 @@ Page({
 
     onLoad(options = {}) {
         const branding = resolveChoirBranding();
+        const en = isEnglishLocale();
         const tierEnabled = cloudConfig.TIER_MODE === 'tier1' && !!cloudConfig.ENABLE_CHOIR_WORKSPACE;
         const createMode = options?.mode === 'create';
-        const requestedChoirId = typeof options?.choirId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(options.choirId)
+        this._choirApi = options && options.choirApi ? options.choirApi : null;
+        let requestedChoirId = typeof options?.choirId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(options.choirId)
             ? options.choirId
             : '';
+        if (!requestedChoirId) {
+            try {
+                const cached = typeof wx !== 'undefined' && typeof wx.getStorageSync === 'function'
+                    ? wx.getStorageSync(CHOIR_HOME_CACHE_KEY)
+                    : null;
+                if (cached && typeof cached.activeChoirId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(cached.activeChoirId)) {
+                    requestedChoirId = cached.activeChoirId;
+                }
+            } catch (_) { /* ignore */ }
+        }
+        const requestedTab = (options?.tab === 'checkin' || options?.tab === 'homework' || options?.tab === 'members' || options?.tab === 'scores')
+            ? options.tab
+            : 'scores';
         const profile = readLocalUserProfile();
         const profilePatch = {};
         if (profile?.alias) {
@@ -194,9 +345,12 @@ Page({
         }
         this.setData({
             branding,
+            isEnglish: en,
             tierEnabled,
             createMode,
             activeChoirId: requestedChoirId,
+            activeTab: requestedTab,
+            checkinTitle: en ? 'Rehearsal Check-in' : '排练签到',
             notice: tierEnabled ? '' : branding.choir.tierDisabled,
             ...profilePatch,
         });
@@ -205,8 +359,8 @@ Page({
         } catch (_) { /* 忽略不支持动态标题 */ }
         this.refreshPublishableSongs();
         const hasCloud = typeof wx !== 'undefined' && wx.cloud && typeof wx.cloud.callFunction === 'function';
-        if (tierEnabled && !createMode && options?.autoLoad !== false && (options?.choirId || hasCloud)) {
-            this.pendingLoad = this.refreshWorkspaces({ background: !options?.choirId });
+        if (tierEnabled && !createMode && options?.autoLoad !== false && (options?.choirId || this._choirApi || hasCloud)) {
+            this.pendingLoad = this.refreshWorkspaces({ background: !options?.choirId && !this._choirApi });
         }
     },
 
@@ -349,7 +503,7 @@ Page({
         this._workspaceSeq = seq;
         if (!background) this.setData({ busy: true, notice: '' });
         try {
-            const choirs = await cloudLibrary.listMyChoirs();
+            const choirs = await resolveApi(this, 'listMyChoirs')();
             if (seq !== this._workspaceSeq) return choirs;
             const currentId = choirs.some((c) => c.choirId === this.data.activeChoirId)
                 ? this.data.activeChoirId
@@ -375,7 +529,7 @@ Page({
                         wx.setNavigationBarTitle({ title: text.title });
                     }
                 } catch (_) { /* noop */ }
-                this.setData({ choirScores: [], members: [], assignments: [] });
+                this.setData({ choirScores: [], members: [], assignments: [], checkinSessions: [], checkinSummary: null });
             }
             return choirs;
         } catch (err) {
@@ -391,22 +545,37 @@ Page({
         if (!target) return;
         const text = (this.data.branding || resolveChoirBranding()).choir;
         try {
-            const scores = await cloudLibrary.listChoirScores(target.choirId);
+            const scores = await resolveApi(this, 'listChoirScores')(target.choirId);
             let members = [];
             if (target.role === 'leader' || target.role === 'section_leader') {
-                members = await cloudLibrary.listChoirMembers(target.choirId);
+                members = await resolveApi(this, 'listChoirMembers')(target.choirId);
             }
             let assignments = [];
             try {
-                assignments = await cloudLibrary.listHomeworkAssignments(target.choirId);
+                assignments = await resolveApi(this, 'listHomeworkAssignments')(target.choirId);
             } catch (_) {
                 assignments = [];
+            }
+            let checkinItems = [];
+            try {
+                const chkRes = await resolveApi(this, 'listChoirCheckins')(target.choirId, { limit: 20 });
+                checkinItems = Array.isArray(chkRes?.items) ? chkRes.items : (Array.isArray(chkRes) ? chkRes : []);
+            } catch (_) {
+                checkinItems = [];
             }
             this.setData({
                 choirScores: scores || [],
                 members: formatMembersForView(members, text),
                 assignments: formatAssignmentsForView(assignments, target, text),
+                checkinSessions: formatCheckinSessionsForView(checkinItems, target, text),
             });
+            if (
+                this.data.activeTab === 'checkin'
+                && this.data.checkinSubView === 'summary'
+                && (target.role === 'leader' || target.role === 'section_leader')
+            ) {
+                await this.loadCheckinSummary(target);
+            }
         } catch (err) {
             this.setData({ notice: mapCloudError(err, text) });
         }
@@ -422,6 +591,11 @@ Page({
             activeChoir,
             expandedSubmissionsId: '',
             submissionsByAssignment: {},
+            expandedCheckinId: '',
+            checkinDetailsById: {},
+            checkinSummary: null,
+            checkinSubView: 'sessions',
+            showCreateCheckin: false,
             notice: '',
         });
         this.syncHomeworkTargetPartsForChoir(activeChoir);
@@ -435,8 +609,17 @@ Page({
 
     handleSwitchTab(event) {
         const tab = event?.currentTarget?.dataset?.tab;
-        if (tab === 'scores' || tab === 'homework' || tab === 'members') {
+        if (tab === 'scores' || tab === 'homework' || tab === 'checkin' || tab === 'members') {
             this.setData({ activeTab: tab, notice: '' });
+            if (tab === 'checkin' && this.data.activeChoir) {
+                if (
+                    this.data.checkinSubView === 'summary'
+                    && (this.data.activeChoir.role === 'leader' || this.data.activeChoir.role === 'section_leader')
+                ) {
+                    return this.loadCheckinSummary();
+                }
+                return this.loadCheckins();
+            }
         }
     },
 
@@ -1032,6 +1215,409 @@ Page({
             return res;
         } catch (err) {
             this.setData({ busy: false, notice: mapCloudError(err, text) });
+            return null;
+        }
+    },
+
+    // --- GPS Rehearsal Check-In & Attendance ---
+
+    promptLocationPermission() {
+        const text = (this.data.branding || resolveChoirBranding()).choir;
+        const msg = text.checkin.locationPermissionDenied;
+        this.setData({ notice: msg });
+        if (typeof wx !== 'undefined' && typeof wx.showModal === 'function') {
+            wx.showModal({
+                content: msg,
+                confirmText: text.checkin.openSettingButton,
+                success: (res) => {
+                    if (res?.confirm && typeof wx.openSetting === 'function') {
+                        wx.openSetting({});
+                    }
+                },
+            });
+        }
+    },
+
+    async loadCheckins(choirArg) {
+        const choir = choirArg || this.data.activeChoir;
+        if (!choir) return [];
+        const text = (this.data.branding || resolveChoirBranding()).choir;
+        try {
+            const res = await resolveApi(this, 'listChoirCheckins')(choir.choirId, { limit: 20 });
+            const rawItems = Array.isArray(res?.items) ? res.items : (Array.isArray(res) ? res : []);
+            const formatted = formatCheckinSessionsForView(rawItems, choir, text);
+            this.setData({ checkinSessions: formatted });
+            return formatted;
+        } catch (err) {
+            this.setData({ notice: mapCloudError(err, text) });
+            return [];
+        }
+    },
+
+    handleSwitchCheckinSubView(event) {
+        const view = event?.currentTarget?.dataset?.view;
+        const choir = this.data.activeChoir;
+        if (view !== 'sessions' && view !== 'summary') return null;
+        if (view === 'summary' && (!choir || (choir.role !== 'leader' && choir.role !== 'section_leader'))) {
+            return null;
+        }
+        this.setData({ checkinSubView: view, notice: '' });
+        if (view === 'summary') return this.loadCheckinSummary();
+        return this.loadCheckins();
+    },
+
+    handleToggleCreateCheckin() {
+        const choir = this.data.activeChoir;
+        if (!choir || choir.role !== 'leader') return;
+        this.setData({ showCreateCheckin: !this.data.showCreateCheckin, notice: '' });
+    },
+
+    handleCheckinTitleInput(event) {
+        this.setData({ checkinTitle: event?.detail?.value ?? '' });
+    },
+
+    handleCheckinDurationTap(event) {
+        const raw = event?.currentTarget?.dataset?.min;
+        const min = Number(raw);
+        if (Number.isFinite(min) && min >= 0) {
+            this.setData({ checkinDurationMin: min });
+        }
+    },
+
+    handleCheckinStartTimeChange(event) {
+        const val = event?.detail?.value;
+        if (typeof val === 'string' && /^\d{2}:\d{2}$/.test(val)) {
+            this.setData({ checkinCustomStart: val });
+        }
+    },
+
+    handleCheckinEndTimeChange(event) {
+        const val = event?.detail?.value;
+        if (typeof val === 'string' && /^\d{2}:\d{2}$/.test(val)) {
+            this.setData({ checkinCustomEnd: val });
+        }
+    },
+
+    handleCheckinRadiusTap(event) {
+        const radius = Number(event?.currentTarget?.dataset?.radius);
+        if (Number.isSafeInteger(radius) && radius >= 30 && radius <= 5000) {
+            this.setData({ checkinRadius: radius });
+        }
+    },
+
+    async handlePickCheckinLocation() {
+        const text = (this.data.branding || resolveChoirBranding()).choir;
+        if (typeof wx === 'undefined' || typeof wx.chooseLocation !== 'function') {
+            this.setData({ notice: '当前环境不支持地图选点。' });
+            return null;
+        }
+        try {
+            const res = await callWxAsync(wx.chooseLocation, {});
+            if (!res || typeof res.latitude !== 'number' || typeof res.longitude !== 'number') {
+                return null;
+            }
+            const location = {
+                latitude: res.latitude,
+                longitude: res.longitude,
+                name: String(res.name || res.address || '排练签到点').trim().slice(0, 80),
+                address: String(res.address || '').trim().slice(0, 160),
+            };
+            this.setData({ checkinLocation: location, notice: '' });
+            return location;
+        } catch (err) {
+            if (isLocationPermissionError(err)) {
+                this.promptLocationPermission();
+            } else if (!/cancel/i.test(String(err?.errMsg || ''))) {
+                this.setData({ notice: text.checkin.locationEmpty });
+            }
+            return null;
+        }
+    },
+
+    async handleUseCurrentLocation() {
+        if (typeof wx === 'undefined' || typeof wx.getLocation !== 'function') {
+            this.setData({ notice: '当前环境不支持定位功能。' });
+            return null;
+        }
+        try {
+            const res = await callWxAsync(wx.getLocation, { type: 'gcj02' });
+            if (!res || typeof res.latitude !== 'number' || typeof res.longitude !== 'number') {
+                return null;
+            }
+            const location = {
+                latitude: res.latitude,
+                longitude: res.longitude,
+                name: isEnglishLocale() ? 'Current Rehearsal Location' : '当前排练位置',
+                address: '',
+            };
+            this.setData({ checkinLocation: location, notice: '' });
+            return location;
+        } catch (err) {
+            if (isLocationPermissionError(err)) {
+                this.promptLocationPermission();
+            } else {
+                this.setData({ notice: '获取定位失败，请检查手机定位开关后重试。' });
+            }
+            return null;
+        }
+    },
+
+    async handleCreateCheckin() {
+        const choir = this.data.activeChoir;
+        const text = (this.data.branding || resolveChoirBranding()).choir;
+        if (!choir || choir.role !== 'leader' || this.data.busy) return null;
+        const title = String(this.data.checkinTitle || '').trim();
+        if (!title) {
+            this.setData({ notice: text.checkin.titlePlaceholder });
+            return null;
+        }
+        const loc = this.data.checkinLocation;
+        if (!loc || typeof loc.latitude !== 'number' || typeof loc.longitude !== 'number') {
+            this.setData({ notice: text.checkin.locationEmpty });
+            return null;
+        }
+        let startsAt;
+        let endsAt;
+        const durationMin = Number(this.data.checkinDurationMin);
+        if (durationMin > 0) {
+            const nowMs = Date.now();
+            startsAt = new Date(nowMs).toISOString();
+            endsAt = new Date(nowMs + durationMin * 60 * 1000).toISOString();
+        } else {
+            const [sh, sm] = String(this.data.checkinCustomStart || '19:00').split(':').map(Number);
+            const [eh, em] = String(this.data.checkinCustomEnd || '20:00').split(':').map(Number);
+            const startDate = new Date();
+            startDate.setHours(Number.isFinite(sh) ? sh : 19, Number.isFinite(sm) ? sm : 0, 0, 0);
+            const endDate = new Date();
+            endDate.setHours(Number.isFinite(eh) ? eh : 20, Number.isFinite(em) ? em : 0, 0, 0);
+            if (endDate.getTime() <= startDate.getTime()) {
+                this.setData({ notice: '截止时间必须晚于开始时间。' });
+                return null;
+            }
+            startsAt = startDate.toISOString();
+            endsAt = endDate.toISOString();
+        }
+        this.setData({ busy: true, notice: '' });
+        try {
+            const res = await resolveApi(this, 'createChoirCheckin')({
+                choirId: choir.choirId,
+                title,
+                startsAt,
+                endsAt,
+                location: loc,
+                radiusMeters: this.data.checkinRadius || 200,
+            });
+            this.setData({
+                busy: false,
+                showCreateCheckin: false,
+                checkinTitle: isEnglishLocale() ? 'Rehearsal Check-in' : '排练签到',
+                checkinLocation: null,
+            });
+            await this.loadCheckins(choir);
+            return res.checkin || res;
+        } catch (err) {
+            this.setData({ busy: false, notice: mapCloudError(err, text) });
+            return null;
+        }
+    },
+
+    async handleSubmitGpsCheckin(event) {
+        const choir = this.data.activeChoir;
+        const checkinId = event?.currentTarget?.dataset?.id;
+        if (!choir || !checkinId || this.data.busy || this.data.checkinBusyId) return null;
+        const text = (this.data.branding || resolveChoirBranding()).choir;
+        if (typeof wx === 'undefined' || typeof wx.getLocation !== 'function') {
+            this.setData({ notice: '当前环境不支持定位签到。' });
+            return null;
+        }
+        this.setData({ checkinBusyId: checkinId, notice: '' });
+        let loc;
+        try {
+            loc = await callWxAsync(wx.getLocation, { type: 'gcj02' });
+        } catch (err) {
+            this.setData({ checkinBusyId: '' });
+            if (isLocationPermissionError(err)) {
+                this.promptLocationPermission();
+            } else {
+                this.setData({ notice: '获取定位失败，请检查手机定位开关后重试。' });
+            }
+            return null;
+        }
+        if (!loc || typeof loc.latitude !== 'number' || typeof loc.longitude !== 'number') {
+            this.setData({ checkinBusyId: '', notice: '未获取到有效定位坐标，请重试。' });
+            return null;
+        }
+        try {
+            const res = await resolveApi(this, 'submitChoirCheckin')({
+                choirId: choir.choirId,
+                checkinId,
+                latitude: loc.latitude,
+                longitude: loc.longitude,
+                ...(typeof loc.accuracy === 'number' && Number.isFinite(loc.accuracy) ? { accuracy: loc.accuracy } : {}),
+            });
+            if (res && res.ok === false) {
+                const err = Object.assign(new Error(res.message || 'OUT_OF_RANGE'), {
+                    code: res.code || 'OUT_OF_RANGE',
+                    distanceMeters: res.distanceMeters,
+                    radiusMeters: res.radiusMeters,
+                });
+                throw err;
+            }
+            this.setData({ checkinBusyId: '' });
+            if (typeof wx !== 'undefined' && typeof wx.showToast === 'function') {
+                const distText = res?.distanceMeters !== undefined && res?.distanceMeters !== null
+                    ? `签到成功 · 距离 ${res.distanceMeters} 米`
+                    : '签到成功';
+                wx.showToast({ title: distText, icon: 'success' });
+            }
+            await this.loadCheckins(choir);
+            return res;
+        } catch (err) {
+            this.setData({ checkinBusyId: '', notice: mapCloudError(err, text) });
+            return null;
+        }
+    },
+
+    async handleCloseCheckin(event) {
+        const choir = this.data.activeChoir;
+        const checkinId = event?.currentTarget?.dataset?.id;
+        if (!choir || choir.role !== 'leader' || !checkinId || this.data.busy) return null;
+        const text = (this.data.branding || resolveChoirBranding()).choir;
+        this.setData({ busy: true, notice: '' });
+        try {
+            const res = await resolveApi(this, 'closeChoirCheckin')(choir.choirId, checkinId);
+            this.setData({ busy: false });
+            await this.loadCheckins(choir);
+            if (this.data.expandedCheckinId === checkinId) {
+                await this.loadCheckinDetail(checkinId);
+            }
+            return res;
+        } catch (err) {
+            this.setData({ busy: false, notice: mapCloudError(err, text) });
+            return null;
+        }
+    },
+
+    async loadCheckinDetail(checkinId) {
+        const choir = this.data.activeChoir;
+        if (!choir || !checkinId || (choir.role !== 'leader' && choir.role !== 'section_leader')) return null;
+        const text = (this.data.branding || resolveChoirBranding()).choir;
+        const en = isEnglishLocale();
+        try {
+            const res = await resolveApi(this, 'getChoirCheckinDetail')(choir.choirId, checkinId);
+            const members = (res.members || []).map((m) => {
+                let statusLabel = text.checkin.statusAbsent;
+                let statusClass = 'checkin-status-absent';
+                let sourceNote = '';
+                if (m.status === 'present') {
+                    statusLabel = text.checkin.statusPresent;
+                    statusClass = 'checkin-status-present';
+                    if (m.source === 'leader_manual') {
+                        sourceNote = en ? 'Manual' : '团长补签';
+                    } else if (m.distanceMeters !== null && m.distanceMeters !== undefined) {
+                        sourceNote = en ? `${m.distanceMeters}m` : `${m.distanceMeters}米`;
+                    }
+                } else if (m.status === 'leave') {
+                    statusLabel = text.checkin.statusLeave;
+                    statusClass = 'checkin-status-leave';
+                }
+                return {
+                    ...m,
+                    partLabel: PART_LABELS[m.partRole] || m.partRole || '-',
+                    statusLabel,
+                    statusClass,
+                    sourceNote,
+                };
+            });
+            const detail = {
+                ...res,
+                scopeLabel: res.scope === 'choir' ? text.checkin.scopeChoir : text.checkin.scopePart,
+                members,
+            };
+            this.setData({
+                checkinDetailsById: {
+                    ...this.data.checkinDetailsById,
+                    [checkinId]: detail,
+                },
+            });
+            return detail;
+        } catch (err) {
+            this.setData({ notice: mapCloudError(err, text) });
+            return null;
+        }
+    },
+
+    async handleToggleCheckinDetail(event) {
+        const choir = this.data.activeChoir;
+        const checkinId = event?.currentTarget?.dataset?.id;
+        if (!choir || !checkinId || (choir.role !== 'leader' && choir.role !== 'section_leader')) return null;
+        if (this.data.expandedCheckinId === checkinId) {
+            this.setData({ expandedCheckinId: '' });
+            return null;
+        }
+        this.setData({ expandedCheckinId: checkinId, notice: '' });
+        return this.loadCheckinDetail(checkinId);
+    },
+
+    async handleMarkCheckinMember(event) {
+        const choir = this.data.activeChoir;
+        const ds = event?.currentTarget?.dataset || {};
+        const checkinId = ds.id;
+        const targetOpenId = ds.openId;
+        const status = ds.status;
+        if (!choir || choir.role !== 'leader' || !checkinId || !targetOpenId || !status || this.data.busy) return null;
+        const text = (this.data.branding || resolveChoirBranding()).choir;
+        this.setData({ busy: true, notice: '' });
+        try {
+            const res = await resolveApi(this, 'markChoirCheckinMember')({
+                choirId: choir.choirId,
+                checkinId,
+                targetOpenId,
+                status,
+            });
+            this.setData({ busy: false });
+            await this.loadCheckinDetail(checkinId);
+            await this.loadCheckins(choir);
+            return res;
+        } catch (err) {
+            this.setData({ busy: false, notice: mapCloudError(err, text) });
+            return null;
+        }
+    },
+
+    async loadCheckinSummary(choirArg) {
+        const choir = choirArg || this.data.activeChoir;
+        if (!choir || (choir.role !== 'leader' && choir.role !== 'section_leader')) return null;
+        const text = (this.data.branding || resolveChoirBranding()).choir;
+        const en = isEnglishLocale();
+        try {
+            const res = await resolveApi(this, 'getChoirAttendanceSummary')(choir.choirId);
+            const byPart = res.byPart || {};
+            const byPartList = [];
+            for (const key of ['S', 'A', 'T', 'B', 'unassigned']) {
+                const entry = byPart[key];
+                if (!entry) continue;
+                if (key === 'unassigned' && !entry.memberCount) continue;
+                byPartList.push({
+                    partRole: key,
+                    partLabel: PART_LABELS[key] || (en ? 'Unassigned' : '未分声部'),
+                    ...entry,
+                });
+            }
+            const members = (res.members || []).map((m) => ({
+                ...m,
+                partLabel: PART_LABELS[m.partRole] || m.partRole || '-',
+            }));
+            const summary = {
+                ...res,
+                scopeLabel: res.scope === 'choir' ? text.checkin.scopeChoir : text.checkin.scopePart,
+                byPartList,
+                members,
+            };
+            this.setData({ checkinSummary: summary });
+            return summary;
+        } catch (err) {
+            this.setData({ notice: mapCloudError(err, text) });
             return null;
         }
     },

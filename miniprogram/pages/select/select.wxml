@@ -12,6 +12,7 @@
                     <text wx:if="{{activeChoir.partRoleLabel}}" class="choir-part-badge">{{activeChoir.partRoleLabel}}</text>
                 </view>
             </view>
+            <text wx:if="{{activeCheckinCount > 0}}" class="choir-checkin-badge" catchtap="handleOpenChoirCheckin">{{branding.select.checkinActiveBadge || '正在签到'}}</text>
             <text class="entry-arrow choir-top-arrow">›</text>
         </view>
 

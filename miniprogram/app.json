@@ -66,6 +66,15 @@
     "backgroundTextStyle": "light",
     "pageOrientation": "portrait"
   },
+  "permission": {
+    "scope.userLocation": {
+      "desc": "用于合唱团排练现场 GPS 定位签到"
+    }
+  },
+  "requiredPrivateInfos": [
+    "getLocation",
+    "chooseLocation"
+  ],
   "style": "v2",
   "sitemapLocation": "sitemap.json",
   "lazyCodeLoading": "requiredComponents"
