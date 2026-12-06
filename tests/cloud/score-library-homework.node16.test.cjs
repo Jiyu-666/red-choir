@@ -456,7 +456,10 @@ async function run() {
   assert.equal(canRead({ openid: 'alice' }, { path: validHwPath, openid: 'alice' }), false);
   assert.equal(canWrite({ openid: 'alice' }, { path: validHwPath, openid: 'alice' }), true);
   assert.equal(canWrite({ openid: 'bob' }, { path: validHwPath, openid: 'alice' }), false);
-  assert.equal(canWrite({ openid: 'alice' }, { path: 'choir-homework/choir-1/hw-1/alice/bad.wav', openid: 'alice' }), false);
+  assert.equal(canRead({ openid: 'bob' }, { path: validHwPath, openid: 'alice' }), false);
+  assert.equal(canWrite({ openid: 'alice' }, { path: 'choir-scores/choir-1/s1/rev.xml', openid: 'alice' }), false);
+  assert.equal(canWrite(null, { path: validHwPath, openid: 'alice' }), false);
+  assert.doesNotMatch(rules.storage.write, /\(\?:/, 'CloudBase rule parser rejects non-capturing groups');
 
   console.log('score-library-homework Node 16 verification passed');
 }

@@ -270,6 +270,11 @@ async function run() {
   assert.equal((await call(host, 'syncUpsertUserScore', payload)).code, 'LIBRARY_COLLECTION_MISSING');
   host.denyCreate(false);
   assert.equal((await call(host, 'syncUpsertUserScore', { ...payload, openid: 'bob', _openid: 'bob' })).code, 'LIBRARY_INVALID_SCORE');
+  // WeChat CloudBase runtime injects userInfo & tcbContext on live wx.cloud.callFunction calls
+  const tcbMeta = { userInfo: { appId: 'wx-test-app', openId: 'alice' }, tcbContext: { callId: 'c-1' } };
+  assert.equal((await call(host, 'reserveUpload', { localId: payload.localId, revision, ...tcbMeta })).ok, true);
+  assert.equal((await call(host, 'syncUpsertUserScore', { ...payload, ...tcbMeta })).ok, true);
+  assert.equal((await call(host, 'deleteUserScore', { localId: payload.localId, ...tcbMeta })).ok, true);
 
   // Contract A Exit 2 strict enforcement on syncUpsertUserScore
   const { licenseSource: _ls, visibility: _vis, allowForwardAndBackup: _afb, allowVectorPdfExport: _avp, contentStatus: _cs, ...noRightsPayload } = payload;

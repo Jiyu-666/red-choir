@@ -510,7 +510,7 @@ function createHandler({
 
   return async function handler(event = {}) {
     try {
-      const { action, ...request } = event || {};
+      const { action, userInfo: _userInfo, tcbContext: _tcbContext, ...request } = event || {};
       if (action !== 'syncUpsertUserScore' && action !== 'reportAbuse' && !HOMEWORK_AUDIO_ACTIONS.has(action)) {
         assertNoAudioPayload(event);
       }
