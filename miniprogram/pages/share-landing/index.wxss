@@ -1,0 +1,7 @@
+.landing {
+    justify-content: center;
+}
+
+.landing-message {
+    margin-bottom: 24rpx;
+}

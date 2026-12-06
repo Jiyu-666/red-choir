@@ -1,4 +1,5 @@
-const { CLOUD_ENV_ID } = require('./cloud-omr.js');
+const { CLOUD_ENV_ID } = require('./cloud-config.js');
+const { getSync, loadAsync } = require('./subpkg.js');
 const { getDemoSongById } = require('../data/songs.js');
 const { songFromMusicXml } = require('./songmodel.js');
 const { getSong, putSong } = require('./songstore.js');
@@ -11,6 +12,7 @@ const { sha256Text } = require('./sha256.js');
 const { assertNoAudioPayload, fields, validateBackup, reviewFields, mappingToWire, mappingFromWire,
   reviewItemToWire, readLibraryXml, validateCuratedReview } = require('./library-payload.js');
 
+const MICROEDIT_MODULE = ['subpackages/omr/utils/omr-microedit.js'];
 const FUNCTION_NAME = 'score-library';
 const INLINE_LIMIT = 450 * 1024;
 const FILE_LIMIT = 2 * 1024 * 1024;
@@ -50,12 +52,12 @@ function buildSafeUserScorePayload(model) {
   }
   const knownLocal = () => true;
   fields(model, { id: knownLocal, title: knownLocal, xml: knownLocal, revision: knownLocal },
-    { source: knownLocal, createdAt: knownLocal, lanes: knownLocal, mapping: knownLocal, meta: knownLocal, hasAmbiguity: knownLocal });
+    { source: knownLocal, createdAt: knownLocal, lanes: knownLocal, mapping: knownLocal, meta: knownLocal, hasAmbiguity: knownLocal, rights: knownLocal });
   if (utf8ByteLength(model.xml) > FILE_LIMIT) throw failure('LIBRARY_SCORE_TOO_LARGE', 'MusicXML exceeds 2 MiB.');
   const doc = readLibraryXml(model.xml, scoreParser);
   const meta = model.meta || {};
   const sidecar = getOmr(model.id, model.revision).data;
-  const { reviewItemsOf, measureIndexOf } = require('./omr-microedit.js');
+  const { reviewItemsOf, measureIndexOf } = getSync('omr-microedit', MICROEDIT_MODULE);
   for (const key of ['reviewItems', 'reviewStatus', 'lowConfidenceCount', 'hasAmbiguity', 'pianoPartIds']) {
     if (key in meta && !(key === 'reviewItems' ? Array.isArray(meta[key]) : reviewFields[key](meta[key]))) {
       throw failure('LIBRARY_INVALID_SCORE', 'Invalid local review metadata.');
@@ -191,6 +193,7 @@ async function downloadCuratedScore(entry) {
 }
 
 async function syncLocalScoreToCloud(model) {
+  await loadAsync('omr-microedit', () => require.async('../subpackages/omr/utils/omr-microedit.js'), MICROEDIT_MODULE);
   const payload = buildSafeUserScorePayload(model);
   const cloud = await cloudForTap();
   if (utf8ByteLength(payload.xmlInline) <= INLINE_LIMIT) return call(cloud, 'syncUpsertUserScore', payload);

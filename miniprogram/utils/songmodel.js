@@ -93,4 +93,26 @@ function confirmMapping(model, bindings) {
   return { ...model, mapping };
 }
 
-module.exports = { songFromMusicXml, confirmMapping, titleOfDoc, initialBpm, DEFAULT_ASSUMED_BPM };
+function scoreModelError(code, message) {
+  return Object.assign(new Error(message), { code });
+}
+
+function assertConfirmedScoreModel(model) {
+  if (model.hasAmbiguity || model.meta?.hasAmbiguity) {
+    throw scoreModelError('SCORE_AMBIGUITY_REQUIRED', '这首导入曲仍存在未解决的声部/记谱歧义，请先完成校对确认');
+  }
+  const bindings = model.mapping?.bindings;
+  if (model.mapping && model.mapping.revision !== model.revision) {
+    throw scoreModelError('SCORE_MAPPING_REQUIRED', '声部映射无效：revision');
+  }
+  if (!Array.isArray(bindings) || bindings.length !== ROLES.length ||
+      !ROLES.every((role) => bindings.some((binding) => binding?.role === role && binding.confirmed === true)) ||
+      model.meta?.reviewStatus === 'draft') {
+    throw scoreModelError('SCORE_MAPPING_REQUIRED', '这首导入曲尚未确认声部分配');
+  }
+  if ((model.meta?.lowConfidenceCount ?? 0) !== 0 || model.meta?.reviewItems?.some((item) => item?.resolved !== true)) {
+    throw scoreModelError('SCORE_AMBIGUITY_REQUIRED', '这首导入曲仍存在未解决的声部/记谱歧义，请先完成校对确认');
+  }
+}
+
+module.exports = { assertConfirmedScoreModel, songFromMusicXml, confirmMapping, titleOfDoc, initialBpm, DEFAULT_ASSUMED_BPM };

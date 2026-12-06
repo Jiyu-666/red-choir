@@ -7,10 +7,10 @@ const assert = require('node:assert');
 const path = require('node:path');
 const { readFileSync } = require('node:fs');
 const { createWxHost } = require('./e2e/helpers/wx-runtime.cjs');
-const { createScorePan } = require('../../miniprogram/utils/scorebrowse.js');
+const { createScorePan } = require('../../miniprogram/subpackages/score/utils/scorebrowse.js');
 
 const MP = path.join(__dirname, '..', '..', 'miniprogram');
-const PAGE = path.join(MP, 'pages', 'scoreview', 'scoreview.js');
+const PAGE = path.join(MP, 'subpackages', 'score', 'workbench', 'workbench.js');
 const branding = require(path.join(MP, 'config', 'branding.js'));
 
 function fakeCtx() {
@@ -104,7 +104,8 @@ test('canvas 2d 可用：初始化上下文、绘制可视区、滚动触发重�
   assert.equal(page.canvasNotice, '');
   assert.ok(page.ctx, '必须保存 2d 上下文');
   assert.equal(node.width, 720, '按 pixelRatio=2 设置画布像素');
-  assert.equal(node.height, 1140);
+  assert.equal(node.height, page.data.viewportHeight * 2, '画布像素高度使用当前工作台视口与像素比');
+  assert.ok(page.data.viewportHeight >= 720 * 0.7);
   assert.ok(page.data.visibleInfo.length > 0);
   const drawn = recorder.calls.length;
   assert.ok(drawn > 0);
@@ -198,12 +199,12 @@ test('scoreview touch panning, slider and jump to playing keep one reference fee
   t.mock.method(Date, 'now', () => gestureTime);
   const host = createWxHost();
   host.bootApp();
-  const page = host.loadPage('scoreview', { query: { songId: 'demo-jasmine-flower' } });
+  const page = host.loadPage('subpackages/score/workbench/workbench', { query: { songId: 'demo-jasmine-flower' } });
   try {
     await page.handlePreviewToggle();
     const feed = page.referenceFeed;
     const bottom = page.data.maxScrollTop;
-    const css = readFileSync(path.join(MP, 'pages', 'scoreview', 'scoreview.wxss'), 'utf8');
+    const css = readFileSync(path.join(MP, 'subpackages', 'score', 'workbench', 'workbench.wxss'), 'utf8');
     assert.doesNotMatch(css, /\.score-canvas\s*\{[^}]*pointer-events\s*:\s*none/);
     assert.ok(bottom > 8);
     const before = host.canvasCalls.length;
@@ -253,7 +254,7 @@ test('scoreview touch panning, slider and jump to playing keep one reference fee
 test('reference preview falls back to synth when sample decoding fails', async () => {
   const host = createWxHost();
   host.bootApp();
-  const page = host.loadPage('scoreview', { query: { songId: 'demo-jasmine-flower' } });
+  const page = host.loadPage('subpackages/score/workbench/workbench', { query: { songId: 'demo-jasmine-flower' } });
   try {
     page.ensureAudioPlayer();
     page.referencePiano.ensureLoaded = async () => { throw new Error('sample decode timed out'); };

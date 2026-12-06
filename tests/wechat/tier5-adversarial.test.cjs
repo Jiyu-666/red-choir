@@ -220,11 +220,11 @@ test('T5-1.3: omrstore.invalidateIfRevisionChanged cleans up orphaned storage me
 });
 
 // ============================================================================
-// Area 2: miniprogram/utils/pdfimage.js (2.1 - 2.5)
+// Area 2: miniprogram/subpackages/omr/utils/pdfimage.js (2.1 - 2.5)
 // ============================================================================
 
 test('T5-2.1: pdfimage rejects /DecodeParms [ N 0 R ] with Predictor >= 2 instead of corrupting pixels', () => {
-  const pdfimage = freshRequire(path.join(MP, 'utils', 'pdfimage.js'));
+  const pdfimage = freshRequire(path.join(MP, 'subpackages', 'omr', 'utils', 'pdfimage.js'));
   // 2x2 grayscale PNG-Up predictor bytes: [2, 10, 20, 2]
   const raw = new Uint8Array(zlib.deflateSync(Buffer.from([2, 10, 20, 2])));
   const pdf = buildPdf([
@@ -246,7 +246,7 @@ test('T5-2.1: pdfimage rejects /DecodeParms [ N 0 R ] with Predictor >= 2 instea
 });
 
 test('T5-2.2: pdfimage merges inherited parent /Pages /Resources /XObject when child /Page defines /Font', () => {
-  const pdfimage = freshRequire(path.join(MP, 'utils', 'pdfimage.js'));
+  const pdfimage = freshRequire(path.join(MP, 'subpackages', 'omr', 'utils', 'pdfimage.js'));
   const pdf = buildPdf([
     pdfObj(1, '<< /Type /Catalog /Pages 2 0 R >>'),
     pdfObj(2, '<< /Type /Pages /Count 1 /Kids [3 0 R] /Resources << /XObject << /Im1 4 0 R >> >> >>'),
@@ -267,7 +267,7 @@ test('T5-2.2: pdfimage merges inherited parent /Pages /Resources /XObject when c
 });
 
 test('T5-2.3: pdfimage indexObjectsPass ignores stream/endobj keywords inside PDF literal & hex strings', () => {
-  const pdfimage = freshRequire(path.join(MP, 'utils', 'pdfimage.js'));
+  const pdfimage = freshRequire(path.join(MP, 'subpackages', 'omr', 'utils', 'pdfimage.js'));
   const pdf = buildPdf([
     pdfObj(1, '<< /Producer (Ghostscript stream writer \\) still literal) % comment stream\n /Title (foo endobj (nested stream) bar) /Hex <73747265616d> >>'),
     pdfObj(2, '<< /Type /Catalog /Pages 3 0 R >>'),
@@ -288,7 +288,7 @@ test('T5-2.3: pdfimage indexObjectsPass ignores stream/endobj keywords inside PD
 });
 
 test('T5-2.4: pdfimage rejects negative or zero /Width and /Height cleanly without RangeError', () => {
-  const pdfimage = freshRequire(path.join(MP, 'utils', 'pdfimage.js'));
+  const pdfimage = freshRequire(path.join(MP, 'subpackages', 'omr', 'utils', 'pdfimage.js'));
   const raw = new Uint8Array(zlib.deflateSync(Buffer.from([0, 0])));
   const pdfNeg = buildPdf([
     pdfStreamObj(
@@ -306,7 +306,7 @@ test('T5-2.4: pdfimage rejects negative or zero /Width and /Height cleanly witho
 });
 
 test('T5-2.5: pdfimage unpacks PDF 1.5 /Type /ObjStm containing /Page leaves and extracts their images', () => {
-  const pdfimage = freshRequire(path.join(MP, 'utils', 'pdfimage.js'));
+  const pdfimage = freshRequire(path.join(MP, 'subpackages', 'omr', 'utils', 'pdfimage.js'));
   const pageBody = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /XObject << /Im1 4 0 R >> >> >>';
   const header = '3 0 ';
   const stmRaw = new Uint8Array(zlib.deflateSync(Buffer.from(header + pageBody, 'latin1')));
@@ -497,7 +497,7 @@ test('T5-4.1: withVisibleParts does not ignore hiddenParts when all parts are hi
 });
 
 test('T5-4.2: exportScorePdf rejects 0-measure ScoreDoc with SCORE_PDF_EMPTY instead of emitting blank pageCount 0 PDF', async () => {
-  const { exportScorePdf } = freshRequire(path.join(MP, 'utils', 'scorepdf.js'));
+  const { exportScorePdf } = freshRequire(path.join(MP, 'subpackages', 'score', 'utils', 'scorepdf.js'));
   const emptyDoc = {
     sourceFormat: 'musicxml',
     songs: [{
@@ -519,7 +519,7 @@ test('T5-4.3: scoreview handleExportPdf re-entrancy guard returns null when expo
     host.bootApp();
     let pdfCalls = 0;
     let releasePdf;
-    const scorepdfPath = require.resolve(path.join(MP, 'utils', 'scorepdf.js'));
+    const scorepdfPath = require.resolve(path.join(MP, 'subpackages', 'score', 'utils', 'scorepdf.js'));
     const origScorepdf = freshRequire(scorepdfPath);
     require.cache[scorepdfPath].exports = {
       ...origScorepdf,
@@ -530,7 +530,7 @@ test('T5-4.3: scoreview handleExportPdf re-entrancy guard returns null when expo
         });
       },
     };
-    const sv = host.loadPage('pages/scoreview/scoreview.js');
+    const sv = host.loadPage('subpackages/score/workbench/workbench.js');
     sv.onLoad({ songId: 'demo-satb-warmup' });
 
     const p1 = sv.handleExportPdf();
@@ -544,13 +544,13 @@ test('T5-4.3: scoreview handleExportPdf re-entrancy guard returns null when expo
     assert.equal(res1.pageCount, 1);
     assert.equal(sv.data.exporting, false);
   } finally {
-    delete require.cache[require.resolve(path.join(MP, 'utils', 'scorepdf.js'))];
+    delete require.cache[require.resolve(path.join(MP, 'subpackages', 'score', 'utils', 'scorepdf.js'))];
     host.cleanup();
   }
 });
 
 test('T5-4.4: buildScoreData rejects out-of-range or non-finite speed with SCORE_INVALID_SPEED', () => {
-  const { buildScoreData } = freshRequire(path.join(MP, 'utils', 'scoredata.js'));
+  const { buildScoreData } = freshRequire(path.join(MP, 'subpackages', 'score', 'utils', 'scoredata.js'));
   for (const badSpeed of [10, -1, 0, NaN, Infinity, 0.1]) {
     assert.throws(
       () => buildScoreData('demo-satb-warmup', { speed: badSpeed }),
@@ -604,8 +604,8 @@ test('T5-5.2: practice onUnload/onHide during async permission or piano.prepare 
     });
 
     // Subcase A: onUnload during ensureRecordPermission
-    const pr1 = host.loadPage('pages/practice/practice.js');
-    pr1.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+    const pr1 = host.loadPage('subpackages/score/workbench/workbench.js');
+    pr1.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
     const startP1 = pr1.handleStart();
     pr1.onUnload();
     resolveAuth();
@@ -615,8 +615,8 @@ test('T5-5.2: practice onUnload/onHide during async permission or piano.prepare 
     assert.equal(pr1.feedTimer, null);
 
     // Subcase B: onHide during piano.prepare (demo mode)
-    const pr2 = host.loadPage('pages/practice/practice.js');
-    pr2.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+    const pr2 = host.loadPage('subpackages/score/workbench/workbench.js');
+    pr2.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
     pr2.setData({ demoMode: true, pianoOn: true });
     let resolvePiano;
     pr2.piano = {
@@ -663,8 +663,8 @@ test('T5-5.3: rest-only voice part loads safely on practice without crashing and
     const model = confirmMapping(m0, bindings);
     putSong(model);
 
-    const pr = host.loadPage('pages/practice/practice.js');
-    pr.onLoad({ songId: model.id, role: 'B' });
+    const pr = host.loadPage('subpackages/score/workbench/workbench.js');
+    pr.onLoad({ mode: 'practice', songId: model.id, role: 'B' });
     assert.equal(pr.plan.measures.length, 2);
     assert.equal(pr.plan.notes.length, 0);
     assert.deepEqual(pr.data.scoreRows, [], 'Matches 3-suite contract T2-F09-01 / practice-page:743 / flow-integration:249');
@@ -680,7 +680,7 @@ test('T5-5.3: rest-only voice part loads safely on practice without crashing and
 });
 
 test('T5-5.4: metronome effectiveBpmRange and clampPracticeBpm match achievable plan tempo for extreme bpmDefault (10 and 900)', () => {
-  const { effectiveBpmRange, clampPracticeBpm, speedForBpm } = freshRequire(path.join(MP, 'utils', 'metronome.js'));
+  const { effectiveBpmRange, clampPracticeBpm, speedForBpm } = freshRequire(path.join(MP, 'subpackages', 'practice', 'utils', 'metronome.js'));
   const { songFromMusicXml, confirmMapping } = freshRequire(path.join(MP, 'utils', 'songmodel.js'));
   const { buildImportedPlan } = freshRequire(path.join(MP, 'utils', 'songplan.js'));
 
@@ -701,7 +701,7 @@ test('T5-5.4: metronome effectiveBpmRange and clampPracticeBpm match achievable 
 });
 
 test('T5-5.5: PracticeComparison.result() defaults BPM to 90 when plan.tempos is empty instead of throwing TypeError', () => {
-  const { PracticeComparison } = freshRequire(path.join(MP, 'utils', 'comparison.js'));
+  const { PracticeComparison } = freshRequire(path.join(MP, 'subpackages', 'practice', 'utils', 'comparison.js'));
   const plan = {
     role: 'S',
     speed: 1,
@@ -719,7 +719,7 @@ test('T5-5.5: PracticeComparison.result() defaults BPM to 90 when plan.tempos is
 });
 
 // ============================================================================
-// Area 6: miniprogram/pages/omr/omr.js & mapping/mapping.js (6.1 - 6.2)
+// Area 6: miniprogram/subpackages/omr/omr/omr.js & mapping/mapping.js (6.1 - 6.2)
 // ============================================================================
 
 test('T5-6.1: omr.js handleCancelStaff prevents late-resolving recognition from reviving staffSession or staffReady', async () => {
@@ -727,7 +727,7 @@ test('T5-6.1: omr.js handleCancelStaff prevents late-resolving recognition from 
   try {
     host.bootApp();
     const omrstore = freshRequire(path.join(MP, 'utils', 'omrstore.js'));
-    const omrStaffPath = require.resolve(path.join(MP, 'utils', 'omr-staff.js'));
+    const omrStaffPath = require.resolve(path.join(MP, 'subpackages', 'omr', 'utils', 'omr-staff.js'));
     const origOmrStaff = freshRequire(omrStaffPath);
 
     let resolveScan;
@@ -747,7 +747,7 @@ test('T5-6.1: omr.js handleCancelStaff prevents late-resolving recognition from 
     host.stub.getFileSystemManager().writeFileSync(pdfPath, Buffer.from('%PDF-1.7\n%%EOF\n'), 'binary');
     const pending = omrstore.setPendingPdf({ filePath: pdfPath, title: 'Race', pageCount: 1 });
 
-    const omrPage = host.loadPage('pages/omr/omr.js');
+    const omrPage = host.loadPage('subpackages/omr/omr/omr.js');
     omrPage.onLoad({ mode: 'staff', pdfKey: pending.key });
     const scanP = omrPage.recognizeStaffPdf(pending.key);
     assert.equal(omrPage.data.busy, true);
@@ -764,7 +764,7 @@ test('T5-6.1: omr.js handleCancelStaff prevents late-resolving recognition from 
     assert.equal(omrPage.data.busy, false);
     assert.equal(omrPage.data.stage, cancelStage);
   } finally {
-    delete require.cache[require.resolve(path.join(MP, 'utils', 'omr-staff.js'))];
+    delete require.cache[require.resolve(path.join(MP, 'subpackages', 'omr', 'utils', 'omr-staff.js'))];
     host.cleanup();
   }
 });
@@ -803,7 +803,7 @@ test('T5-6.2: mapping.js handleSplitDivisiVoice removes orphaned old songstore e
       hasAmbiguity: false,
     });
 
-    const mp = host.loadPage('pages/mapping/mapping.js');
+    const mp = host.loadPage('subpackages/omr/mapping/mapping.js');
     mp.onLoad({ id: oldModel.id });
     assert.equal(listSongs().length, 1);
 
@@ -838,7 +838,7 @@ test('T5-2.1: mapping.js handleSplitDivisiVoice preserves unsplit this.doc & blo
     const songstorePath = require.resolve(path.join(MP, 'utils', 'songstore.js'));
     const { putSong, getSong, listSongs } = freshRequire(songstorePath);
     const omrstore = freshRequire(path.join(MP, 'utils', 'omrstore.js'));
-    const omrStaffPath = require.resolve(path.join(MP, 'utils', 'omr-staff.js'));
+    const omrStaffPath = require.resolve(path.join(MP, 'subpackages', 'omr', 'utils', 'omr-staff.js'));
     const origOmrStaff = freshRequire(omrStaffPath);
 
     const xml = `<?xml version="1.0" encoding="UTF-8"?><score-partwise version="4.0">
@@ -873,7 +873,7 @@ test('T5-2.1: mapping.js handleSplitDivisiVoice preserves unsplit this.doc & blo
       reserializeScoreDoc: async () => { throw new Error('MOCK_RESERIALIZE_FAIL'); },
     };
 
-    const mp = host.loadPage('pages/mapping/mapping.js');
+    const mp = host.loadPage('subpackages/omr/mapping/mapping.js');
     mp.onLoad({ id: oldModel.id });
     assert.equal(mp.data.canConfirm, false);
 
@@ -900,7 +900,7 @@ test('T5-2.1: mapping.js handleSplitDivisiVoice preserves unsplit this.doc & blo
     const origPutOmr = omrstore.putOmr;
     omrstore.putOmr = () => { throw new Error('MOCK_OMR_PERSIST_FAIL'); };
     try {
-      const mp2 = host.loadPage('pages/mapping/mapping.js');
+      const mp2 = host.loadPage('subpackages/omr/mapping/mapping.js');
       mp2.onLoad({ id: oldModel.id });
       await assert.rejects(
         () => mp2.handleSplitDivisiVoice({
@@ -921,7 +921,7 @@ test('T5-2.1: mapping.js handleSplitDivisiVoice preserves unsplit this.doc & blo
       omrstore.putOmr = origPutOmr;
     }
   } finally {
-    delete require.cache[require.resolve(path.join(MP, 'utils', 'omr-staff.js'))];
+    delete require.cache[require.resolve(path.join(MP, 'subpackages', 'omr', 'utils', 'omr-staff.js'))];
     host.cleanup();
   }
 });
@@ -931,8 +931,8 @@ test('T5-2.2: practice.js handleStart supersedes in-flight preview preparation w
   let pr = null;
   try {
     host.bootApp();
-    pr = host.loadPage('pages/practice/practice.js');
-    pr.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+    pr = host.loadPage('subpackages/score/workbench/workbench.js');
+    pr.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
     pr.setData({ demoMode: true, pianoOn: false });
 
     let resolvePreviewPrepare;
@@ -1003,8 +1003,8 @@ test('T5-2.3: practice.js onHide resets fenced start token so onShow allows imme
       authRejectors.push((err) => { if (opts && opts.fail) opts.fail(err); });
     };
 
-    pr = host.loadPage('pages/practice/practice.js');
-    pr.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+    pr = host.loadPage('subpackages/score/workbench/workbench.js');
+    pr.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
     assert.equal(pr.data.micSupported, true);
     assert.equal(pr.data.demoMode, false);
 
@@ -1095,7 +1095,7 @@ test('T5-2.4: songstore.putSong spills CJK-heavy MusicXML exceeding 900 KB UTF-8
 });
 
 test('T5-2.5: pdfimage.inspectPdfPages detects /Predictor >= 2 through indirect /DecodeParms -> array of indirect refs [ M 0 R ] with cycle guard', () => {
-  const { inspectPdfPages } = freshRequire(path.join(MP, 'utils', 'pdfimage.js'));
+  const { inspectPdfPages } = freshRequire(path.join(MP, 'subpackages', 'omr', 'utils', 'pdfimage.js'));
   const rawPixels = zlib.deflateSync(Uint8Array.from([0, 10, 20, 30, 40]));
 
   // Case A: /DecodeParms 5 0 R -> 5 0 obj [ 6 0 R ] -> 6 0 obj << /Predictor 12 ... >>
@@ -1147,8 +1147,8 @@ test('T5-7.1: practice.js stale piano1.prepare() settlement after onHide -> onSh
   let pr = null;
   try {
     host.bootApp();
-    pr = host.loadPage('pages/practice/practice.js');
-    pr.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+    pr = host.loadPage('subpackages/score/workbench/workbench.js');
+    pr.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
     pr.setData({ demoMode: true, pianoOn: true });
 
     // Subcase A: stale beginAttempt() piano1.prepare() resolves after onHide -> onShow -> handleStart
@@ -1343,7 +1343,7 @@ test('T5-7.2: omr.js handleConfirm() (staff mode) rolls back songstore when omrs
       throw err;
     };
 
-    const omrPage = host.loadPage('pages/omr/omr.js');
+    const omrPage = host.loadPage('subpackages/omr/omr/omr.js');
     omrPage.onLoad({ mode: 'staff', title: 'Orphan Check' });
     omrPage.staffSession = fakeSession;
     omrPage.handleConfirm();

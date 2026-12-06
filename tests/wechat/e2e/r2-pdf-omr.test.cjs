@@ -22,10 +22,10 @@ const {
   loadPdfJs,
 } = require('./helpers/ts-bridge.cjs');
 
-const OMR_STAFF_UTIL = path.join(MP, 'utils', 'omr-staff.js');
+const OMR_STAFF_UTIL = path.join(MP, 'subpackages', 'omr', 'utils', 'omr-staff.js');
 const OMR_STORE_UTIL = path.join(MP, 'utils', 'omrstore.js');
 const OMR_SUBPKG_DIR = path.join(MP, 'subpackages', 'omr');
-const SCORE_PDF_UTIL = path.join(MP, 'utils', 'scorepdf.js');
+const SCORE_PDF_UTIL = path.join(MP, 'subpackages', 'score', 'utils', 'scorepdf.js');
 
 function assertM2ModuleExists(filePath, desc) {
   assert.ok(fs.existsSync(filePath), `[FAIL_UNTIL_M2] Missing M2 artifact (${desc}): ${path.relative(path.resolve(MP, '..'), filePath)}`);
@@ -54,7 +54,7 @@ async function getScannedPage2Omr() {
   if (!cachedPage2OmrPromise) {
     cachedPage2OmrPromise = (async () => {
       const omrStaff = require(OMR_STAFF_UTIL);
-      const { decodePagePixels } = require(path.join(MP, 'utils', 'pdfimage.js'));
+      const { decodePagePixels } = require(path.join(MP, 'subpackages', 'omr', 'utils', 'pdfimage.js'));
       const pdfBytes = new Uint8Array(loadScannedPdf1());
       const p2 = decodePagePixels(pdfBytes, 1); // page 2 (SATB + piano)
       return omrStaff.recognizeSingleStaffPixels(p2, { title: '身骑白马 p2' });
@@ -136,7 +136,7 @@ function buildGiantWhitePdfBytes(width = 2650, height = 2650) {
 }
 
 async function buildTwoPageScannedPdfFromFixture() {
-  const { extractPageImage } = require(path.join(MP, 'utils', 'pdfimage.js'));
+  const { extractPageImage } = require(path.join(MP, 'subpackages', 'omr', 'utils', 'pdfimage.js'));
   const pdfBytes = new Uint8Array(loadScannedPdf1());
   const p0 = extractPageImage(pdfBytes, 0);
   const p1 = extractPageImage(pdfBytes, 1);
@@ -184,7 +184,7 @@ test('T1-F03-01: Vector PDF detection & recognition (recognizeStaffDoc) preserve
 });
 
 test('T1-F03-02: Scanned PDF page extraction extracts all 11 1587x2245 PNG pages from 身骑白马_扫描版 (1).pdf', () => {
-  const { extractImages } = require(path.join(MP, 'utils', 'pdfimage.js'));
+  const { extractImages } = require(path.join(MP, 'subpackages', 'omr', 'utils', 'pdfimage.js'));
   const bytes = loadScannedPdf1();
   const out = extractImages(new Uint8Array(bytes));
   assert.equal(out.images.length, 11, 'Expected 11 extracted page images');
@@ -200,7 +200,7 @@ test('T1-F03-02: Scanned PDF page extraction extracts all 11 1587x2245 PNG pages
 });
 
 test('T1-F03-03: pdfimage.js provides memory-safe single-page extraction API for page 0 and page 10', () => {
-  const pdfimage = require(path.join(MP, 'utils', 'pdfimage.js'));
+  const pdfimage = require(path.join(MP, 'subpackages', 'omr', 'utils', 'pdfimage.js'));
   const singleFn = pdfimage.extractPageImage || pdfimage.extractPage;
   assert.equal(typeof singleFn, 'function', 'pdfimage.js must export extractPageImage');
 
@@ -219,7 +219,7 @@ test('T1-F03-03: pdfimage.js provides memory-safe single-page extraction API for
 });
 
 test('T1-F03-04: pdfimage.js extracts MediaBox / page geometry (~595x842 pt) in page order 1..11', () => {
-  const pdfimage = require(path.join(MP, 'utils', 'pdfimage.js'));
+  const pdfimage = require(path.join(MP, 'subpackages', 'omr', 'utils', 'pdfimage.js'));
   assert.equal(typeof pdfimage.inspectPdfPages, 'function');
   const bytes = new Uint8Array(loadScannedPdf1());
   const info = pdfimage.inspectPdfPages(bytes);
@@ -254,7 +254,7 @@ test('T1-F03-05: Import page lists 11 extracted scanned PDF pages and passes sel
 
     imp.handlePdfPageTap({ currentTarget: { dataset: { index: 0 } } });
     const nav = host.lastNav();
-    assert.ok(nav && nav.url.startsWith('/pages/omr/omr?'), `Expected redirect to /pages/omr/omr, got: ${nav && nav.url}`);
+    assert.ok(nav && nav.url.startsWith('/subpackages/omr/omr/omr?'), `Expected redirect to /subpackages/omr/omr/omr, got: ${nav && nav.url}`);
     const imagePath = host.queryOf(nav.url).get('imagePath');
     assert.ok(imagePath && host.files.has(imagePath), 'Selected PDF page PNG must be written to USER_DATA_PATH');
   } finally {
@@ -263,7 +263,7 @@ test('T1-F03-05: Import page lists 11 extracted scanned PDF pages and passes sel
 });
 
 test('T2-F03-01: Empty 0-byte PDF file throws PDF_NOT_PDF and import page performs 0 nav / 0 storage writes', () => {
-  const { extractImages } = require(path.join(MP, 'utils', 'pdfimage.js'));
+  const { extractImages } = require(path.join(MP, 'subpackages', 'omr', 'utils', 'pdfimage.js'));
   assert.throws(() => extractImages(new Uint8Array(0)), (err) => err && err.code === 'PDF_NOT_PDF');
 
   const host = createWxHost({
@@ -284,7 +284,7 @@ test('T2-F03-01: Empty 0-byte PDF file throws PDF_NOT_PDF and import page perfor
 });
 
 test('T2-F03-02: Corrupt / truncated non-PDF bytes throw PDF_NOT_PDF and reset import busy=false', async () => {
-  const { extractImages } = require(path.join(MP, 'utils', 'pdfimage.js'));
+  const { extractImages } = require(path.join(MP, 'subpackages', 'omr', 'utils', 'pdfimage.js'));
   assert.throws(() => extractImages(Uint8Array.from([0x00, 0x01, 0x02, 0x03])), (err) => err && err.code === 'PDF_NOT_PDF');
   const corrupt = Buffer.from('%NOT-A-PDF-CORRUPT-BYTES%', 'utf8');
   assert.throws(() => extractImages(new Uint8Array(corrupt)), (err) => err && err.code === 'PDF_NOT_PDF');
@@ -307,7 +307,7 @@ test('T2-F03-02: Corrupt / truncated non-PDF bytes throw PDF_NOT_PDF and reset i
 });
 
 test('T2-F03-03: Encrypted PDF (/Encrypt dictionary) throws PDF_ENCRYPTED and shows pdfEncrypted', async () => {
-  const { extractImages } = require(path.join(MP, 'utils', 'pdfimage.js'));
+  const { extractImages } = require(path.join(MP, 'subpackages', 'omr', 'utils', 'pdfimage.js'));
   const { makeSyntheticMultiPagePdf } = require('./helpers/fixtures.cjs');
   const encBytes = await makeSyntheticMultiPagePdf(2, { encrypted: true, withImages: true });
   assert.throws(() => extractImages(new Uint8Array(encBytes)), (err) => err && err.code === 'PDF_ENCRYPTED');
@@ -373,7 +373,7 @@ test('T2-F03-04: PDF > 50 MB / Page image > 20 MB / > 30 pages limits enforced',
 });
 
 test('T2-F03-05: Unsupported PDF image filters (CCITT/CMYK/Predictor>=2) skipped and SMask excluded', () => {
-  const { extractImages } = require(path.join(MP, 'utils', 'pdfimage.js'));
+  const { extractImages } = require(path.join(MP, 'subpackages', 'omr', 'utils', 'pdfimage.js'));
   const allUnsupported = buildUnsupportedFilterPdfBytes(false);
   assert.throws(() => extractImages(allUnsupported), (err) => err && err.code === 'PDF_NO_IMAGE');
 
@@ -389,7 +389,7 @@ test('T2-F03-05: Unsupported PDF image filters (CCITT/CMYK/Predictor>=2) skipped
 
 test('T1-F04-01: Offline scanned staff OMR bundle loads from subpackages/omr/ without network, DOM, or ONNX', async () => {
   assertM2ModuleExists(OMR_SUBPKG_DIR, 'subpackages/omr directory');
-  assertM2ModuleExists(OMR_STAFF_UTIL, 'miniprogram/utils/omr-staff.js');
+  assertM2ModuleExists(OMR_STAFF_UTIL, 'miniprogram/subpackages/omr/utils/omr-staff.js');
   const host = createWxHost({ throwOnNetwork: true });
   try {
     const omrStaff = require(OMR_STAFF_UTIL);
@@ -408,7 +408,7 @@ test('T1-F04-01: Offline scanned staff OMR bundle loads from subpackages/omr/ wi
 
 test('T1-F04-02: Offline scanned staff OMR recognizes real scanned SATB+piano page from 身骑白马', async () => {
   assertM2ModuleExists(OMR_SUBPKG_DIR, 'subpackages/omr directory');
-  assertM2ModuleExists(OMR_STAFF_UTIL, 'miniprogram/utils/omr-staff.js');
+  assertM2ModuleExists(OMR_STAFF_UTIL, 'miniprogram/subpackages/omr/utils/omr-staff.js');
   const res = await getScannedPage2Omr();
   assert.ok(res && res.result && res.result.xml, 'Scanned OMR must return non-null MusicXML');
   assert.match(res.result.xml, /<note id="omr\d+"/, 'Emitted XML must preserve <note id="omrK">');
@@ -418,7 +418,7 @@ test('T1-F04-02: Offline scanned staff OMR recognizes real scanned SATB+piano pa
 
 test('T1-F04-03: Offline scanned OMR retains noteBoxes and markBoxes with source page & coordinates', async () => {
   assertM2ModuleExists(OMR_SUBPKG_DIR, 'subpackages/omr directory');
-  assertM2ModuleExists(OMR_STAFF_UTIL, 'miniprogram/utils/omr-staff.js');
+  assertM2ModuleExists(OMR_STAFF_UTIL, 'miniprogram/subpackages/omr/utils/omr-staff.js');
   const { result } = await getScannedPage2Omr();
   const ids = [...result.xml.matchAll(/<note id="(omr\d+)"/g)].map((m) => m[1]);
   assert.ok(ids.length > 0, 'Expected <note id="omrK"> ids in XML');
@@ -433,7 +433,7 @@ test('T1-F04-03: Offline scanned OMR retains noteBoxes and markBoxes with source
 
 test('T1-F04-04: Offline scanned OMR separates piano vs vocal staves and preserves rests', async () => {
   assertM2ModuleExists(OMR_SUBPKG_DIR, 'subpackages/omr directory');
-  assertM2ModuleExists(OMR_STAFF_UTIL, 'miniprogram/utils/omr-staff.js');
+  assertM2ModuleExists(OMR_STAFF_UTIL, 'miniprogram/subpackages/omr/utils/omr-staff.js');
   const omrStaff = require(OMR_STAFF_UTIL);
   const twoPagePdf = await buildTwoPageScannedPdfFromFixture();
   const res = await omrStaff.recognizeScannedPdf(twoPagePdf, {
@@ -446,7 +446,7 @@ test('T1-F04-04: Offline scanned OMR separates piano vs vocal staves and preserv
 
 test('T1-F04-05: Offline scanned OMR runs page-by-page with sequential onPage callback and zero network calls', async () => {
   assertM2ModuleExists(OMR_SUBPKG_DIR, 'subpackages/omr directory');
-  assertM2ModuleExists(OMR_STAFF_UTIL, 'miniprogram/utils/omr-staff.js');
+  assertM2ModuleExists(OMR_STAFF_UTIL, 'miniprogram/subpackages/omr/utils/omr-staff.js');
   const omrStaff = require(OMR_STAFF_UTIL);
   const twoPagePdf = await buildTwoPageScannedPdfFromFixture();
   const host = createWxHost({ throwOnNetwork: true });
@@ -466,7 +466,7 @@ test('T1-F04-05: Offline scanned OMR runs page-by-page with sequential onPage ca
 
 test('T2-F04-01: Blank white image (0 staves) fed to scanned OMR never invents notes', async () => {
   assertM2ModuleExists(OMR_SUBPKG_DIR, 'subpackages/omr directory');
-  assertM2ModuleExists(OMR_STAFF_UTIL, 'miniprogram/utils/omr-staff.js');
+  assertM2ModuleExists(OMR_STAFF_UTIL, 'miniprogram/subpackages/omr/utils/omr-staff.js');
   const omrStaff = require(OMR_STAFF_UTIL);
   const blankRgb = new Uint8Array(1000 * 1400 * 3).fill(255);
   const res = await omrStaff.recognizeSingleStaffPixels({ width: 1000, height: 1400, data: blankRgb }, { title: 'Blank' });
@@ -477,7 +477,7 @@ test('T2-F04-01: Blank white image (0 staves) fed to scanned OMR never invents n
 
 test('T2-F04-02: Corrupt / empty image buffer fed to scanned OMR fails cleanly without crashing', async () => {
   assertM2ModuleExists(OMR_SUBPKG_DIR, 'subpackages/omr directory');
-  assertM2ModuleExists(OMR_STAFF_UTIL, 'miniprogram/utils/omr-staff.js');
+  assertM2ModuleExists(OMR_STAFF_UTIL, 'miniprogram/subpackages/omr/utils/omr-staff.js');
   const omrStaff = require(OMR_STAFF_UTIL);
   const emptyRes = await omrStaff.recognizeSingleStaffPixels({ width: 0, height: 0, data: new Uint8Array(0) }, { title: 'Bad' });
   assert.equal(emptyRes.result.xml, null, 'Empty pixel buffer must return xml: null');
@@ -490,7 +490,7 @@ test('T2-F04-02: Corrupt / empty image buffer fed to scanned OMR fails cleanly w
 
 test('T2-F04-03: Scanned page with uncertain glyphs triggers explicit ambiguity flags rather than silent drops', async () => {
   assertM2ModuleExists(OMR_SUBPKG_DIR, 'subpackages/omr directory');
-  assertM2ModuleExists(OMR_STAFF_UTIL, 'miniprogram/utils/omr-staff.js');
+  assertM2ModuleExists(OMR_STAFF_UTIL, 'miniprogram/subpackages/omr/utils/omr-staff.js');
   const { result, session } = await getScannedPage2Omr();
   const state = session.getState();
   assert.ok(result.stats.unknown > 0, `Expected stats.unknown > 0, got ${result.stats.unknown}`);
@@ -500,14 +500,14 @@ test('T2-F04-03: Scanned page with uncertain glyphs triggers explicit ambiguity 
 
 test('T2-F04-04: 5-part SATB + Piano page (身骑白马 p2) does not collapse piano into 4 vocal parts', async () => {
   assertM2ModuleExists(OMR_SUBPKG_DIR, 'subpackages/omr directory');
-  assertM2ModuleExists(OMR_STAFF_UTIL, 'miniprogram/utils/omr-staff.js');
+  assertM2ModuleExists(OMR_STAFF_UTIL, 'miniprogram/subpackages/omr/utils/omr-staff.js');
   const { result } = await getScannedPage2Omr();
   assert.ok(result.stats.parts >= 5, `5+ part SATB+piano must not be silently collapsed into 4 parts (got ${result.stats.parts})`);
 });
 
 test('T2-F04-05: Memory-bounded page-by-page cancellation mid-PDF aborts cleanly with 0 published SongRecords', async () => {
   assertM2ModuleExists(OMR_SUBPKG_DIR, 'subpackages/omr directory');
-  assertM2ModuleExists(OMR_STAFF_UTIL, 'miniprogram/utils/omr-staff.js');
+  assertM2ModuleExists(OMR_STAFF_UTIL, 'miniprogram/subpackages/omr/utils/omr-staff.js');
   const omrStaff = require(OMR_STAFF_UTIL);
   const pdfBytes = new Uint8Array(loadScannedPdf1());
   const host = createWxHost();
@@ -532,14 +532,14 @@ test('T2-F04-05: Memory-bounded page-by-page cancellation mid-PDF aborts cleanly
 // F05: Source-Box Proofing, Mapping & ScoreDoc Invalidation (T1-F05-01..05, T2-F05-01..05)
 // ============================================================================
 
-test('T1-F05-01: Proofing page (pages/omr/omr) displays scanned staff source image, noteBoxes/markBoxes overlays, and ambiguities', async () => {
-  const { extractPageImage } = require(path.join(MP, 'utils', 'pdfimage.js'));
+test('T1-F05-01: Proofing page (subpackages/omr/omr/omr) displays scanned staff source image, noteBoxes/markBoxes overlays, and ambiguities', async () => {
+  const { extractPageImage } = require(path.join(MP, 'subpackages', 'omr', 'utils', 'pdfimage.js'));
   const p2Png = extractPageImage(new Uint8Array(loadScannedPdf1()), 1);
   const host = createWxHost();
   try {
     host.bootApp();
     host.stub.getFileSystemManager().writeFileSync('/wx-user/p2.png', p2Png.bytes);
-    const omr = host.loadPage('pages/omr/omr');
+    const omr = host.loadPage('subpackages/omr/omr/omr');
     omr.onLoad({ mode: 'staff', title: '身骑白马 p2' });
     await omr.decodeAndRecognizeStaffImage('/wx-user/p2.png');
 
@@ -562,7 +562,7 @@ test('T1-F05-01: Proofing page (pages/omr/omr) displays scanned staff source ima
 test('T1-F05-02: Proofing correction updates MusicXML with <note id="omrK"> and stores sidecar in omrstore.js keyed by songId+revision', async () => {
   assertM2ModuleExists(OMR_STORE_UTIL, 'miniprogram/utils/omrstore.js');
   const omrstore = require(OMR_STORE_UTIL);
-  const { extractPageImage } = require(path.join(MP, 'utils', 'pdfimage.js'));
+  const { extractPageImage } = require(path.join(MP, 'subpackages', 'omr', 'utils', 'pdfimage.js'));
   const { getSong } = require(path.join(MP, 'utils', 'songstore.js'));
   const { sha256Text } = require(path.join(MP, 'utils', 'sha256.js'));
   const { loadScoreDoc } = loadCoreModel();
@@ -572,7 +572,7 @@ test('T1-F05-02: Proofing correction updates MusicXML with <note id="omrK"> and 
   try {
     host.bootApp();
     host.stub.getFileSystemManager().writeFileSync('/wx-user/p2.png', p2Png.bytes);
-    const omr = host.loadPage('pages/omr/omr');
+    const omr = host.loadPage('subpackages/omr/omr/omr');
     omr.onLoad({ mode: 'staff', title: 'OMR Proofed' });
     await omr.decodeAndRecognizeStaffImage('/wx-user/p2.png');
 
@@ -589,7 +589,7 @@ test('T1-F05-02: Proofing correction updates MusicXML with <note id="omrK"> and 
 
     omr.handleConfirm();
     const nav = host.lastNav();
-    assert.ok(nav && nav.url.startsWith('/pages/mapping/mapping?id='));
+    assert.ok(nav && nav.url.startsWith('/subpackages/omr/mapping/mapping?id='));
     const songId = host.queryOf(nav.url).get('id');
     const saved = getSong(songId);
     assert.ok(saved && /<note id="omr\d+"/.test(saved.xml));
@@ -615,12 +615,13 @@ test('T1-F05-03: Mapping page suggests & confirms 4 distinct SATB lanes yielding
     host.bootApp();
     const model = songFromMusicXml(loadSatbMusicXml(), { source: 'musicxml', fallbackTitle: 'SATB' });
     putSong(model);
-    const mp = host.loadPage('pages/mapping/mapping');
+    const mp = host.loadPage('subpackages/omr/mapping/mapping');
     mp.onLoad({ id: model.id });
     assert.equal(mp.data.rows.length, 4);
     assert.equal(mp.data.canConfirm, true);
     mp.handleConfirm();
-    assert.ok(host.lastNav() && host.lastNav().url.startsWith('/pages/select/select'));
+    assert.deepEqual(host.lastNav(), { type: 'switchTab', url: '/pages/select/select' });
+    assert.equal(getApp().globalData.pendingSelectSongId, model.id);
 
     const saved = getSong(model.id);
     assert.ok(saved && saved.mapping);
@@ -672,7 +673,7 @@ test('T1-F05-04: Explicit NoteChoice resolves divisi/chord without silent highes
     host.bootApp();
     const model = songFromMusicXml(divisiXml, { source: 'musicxml', fallbackTitle: 'Divisi' });
     putSong(model);
-    const mp = host.loadPage('pages/mapping/mapping');
+    const mp = host.loadPage('subpackages/omr/mapping/mapping');
     mp.onLoad({ id: model.id });
 
     assert.equal(mp.data.canConfirm, false, 'Unresolved divisi must block confirm');
@@ -754,7 +755,7 @@ test('T2-F05-01: Divisi / 2-note chord in S lane without explicit NoteChoice blo
       confirmed: true,
       hasAmbiguity: false,
     });
-    const mp = host.loadPage('pages/mapping/mapping');
+    const mp = host.loadPage('subpackages/omr/mapping/mapping');
     mp.onLoad({ id: model.id });
     assert.equal(mp.data.omrBlocked, false);
     assert.equal(mp.data.canConfirm, false);
@@ -802,7 +803,7 @@ test('T2-F05-03: Unconfirmed unison (two roles share same lane without allowUnis
     const app = host.bootApp();
     const model = songFromMusicXml(loadSatbMusicXml(), { source: 'musicxml', fallbackTitle: 'Unison Guard' });
     putSong(model);
-    const mp = host.loadPage('pages/mapping/mapping');
+    const mp = host.loadPage('subpackages/omr/mapping/mapping');
     mp.onLoad({ id: model.id });
     mp.handleRowTap({ currentTarget: { dataset: { role: 'A' } } });
     assert.equal(mp.data.hasUnison, true);
@@ -836,7 +837,7 @@ test('T2-F05-04: [FAIL_UNTIL_M2] Unresolved OMR ambiguity blocks publication, ma
     });
 
     // mapping blocks confirm
-    const mp = host.loadPage('pages/mapping/mapping');
+    const mp = host.loadPage('subpackages/omr/mapping/mapping');
     mp.onLoad({ id: ambiguous.id });
     assert.equal(mp.data.omrBlocked, true);
     assert.equal(mp.data.canConfirm, false);
@@ -852,12 +853,12 @@ test('T2-F05-04: [FAIL_UNTIL_M2] Unresolved OMR ambiguity blocks publication, ma
     assert.equal(host.nav.length, 0, 'select.handleStart must block ambiguous song');
 
     // Direct scoreview & practice entry must also block ambiguous song
-    const sv = host.loadPage('pages/scoreview/scoreview');
+    const sv = host.loadPage('subpackages/score/workbench/workbench');
     sv.onLoad({ songId: ambiguous.id });
     assert.equal(sv.data.fallback, true, '[FAIL_UNTIL_M2] scoreview must block direct open of ambiguous SongRecord');
 
-    const pr = host.loadPage('pages/practice/practice');
-    pr.onLoad({ songId: ambiguous.id, role: 'S' });
+    const pr = host.loadPage('subpackages/score/workbench/workbench');
+    pr.onLoad({ mode: 'practice', songId: ambiguous.id, role: 'S' });
     assert.ok(!pr.plan, '[FAIL_UNTIL_M2] practice must block direct open of ambiguous SongRecord');
   } finally {
     host.cleanup();
@@ -869,7 +870,7 @@ test('T2-F05-05: Source XML edit changes revision and invalidates OMR/mapping/sc
   const omrstore = require(OMR_STORE_UTIL);
   const { songFromMusicXml, confirmMapping } = require(path.join(MP, 'utils', 'songmodel.js'));
   const { putSong } = require(path.join(MP, 'utils', 'songstore.js'));
-  const { buildScoreData } = require(path.join(MP, 'utils', 'scoredata.js'));
+  const { buildScoreData } = require(path.join(MP, 'subpackages', 'score', 'utils', 'scoredata.js'));
   const { buildImportedPlan } = require(path.join(MP, 'utils', 'songplan.js'));
 
   const host = createWxHost();
@@ -901,7 +902,7 @@ test('T2-F05-05: Source XML edit changes revision and invalidates OMR/mapping/sc
 
 test('T3-01: Scanned PDF -> page extraction -> offline OMR -> proofing -> MusicXML -> loadScoreDoc -> projectChoir', async () => {
   assertM2ModuleExists(OMR_SUBPKG_DIR, 'subpackages/omr directory');
-  assertM2ModuleExists(OMR_STAFF_UTIL, 'miniprogram/utils/omr-staff.js');
+  assertM2ModuleExists(OMR_STAFF_UTIL, 'miniprogram/subpackages/omr/utils/omr-staff.js');
   const { result, session } = await getScannedPage2Omr();
   assert.ok(result.xml && /<note id="omr\d+"/.test(result.xml));
   assert.ok(result.noteBoxes && result.noteBoxes.size > 0);
@@ -972,14 +973,14 @@ test('T3-06: Source XML edit -> revision sha256 change invalidates OMR provenanc
     assert.equal(omrstore.getOmr(m1.id, m2.revision).stale, true);
 
     putSong({ ...m2, id: m1.id, mapping: m1.mapping });
-    const sv = host.loadPage('pages/scoreview/scoreview');
+    const sv = host.loadPage('subpackages/score/workbench/workbench');
     sv.onLoad({ songId: m1.id });
     assert.equal(sv.data.fallback, true);
 
-    const pr = host.loadPage('pages/practice/practice');
-    pr.onLoad({ songId: m1.id, role: 'S' });
+    const pr = host.loadPage('subpackages/score/workbench/workbench');
+    pr.onLoad({ mode: 'practice', songId: m1.id, role: 'S' });
     assert.ok(!pr.plan, 'practice must not compile PerformancePlan for stale mapping');
-    assert.ok(host.lastNav() && host.lastNav().url.startsWith('/pages/mapping/mapping'));
+    assert.ok(host.lastNav() && host.lastNav().url.startsWith('/subpackages/omr/mapping/mapping'));
   } finally {
     host.cleanup();
   }
@@ -1055,24 +1056,24 @@ test('T3-10: [FAIL_UNTIL_M2] Unresolved ambiguity / unconfirmed mapping blocks B
     const unconfirmed = songFromMusicXml(loadSatbMusicXml(), { source: 'omr', fallbackTitle: 'Unconfirmed' });
     putSong(unconfirmed);
 
-    const sv1 = host.loadPage('pages/scoreview/scoreview');
+    const sv1 = host.loadPage('subpackages/score/workbench/workbench');
     sv1.onLoad({ songId: unconfirmed.id });
     assert.equal(sv1.data.fallback, true);
 
-    const pr1 = host.loadPage('pages/practice/practice');
-    pr1.onLoad({ songId: unconfirmed.id, role: 'S' });
-    assert.ok(host.lastNav() && host.lastNav().url.startsWith('/pages/mapping/mapping'));
+    const pr1 = host.loadPage('subpackages/score/workbench/workbench');
+    pr1.onLoad({ mode: 'practice', songId: unconfirmed.id, role: 'S' });
+    assert.ok(host.lastNav() && host.lastNav().url.startsWith('/subpackages/omr/mapping/mapping'));
 
     // Now test ambiguous confirmed song
     const amb = { ...confirmMapping(unconfirmed, makeConfirmatoryBindings(unconfirmed)), hasAmbiguity: true };
     putSong(amb);
     omrstore.putOmr({ songId: amb.id, revision: amb.revision, confirmed: false, hasAmbiguity: true });
 
-    const sv2 = host.loadPage('pages/scoreview/scoreview');
+    const sv2 = host.loadPage('subpackages/score/workbench/workbench');
     sv2.onLoad({ songId: amb.id });
     assert.equal(sv2.data.fallback, true, '[FAIL_UNTIL_M2] scoreview must block ambiguous score');
 
-    const { buildFullScoreSource } = require(path.join(MP, 'utils', 'scoredata.js'));
+    const { buildFullScoreSource } = require(path.join(MP, 'subpackages', 'score', 'utils', 'scoredata.js'));
     assert.throws(
       () => buildFullScoreSource(amb.id),
       (err) => err && (err.code === 'SCORE_AMBIGUITY_REQUIRED' || /ambiguity|mapping|歧义/i.test(err.message)),
@@ -1082,8 +1083,8 @@ test('T3-10: [FAIL_UNTIL_M2] Unresolved ambiguity / unconfirmed mapping blocks B
     const writtenPdfs = [...host.files.keys()].filter((k) => /\.pdf$/i.test(k));
     assert.deepEqual(writtenPdfs, [], 'Ambiguous score must write zero PDF files');
 
-    const pr2 = host.loadPage('pages/practice/practice');
-    pr2.onLoad({ songId: amb.id, role: 'S' });
+    const pr2 = host.loadPage('subpackages/score/workbench/workbench');
+    pr2.onLoad({ mode: 'practice', songId: amb.id, role: 'S' });
     assert.ok(!pr2.plan, '[FAIL_UNTIL_M2] practice must block ambiguous score');
   } finally {
     host.cleanup();
@@ -1113,12 +1114,12 @@ test('T3-13: Large SongRecord (> 900 KB STORAGE_LIMIT) uses file-backed songstor
     const reloaded = getSong(id);
     assert.ok(reloaded && reloaded.id === id && reloaded.xml === bigXml);
 
-    const sv = host.loadPage('pages/scoreview/scoreview');
+    const sv = host.loadPage('subpackages/score/workbench/workbench');
     sv.onLoad({ songId: id });
     assert.equal(sv.data.measureCount, 4);
 
-    const pr = host.loadPage('pages/practice/practice');
-    pr.onLoad({ songId: id, role: 'S' });
+    const pr = host.loadPage('subpackages/score/workbench/workbench');
+    pr.onLoad({ mode: 'practice', songId: id, role: 'S' });
     assert.ok(pr.plan && pr.plan.measures.length === 4);
 
     removeSong(id);

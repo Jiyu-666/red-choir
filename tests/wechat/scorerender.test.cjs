@@ -7,9 +7,9 @@ const assert = require('node:assert');
 const path = require('node:path');
 
 const MP = path.join(__dirname, '..', '..', 'miniprogram');
-const { layoutScore } = require(path.join(MP, 'utils', 'scorelayout.js'));
-const { buildScoreData } = require(path.join(MP, 'utils', 'scoredata.js'));
-const { renderSystem, renderVisible } = require(path.join(MP, 'utils', 'scorerender.js'));
+const { layoutScore } = require(path.join(MP, 'subpackages', 'score', 'utils', 'scorelayout.js'));
+const { buildScoreData } = require(path.join(MP, 'subpackages', 'score', 'utils', 'scoredata.js'));
+const { renderSystem, renderVisible } = require(path.join(MP, 'subpackages', 'score', 'utils', 'scorerender.js'));
 
 function fakeCtx() {
   const calls = [];
@@ -107,4 +107,50 @@ test('renderVisible：paddingScreens=0 时绘制范围不大于默认 ±1 屏', 
   const padded = renderVisible(fakeCtx().ctx, score, 0, 300, { width: 360 });
   const tight = renderVisible(fakeCtx().ctx, score, 0, 300, { width: 360, paddingScreens: 0 });
   assert.ok(tight.drawn <= padded.drawn);
+});
+
+const { renderVisibleFull, screenToScorePoint, pagePoint, findHitMeasureTarget, findHitNoteTarget } =
+  require('../../miniprogram/subpackages/score/utils/scorerender.js');
+
+test('renderVisibleFull culls systems and highlights at half a viewport of padding using display scale', () => {
+  const yPositions = [20, 30, 95, 130];
+  const targets = yPositions.map((yPt, measureIndex) => ({ xPt: 10, yPt, wPt: 15, hPt: 1, measureIndex }));
+  const root = yPositions.map((top) => ({ classes: new Set(['staff-system']), data: { top, bottom: top + 1 } }));
+  const core = { walkPageItem(items, matrix, visitor) {
+    for (const item of items) visitor.descendChildren(item, matrix);
+  } };
+  const layout = { pages: [{ widthPt: 100, heightPt: 200, pageNo: 1, root }], measureHitTargets: [targets] };
+  const { ctx, calls } = fakeCtx();
+  const options = { width: 100, zoomScale: 2, panX: 10, panY: 100, core,
+    loopRange: { enabled: true, startIndex: -1, endIndex: 4 } };
+  const result = renderVisibleFull(ctx, layout, 0, 100, options);
+  assert.equal(result.systemsDrawn, 2);
+  assert.equal(result.systemsSkipped, 2);
+  assert.deepStrictEqual(calls.find(({ m }) => m === 'translate').args, [-10, -100]);
+  assert.deepStrictEqual(calls.filter(({ m }) => m === 'fillRect').map(({ args }) => args), [[20, 60, 30, 2], [20, 190, 30, 2]]);
+});
+
+test('page, measure and note taps use the same inverse transform at portrait and landscape widths', () => {
+  const page = { widthPt: 400, heightPt: 1400 };
+  const note = { xPt: 118, yPt: 308, wPt: 4, hPt: 4 };
+  const measure = { xPt: 100, yPt: 290, wPt: 120, hPt: 80 };
+  const layout = { pages: [page], measureHitTargets: [[measure]], noteHitTargets: [[note]] };
+  const views = [
+    { viewportWidth: 360, pageMode: 'scroll' },
+    { viewportWidth: 800, pageMode: 'scroll', scrollTop: 350 },
+    { viewportWidth: 390, pageMode: 'scroll', scrollTop: 260, panX: 85, panY: 470, zoomScale: 2.5 },
+    { viewportWidth: 800, pageMode: 'paged', scrollTop: 400, panX: 65, panY: 620, zoomScale: 1.4 },
+    { viewportWidth: 390, pageMode: 'paged', scrollTop: 400 },
+  ];
+  for (const view of views) {
+    const scale = view.viewportWidth / page.widthPt * (view.zoomScale || 1);
+    const panX = view.panX || 0;
+    const panY = view.panY ?? (view.pageMode === 'scroll' ? view.scrollTop || 0 : 0);
+    const tap = { xPx: 120 * scale - panX, yPx: 310 * scale - panY };
+    const point = screenToScorePoint(tap.xPx, tap.yPx, { ...view, page });
+    assert.ok(Math.hypot(point.x - 120, point.y - 310) * scale < 4);
+    assert.equal(findHitMeasureTarget(layout, tap, view), measure);
+    assert.equal(findHitNoteTarget(layout, tap, { ...view, exactOnly: true }), note);
+    assert.equal(pagePoint(layout, { ...tap, xPx: -panX - 1 }, view), null);
+  }
 });

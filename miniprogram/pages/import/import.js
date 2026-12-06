@@ -2,10 +2,13 @@ const app = getApp();
 const { songFromMusicXml, confirmMapping } = require('../../utils/songmodel.js');
 const { getSong, putSong } = require('../../utils/songstore.js');
 const { unpackChoirProject } = require('../../vendor/performance.js');
-const { inspectPdfPages, extractPageImage } = require('../../utils/pdfimage.js');
+const { getSync, loadAsync } = require('../../utils/subpkg.js');
 const omrstore = require('../../utils/omrstore.js');
-const { mergePageText } = require('../../utils/omr-staff.js');
-const { isCloudOmrAvailable, runCloudPdfOmr } = require('../../utils/cloud-omr.js');
+const { mergePageText } = require('../../utils/i18n-fallback.js');
+const { isCloudOmrAvailable } = require('../../utils/cloud-config.js');
+
+const PDF_MODULE = ['subpackages/omr/utils/pdfimage.js'];
+const CLOUD_OMR_MODULE = ['subpackages/omr/utils/cloud-omr.js'];
 
 /** PDF 提取的护栏：避免大文件在手机上把内存打爆（超出只取前 N 张并提示）。 */
 const PDF_MAX_FILE_BYTES = 50 * 1024 * 1024;
@@ -42,10 +45,23 @@ Page({
             unsupported: typeof wx.chooseMessageFile !== 'function'
                 || typeof wx.getFileSystemManager !== 'function',
         });
+        this.applyPendingImportOptions();
         try { wx.setNavigationBarTitle({ title: (branding.importPage || {}).title || '导入谱子' }); } catch (err) { /* 忽略 */ }
     },
 
+    onShow() {
+        this.applyPendingImportOptions();
+    },
+
+    applyPendingImportOptions() {
+        const options = app.globalData.pendingImportOptions;
+        if (!options) return;
+        delete app.globalData.pendingImportOptions;
+        if (options.offline !== undefined) this.handleOfflineChange({ detail: { value: options.offline === '1' } });
+    },
+
     onUnload() {
+        this.unloaded = true;
         if (this.cloudJob) this.cloudJob.signal.aborted = true;
         this.cloudJob = null;
     },
@@ -111,8 +127,7 @@ Page({
     async readPdf(file) {
         this.setData({ cloudErrorDetail: '' });
         if (!this.data.cloudAvailable || this.data.offline || (file.size && file.size > PDF_MAX_FILE_BYTES)) {
-            this.readAndExtractPdf(file);
-            return;
+            return this.readAndExtractPdf(file);
         }
         const text = this.data.i18n;
         if (this.data.pdfKey) omrstore.clearPendingPdf(this.data.pdfKey);
@@ -125,6 +140,9 @@ Page({
             pdfPages: [], pdfKey: '', pdfTotalCount: 0, pdfTruncated: false,
         });
         try {
+            const { runCloudPdfOmr } = await loadAsync('cloud-omr',
+                () => require.async('../../subpackages/omr/utils/cloud-omr.js'), CLOUD_OMR_MODULE);
+            if (this.cloudJob !== job) return;
             const { model, mode, omrSidecar } = await runCloudPdfOmr({
                 filePath: file.path,
                 title: (file.name || '').replace(/\.pdf$/i, ''),
@@ -165,14 +183,14 @@ Page({
             this.setData({ busy: false, cloudBusy: false, stageText: '' });
             const id = encodeURIComponent(model.id);
             const isDraft = previouslyEdited ? previous.meta?.reviewStatus === 'draft' : !alreadyConfirmed;
-            wx.redirectTo({ url: '/pages/scoreview/scoreview?songId=' + id + (isDraft ? '&draft=1' : '') });
+            wx.redirectTo({ url: '/subpackages/score/workbench/workbench?mode=view&songId=' + id + (isDraft ? '&draft=1' : '') });
         } catch (err) {
             if (this.cloudJob !== job) return;
             if (typeof console !== 'undefined' && typeof console.warn === 'function') console.warn('[cloud-omr]', err);
             const message = err?.message || err?.errMsg || String(err || '');
             const cloudErrorDetail = [err?.code, message].filter(Boolean).join(': ').trim().slice(0, 160);
             this.setData({ cloudBusy: false, cloudNotice: text.cloudFallback, cloudErrorDetail });
-            this.readAndExtractPdf(file);
+            return this.readAndExtractPdf(file);
         } finally {
             if (this.cloudJob === job) this.cloudJob = null;
         }
@@ -202,7 +220,7 @@ Page({
             return;
         }
         this.setData({ busy: false, stageText: text.ok || '' });
-        wx.redirectTo({ url: '/pages/mapping/mapping?id=' + model.id });
+        wx.redirectTo({ url: '/subpackages/omr/mapping/mapping?id=' + model.id });
     },
 
     /**
@@ -216,6 +234,19 @@ Page({
             this.setData({ busy: false, stageText: '', errorText: text.pdfFileTooLarge || '' });
             return;
         }
+        const pdfModule = getSync('pdfimage', PDF_MODULE);
+        if (pdfModule) return this.extractPdf(file, pdfModule);
+        this.setData({ stageText: text.pdfExtracting || text.pdfParsing || '' });
+        return loadAsync('pdfimage', () => require.async('../../subpackages/omr/utils/pdfimage.js'), PDF_MODULE)
+            .then((pdfimage) => {
+                if (!this.unloaded) this.extractPdf(file, pdfimage);
+            }, (err) => {
+                if (!this.unloaded) this.setData({ busy: false, stageText: '', errorText: (text.pdfUnsupported || '') + '：' + (err.message || err) });
+            });
+    },
+
+    extractPdf(file, { inspectPdfPages }) {
+        const text = this.data.i18n || (this.data.branding && this.data.branding.importPage) || {};
         let rawBuf;
         try {
             rawBuf = wx.getFileSystemManager().readFileSync(file.path); // 不传 encoding：返回 ArrayBuffer
@@ -289,6 +320,7 @@ Page({
         if (!desc || !this.pdfBytes) return;
         let img;
         try {
+            const { extractPageImage } = getSync('pdfimage', PDF_MODULE);
             img = extractPageImage(this.pdfBytes, desc);
         } catch (err) {
             this.setData({ busy: false, stageText: '', errorText: (text.pdfUnsupported || '') + '：' + (err.message || err) });
@@ -312,7 +344,7 @@ Page({
         this.pdfPageDescs = null;
         this.setData({ busy: false, stageText: '', pdfPages: [], pdfTotalCount: 0, pdfKey: '', pdfTruncated: false });
         wx.redirectTo({
-            url: '/pages/omr/omr?imagePath=' + encodeURIComponent(filePath) + '&title=' + title,
+            url: '/subpackages/omr/omr/omr?imagePath=' + encodeURIComponent(filePath) + '&title=' + title,
         });
     },
 
@@ -330,7 +362,7 @@ Page({
         this.pdfPageDescs = null;
         this.setData({ busy: false, stageText: '', pdfPages: [], pdfTotalCount: 0, pdfKey: '', pdfTruncated: false });
         wx.redirectTo({
-            url: '/pages/omr/omr?mode=staff&pdfKey=' + pdfKey + '&title=' + title,
+            url: '/subpackages/omr/omr/omr?mode=staff&pdfKey=' + pdfKey + '&title=' + title,
         });
     },
 
@@ -375,10 +407,11 @@ Page({
             }
             if (confirmed) {
                 this.setData({ busy: false, stageText: text.okConfirmed || text.ok || '' });
-                wx.redirectTo({ url: '/pages/select/select?songId=' + stored.id });
+                app.globalData.pendingSelectSongId = stored.id;
+                wx.switchTab({ url: '/pages/select/select' });
             } else {
                 this.setData({ busy: false, stageText: text.ok || '' });
-                wx.redirectTo({ url: '/pages/mapping/mapping?id=' + model.id });
+                wx.redirectTo({ url: '/subpackages/omr/mapping/mapping?id=' + model.id });
             }
         }, (err) => {
             this.setData({ busy: false, stageText: '', errorText: (text.projectFailed || '') + '：' + (err.message || err) });

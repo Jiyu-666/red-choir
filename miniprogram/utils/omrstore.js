@@ -331,7 +331,28 @@ function cleanupPageTempImages(sessionId) {
   trackedTempFiles.delete(sid);
 }
 
+function reviewItemsOf(model, sidecar) {
+  const items = new Map();
+  const current = sidecar && (!sidecar.revision || sidecar.revision === model?.revision) &&
+    (!sidecar.songId || sidecar.songId === model?.id);
+  for (const list of [current && sidecar.ambiguities, model?.meta?.reviewItems]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (!item || typeof item.id !== 'string' || !item.id) continue;
+      const previous = items.get(item.id);
+      items.set(item.id, { ...previous, ...item, resolved: (item.resolved ?? previous?.resolved) === true });
+    }
+  }
+  return [...items.values()];
+}
+
+function unresolvedItemsOf(model, sidecar) {
+  return reviewItemsOf(model, sidecar).filter((item) => !item.resolved);
+}
+
 module.exports = {
+  reviewItemsOf,
+  unresolvedItemsOf,
   SPILL_LIMIT,
   cacheSourcePdf,
   removeSourcePdf: (path) => unlinkSafe(localPdfPath(path)),

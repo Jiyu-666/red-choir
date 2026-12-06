@@ -78,7 +78,8 @@ function createHost(pdfBuffer, fileName) {
 function loadPage(name) {
   let captured = null;
   global.Page = (config) => { captured = config; };
-  const file = path.join(MP, 'pages', name, name + '.js');
+  const route = name.includes('/') ? name : 'pages/' + name + '/' + name;
+  const file = path.join(MP, route + '.js');
   delete require.cache[require.resolve(file)];
   require(file);
   assert.ok(captured, name + ' 未调用 Page()');
@@ -97,7 +98,7 @@ test('单页扫描 PDF：提取 → 写临时文件 → 跳识谱页（带图与
   imp.handleChoose();
 
   assert.equal(imp.data.errorText, '', '不应报错：' + imp.data.errorText);
-  const url = host.nav.find((n) => n.type === 'redirect' && n.url.indexOf('/pages/omr/omr') === 0);
+  const url = host.nav.find((n) => n.type === 'redirect' && n.url.indexOf('/subpackages/omr/omr/omr') === 0);
   assert.ok(url, '必须跳转识谱页');
   const query = new URLSearchParams(url.url.slice(url.url.indexOf('?') + 1));
   const imagePath = query.get('imagePath');
@@ -173,7 +174,7 @@ test('超限 PDF 文件（>50MB）：读文件前拒绝', () => {
 
 test('识谱页：imagePath/title 参数进入后 onReady 自动开始解码', () => {
   const decoded = [];
-  const omr = loadPage('omr');
+  const omr = loadPage('subpackages/omr/omr/omr');
   omr.onLoad({
     imagePath: encodeURIComponent('/fake/user/pdf-page-1-0.jpg'),
     title: encodeURIComponent('赞美诗第8首'),
@@ -192,7 +193,7 @@ test('识谱页：imagePath/title 参数进入后 onReady 自动开始解码', (
 });
 
 test('识谱页：无参数打开（选曲页入口）行为不变', () => {
-  const omr = loadPage('omr');
+  const omr = loadPage('subpackages/omr/omr/omr');
   omr.onLoad();
   omr.onReady();
   assert.equal(omr.data.title, '识谱导入曲', '默认曲名不变');
@@ -211,7 +212,7 @@ test('多页扫描 PDF：点击全本五线谱识别跳转 mode=staff&pdfKey=...
   assert.ok(imp.data.pdfKey);
 
   imp.handlePdfFullStaffTap();
-  const url = host.nav.find((n) => n.type === 'redirect' && n.url.indexOf('/pages/omr/omr') === 0);
+  const url = host.nav.find((n) => n.type === 'redirect' && n.url.indexOf('/subpackages/omr/omr/omr') === 0);
   assert.ok(url, '必须跳转到五线谱识谱页');
   const query = new URLSearchParams(url.url.slice(url.url.indexOf('?') + 1));
   assert.equal(query.get('mode'), 'staff');

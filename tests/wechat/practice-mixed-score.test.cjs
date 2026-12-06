@@ -5,11 +5,11 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const { createWxHost } = require('./e2e/helpers/wx-runtime.cjs');
-const scoreLayout = require('../../miniprogram/utils/scorelayout.js');
-const { resolveCanvasTapPoint } = require('../../miniprogram/utils/scorebrowse.js');
+const scoreLayout = require('../../miniprogram/subpackages/score/utils/scorelayout.js');
+const { resolveCanvasTapPoint } = require('../../miniprogram/subpackages/score/utils/scorebrowse.js');
 
 function openPractice(host, query = {}) {
-  const page = host.loadPage('practice', { query });
+  const page = host.loadPage('subpackages/score/workbench/workbench', { query: { ...query, mode: 'practice' } });
   page.ready();
   return page;
 }
@@ -69,27 +69,22 @@ test('scoreview passes solfege, scope and piano visibility into practice', (t) =
   const host = createWxHost();
   t.after(() => host.cleanup());
   host.bootApp();
-  const score = host.loadPage('scoreview', { query: { songId: 'demo-jasmine-flower', role: 'T' } });
+  const score = host.loadPage('subpackages/score/workbench/workbench', { query: { songId: 'demo-jasmine-flower', role: 'T' } });
   t.after(() => score.unload());
   score.handleDisplayScopeToggle();
   score.handleSolfegeChange(event({ mode: 'fixed' }));
   score.handlePractice();
-  const query = Object.fromEntries(host.queryOf());
-  assert.equal(query.solfegeMode, 'fixed');
-  assert.equal(query.displayScope, 'single');
-  assert.equal(query.includePiano, '1');
+  assert.equal(score.data.mode, 'practice');
+  assert.equal(score.data.scoreViewMode, 'mixed');
+  assert.equal(score.data.solfegeMode, 'fixed');
+  assert.equal(score.data.displayScope, 'single');
+  assert.equal(score.data.includePiano, true);
+  assert.deepEqual(parts(score), ['choir-T', 'Pno']);
 
-  const practice = openPractice(host, query);
-  t.after(() => practice.unload());
-  assert.equal(practice.data.scoreViewMode, 'mixed');
-  assert.equal(practice.data.solfegeMode, 'fixed');
-  assert.equal(practice.data.displayScope, 'single');
-  assert.equal(practice.data.includePiano, true);
-  assert.deepEqual(parts(practice), ['choir-T', 'Pno']);
-
+  score.handleScore();
   score.handlePianoToggle();
   score.handlePractice();
-  assert.equal(host.queryOf().get('includePiano'), '0');
+  assert.equal(score.data.includePiano, false);
 });
 
 test('practice follows playback and loop jumps, drawing once per measure or scroll position', async (t) => {
@@ -225,14 +220,14 @@ test('canvas drag and scrub keep preview running while the user browses other me
   const page = openPractice(host, { displayScope: 'all', includePiano: '1' });
   try {
     await page.handlePreview();
-    const css = readFileSync(path.join(__dirname, '../../miniprogram/pages/practice/practice.wxss'), 'utf8');
+    const css = readFileSync(path.join(__dirname, '../../miniprogram/subpackages/score/workbench/workbench.wxss'), 'utf8');
     assert.doesNotMatch(css, /\.mixed-canvas\s*\{[^}]*pointer-events\s*:\s*none/);
 
     const draws = host.canvasCalls.length;
     const bottom = page.data.mixedMaxScrollTop;
     assert.ok(bottom > 8);
     page.handleMixedTouchStart({ touches: [{ clientX: 20, clientY: 320 }] });
-    page.handleMixedTouchMove({ touches: [{ clientX: 20, clientY: 316 }] });
+    page.handleMixedTouchMove({ touches: [{ clientX: 20, clientY: 317 }] });
     assert.equal(page.mixedScrollTop, 0);
     gestureTime += 20;
     page.handleMixedTouchMove({ touches: [{ clientX: 20, clientY: 40 }] });

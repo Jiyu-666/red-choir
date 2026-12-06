@@ -11,7 +11,7 @@ const {
   ATTACK, RELEASE, LEVEL, envelope, noteWindow, gainPoints,
   chooseSampleKey, playbackRateFor, requiredSampleKeys, pianoDuration,
 } = require(path.join(MP, 'utils', 'piano-schedule.js'));
-const { SAMPLE_KEYS, BASE64_OF, midiOf } = require(path.join(MP, 'utils', 'piano.js'));
+const { SAMPLE_KEYS, BASE64_OF, midiOf } = require(path.join(MP, 'subpackages', 'practice', 'utils', 'piano.js'));
 
 test('包络：5ms 起音、180ms 释音、最大不超 1', () => {
   assert.equal(ATTACK, 0.005);

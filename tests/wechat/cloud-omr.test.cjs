@@ -7,7 +7,7 @@ const { getDemoSongById } = require('../../miniprogram/data/songs.js');
 const { getSong } = require('../../miniprogram/utils/songstore.js');
 const {
   CLOUD_ENV_ID, isCloudOmrAvailable, runCloudPdfOmr, unpackCloudResult,
-} = require('../../miniprogram/utils/cloud-omr.js');
+} = require('../../miniprogram/subpackages/omr/utils/cloud-omr.js');
 const { createWxHost } = require('./e2e/helpers/wx-runtime.cjs');
 
 const demo = getDemoSongById('demo-satb-warmup');
@@ -352,7 +352,7 @@ test('import stores a cloud draft and redirects into score preview', async () =>
     const page = host.loadPage('pages/import/import.js', { autoLoad: true });
     await page.readPdf({ path: '/tmp/score.pdf', name: 'score.pdf' });
     const { url } = host.lastNav();
-    assert.match(url, /^\/pages\/scoreview\/scoreview\?songId=imp-/);
+    assert.match(url, /^\/subpackages\/score\/workbench\/workbench\?mode=view&songId=imp-/);
     assert.equal(host.queryOf(url).get('draft'), '1');
     assert.equal(getSong(host.queryOf(url).get('songId')).meta.reviewStatus, 'draft');
   } finally {

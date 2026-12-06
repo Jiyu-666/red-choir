@@ -81,7 +81,7 @@ function storeConfirmedSatbSong(xml, options) {
 
 function loadScorePdfModule() {
   const candidates = [
-    path.join(MP, 'utils', 'scorepdf.js'),
+    path.join(MP, 'subpackages', 'score', 'utils', 'scorepdf.js'),
     path.join(MP, 'subpackages', 'score', 'pdf.js'),
     path.join(MP, 'subpackages', 'score', 'scorepdf.js'),
   ];
@@ -91,7 +91,7 @@ function loadScorePdfModule() {
       return require(p);
     }
   }
-  assert.fail('[FAIL_UNTIL_M3] Offline PDF export module missing (expected miniprogram/utils/scorepdf.js)');
+  assert.fail('[FAIL_UNTIL_M3] Offline PDF export module missing (expected miniprogram/subpackages/score/utils/scorepdf.js)');
 }
 
 function resolveScoreViewMode(page) {
@@ -124,7 +124,7 @@ function toggleScoreViewMode(page, targetMode) {
 }
 
 function buildSourceForPdf(songId) {
-  const { buildFullScoreSource } = freshRequire('utils/scoredata.js');
+  const { buildFullScoreSource } = freshRequire('subpackages/score/utils/scoredata.js');
   return buildFullScoreSource(songId);
 }
 
@@ -257,7 +257,7 @@ test('T1-F06-01: scoredata & scoreview read full musical semantics from ScoreDoc
   try {
     host.bootApp();
     const model = storeConfirmedSatbSong(makeFullSemanticsXml(), { title: 'Full Semantics Test' });
-    const scoredata = freshRequire('utils/scoredata.js');
+    const scoredata = freshRequire('subpackages/score/utils/scoredata.js');
     assert.equal(typeof scoredata.buildFullScoreSource, 'function', '[FAIL_UNTIL_M3] scoredata.buildFullScoreSource missing');
 
     const full = scoredata.buildFullScoreSource(model.id);
@@ -278,7 +278,7 @@ test('T1-F06-01: scoredata & scoreview read full musical semantics from ScoreDoc
     assert.equal(chordsM1[0].lyrics[0].text, '春');
     assert.ok(song.parts[0].measures[1].elements.some((e) => e.kind === 'chord' && e.rest));
 
-    const page = host.loadPage('pages/scoreview/scoreview.js');
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
     page.onLoad({ songId: model.id });
     assert.equal(page.data.fallback, false);
     assert.ok(
@@ -294,7 +294,7 @@ test('T1-F06-02: scoreview toggles between Staff-only (staff) and Mixed (mixed) 
   const host = createWxHost({ windowWidth: 375, windowHeight: 700 });
   try {
     host.bootApp();
-    const page = host.loadPage('pages/scoreview/scoreview.js');
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
     page.onLoad({ songId: 'demo-satb-warmup' });
     assert.equal(page.data.fallback, false);
 
@@ -325,7 +325,7 @@ test('T1-F06-03: Staff-only and Mixed views draw SMuFL/vector clefs, key/time si
   try {
     host.bootApp();
     const model = storeConfirmedSatbSong(makeFullSemanticsXml(), { title: 'Canvas Semantics' });
-    const page = host.loadPage('pages/scoreview/scoreview.js');
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
     page.onLoad({ songId: model.id });
     assert.equal(page.data.fallback, false);
 
@@ -358,7 +358,7 @@ test('T1-F06-04: WXML text fallback renders non-blank score when canvas 2d is ab
   const host = createWxHost({ hasCanvas2d: false });
   try {
     host.bootApp();
-    const page = host.loadPage('pages/scoreview/scoreview.js');
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
     assert.doesNotThrow(() => page.onLoad({ songId: 'demo-satb-warmup' }));
     assert.ok(page.data.branding, 'branding must be set before fallback');
     assert.equal(page.data.fallback, true);
@@ -378,8 +378,8 @@ test('T1-F06-05: High-pitched and bass ledger-line notes render with accurate st
       ledgerLinesAbove,
       ledgerLinesBelow,
       layoutGroups,
-    } = freshRequire('utils/scorelayout.js');
-    const { renderSystem } = freshRequire('utils/scorerender.js');
+    } = freshRequire('subpackages/score/utils/scorelayout.js');
+    const { renderSystem } = freshRequire('subpackages/score/utils/scorerender.js');
 
     // Treble reference (refStep = 0 => E4 is step 0, F5 is step 8):
     // C6 (MIDI 84) = step 12 => 2 ledger lines above (A5=10, C6=12)
@@ -449,7 +449,7 @@ test('T2-F06-01: Score with octave clef (G 8vb) and bass clef (F 4) preserves so
   try {
     host.bootApp();
     const model = storeConfirmedSatbSong(makeFullSemanticsXml(), { title: 'Clef Semantics' });
-    const scoredata = freshRequire('utils/scoredata.js');
+    const scoredata = freshRequire('subpackages/score/utils/scoredata.js');
     const full = scoredata.buildFullScoreSource(model.id);
     const tClef = full.derivedDoc.songs[0].parts[2].measures[0].attrs.clefs[0];
     const bClef = full.derivedDoc.songs[0].parts[3].measures[0].attrs.clefs[0];
@@ -465,7 +465,7 @@ test('T2-F06-01: Score with octave clef (G 8vb) and bass clef (F 4) preserves so
     assert.equal(tPlan.notes[0].pitch, 66);
     assert.equal(bPlan.notes[0].pitch, 54);
 
-    const page = host.loadPage('pages/scoreview/scoreview.js');
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
     page.onLoad({ songId: model.id });
     assert.ok(
       resolveScoreViewMode(page) === 'staff' || resolveScoreViewMode(page) === 'mixed',
@@ -481,7 +481,7 @@ test('T2-F06-02: Score with key-signature change + mid-measure accidentals (#, b
   try {
     host.bootApp();
     const model = storeConfirmedSatbSong(makeRichSemanticsXml(), { title: 'Key & Accidentals' });
-    const scoredata = freshRequire('utils/scoredata.js');
+    const scoredata = freshRequire('subpackages/score/utils/scoredata.js');
     const full = scoredata.buildFullScoreSource(model.id);
     const sPart = full.derivedDoc.songs[0].parts[0];
     assert.equal(sPart.measures[0].attrs.key.fifths, 2);
@@ -497,7 +497,7 @@ test('T2-F06-02: Score with key-signature change + mid-measure accidentals (#, b
     assert.ok(accList.includes('double-sharp'));
     assert.ok(accList.includes('flat-flat'));
 
-    const page = host.loadPage('pages/scoreview/scoreview.js');
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
     page.onLoad({ songId: model.id });
     assert.ok(
       resolveScoreViewMode(page) === 'staff' || resolveScoreViewMode(page) === 'mixed',
@@ -513,7 +513,7 @@ test('T2-F06-03: Score with ties, slurs, dynamics (pp..ff), multi-verse lyrics, 
   try {
     host.bootApp();
     const model = storeConfirmedSatbSong(makeRichSemanticsXml(), { title: 'Rich Marks' });
-    const scoredata = freshRequire('utils/scoredata.js');
+    const scoredata = freshRequire('subpackages/score/utils/scoredata.js');
     const full = scoredata.buildFullScoreSource(model.id);
     const sPart = full.derivedDoc.songs[0].parts[0];
 
@@ -525,7 +525,7 @@ test('T2-F06-03: Score with ties, slurs, dynamics (pp..ff), multi-verse lyrics, 
     const m2Chords = sPart.measures[1].elements.filter((e) => e.kind === 'chord');
     assert.ok(m2Chords[2].notations && m2Chords[2].notations.fermata);
 
-    const page = host.loadPage('pages/scoreview/scoreview.js');
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
     page.onLoad({ songId: model.id });
     assert.ok(
       resolveScoreViewMode(page) === 'staff' || resolveScoreViewMode(page) === 'mixed',
@@ -545,7 +545,7 @@ test('T2-F06-04: Unconfirmed imported song opened in scoreview blocks cleanly', 
     const model = songFromMusicXml(loadSatbMusicXml(), { source: 'musicxml' });
     putSong(model);
 
-    const page = host.loadPage('pages/scoreview/scoreview.js');
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
     assert.doesNotThrow(() => page.onLoad({ songId: model.id }));
     assert.equal(page.data.fallback, true);
     assert.ok(page.data.notice.includes(branding.scorePage.pendingMapping));
@@ -559,7 +559,7 @@ test('T2-F06-05: Non-existent songId opened in scoreview shows unavailable notic
   const host = createWxHost({ hasCanvas2d: false });
   try {
     host.bootApp();
-    const page = host.loadPage('pages/scoreview/scoreview.js');
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
     assert.doesNotThrow(() => page.onLoad({ songId: 'imp-doesnotexist' }));
     assert.equal(page.data.fallback, true);
     assert.ok(page.data.notice.includes(branding.scorePage.scoreUnavailable));
@@ -576,7 +576,7 @@ test('T1-F07-01: Narrow 360px viewport reflows columns per system with violation
   const host = createWxHost({ windowWidth: 360, windowHeight: 640 });
   try {
     host.bootApp();
-    const page = host.loadPage('pages/scoreview/scoreview.js');
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
     page.onLoad({ songId: 'demo-satb-warmup' });
     assert.equal(page.data.viewportWidth, 360);
     assert.equal(page.data.violations, 0);
@@ -598,7 +598,7 @@ test('T1-F07-02: Font size step (+/-) performs full reflow without introducing o
   const host = createWxHost({ windowWidth: 360, windowHeight: 640 });
   try {
     host.bootApp();
-    const page = host.loadPage('pages/scoreview/scoreview.js');
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
     page.onLoad({ songId: 'demo-satb-warmup' });
     const heightBefore = page.data.contentHeight;
     const sysBefore = page.data.systemCount;
@@ -623,7 +623,7 @@ test('T1-F07-03: Long 59-measure score (雨后轻风有香.musicxml) paginates i
   try {
     host.bootApp();
     const model = storeConfirmedSatbSong(loadRainMusicXml(), { title: '雨后轻风有香' });
-    const page = host.loadPage('pages/scoreview/scoreview.js');
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
     page.onLoad({ songId: model.id });
 
     assert.equal(page.data.measureCount, 59);
@@ -649,10 +649,10 @@ test('T1-F07-04: Dense Chinese lyrics & bass ledger lines reflow with zero ink o
   try {
     host.bootApp();
     const model = storeConfirmedSatbSong(loadRainMusicXml(), { title: '雨后轻风有香' });
-    const scoredata = freshRequire('utils/scoredata.js');
+    const scoredata = freshRequire('subpackages/score/utils/scoredata.js');
     const full = scoredata.buildFullScoreSource(model.id);
 
-    const { layoutFullScoreWithCore, getScoreCoreSync } = freshRequire('utils/scorelayout.js');
+    const { layoutFullScoreWithCore, getScoreCoreSync } = freshRequire('subpackages/score/utils/scorelayout.js');
     const core = getScoreCoreSync();
     assert.ok(core, '[FAIL_UNTIL_M3] scorelayout.getScoreCoreSync() must load subpackages/score/layout.js');
     const laid = layoutFullScoreWithCore(core, full, {
@@ -664,7 +664,7 @@ test('T1-F07-04: Dense Chinese lyrics & bass ledger lines reflow with zero ink o
     assert.equal(laid.violations.length, 0, 'Full-semantics Mixed layout of 雨后轻风有香 must have 0 overlaps');
     assert.ok(laid.pageCount > 1, '59-measure score must span multiple pages at 360px width');
 
-    const page = host.loadPage('pages/scoreview/scoreview.js');
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
     page.onLoad({ songId: model.id });
     assert.equal(page.data.violations, 0);
     assert.ok(
@@ -681,7 +681,7 @@ test('T1-F07-05: visibleRange virtualizes long score to viewport +-1 screen on s
   try {
     host.bootApp();
     const model = storeConfirmedSatbSong(loadRainMusicXml(), { title: '雨后轻风有香' });
-    const page = host.loadPage('pages/scoreview/scoreview.js');
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
     page.onLoad({ songId: model.id });
     assert.equal(page.data.fallback, false);
     assert.ok(page.data.systemCount > 10);
@@ -690,7 +690,7 @@ test('T1-F07-05: visibleRange virtualizes long score to viewport +-1 screen on s
     page.handleScroll({ detail: { scrollTop: 800 } });
     assert.ok(host.canvasCalls.length > callsBefore);
 
-    const { renderVisibleFull } = freshRequire('utils/scorerender.js');
+    const { renderVisibleFull } = freshRequire('subpackages/score/utils/scorerender.js');
     if (page.fullLayout && typeof renderVisibleFull === 'function') {
       const m = String(page.data.visibleInfo || '').match(/·\s*(\d+)/);
       const drawn = m ? Number(m[1]) : 0;
@@ -711,7 +711,7 @@ test('T2-F07-01: Score layout uses the measured canvas width on narrow and stand
   const host240 = createWxHost({ windowWidth: 240, windowHeight: 500 });
   try {
     host240.bootApp();
-    const p240 = host240.loadPage('pages/scoreview/scoreview.js');
+    const p240 = host240.loadPage('subpackages/score/workbench/workbench.js');
     p240.onLoad({ songId: 'demo-satb-warmup' });
     assert.equal(p240.data.viewportWidth, 240);
     assert.equal(p240.data.violations, 0);
@@ -723,7 +723,7 @@ test('T2-F07-01: Score layout uses the measured canvas width on narrow and stand
   const host360 = createWxHost({ windowWidth: 360, windowHeight: 640 });
   try {
     host360.bootApp();
-    const p360 = host360.loadPage('pages/scoreview/scoreview.js');
+    const p360 = host360.loadPage('subpackages/score/workbench/workbench.js');
     p360.onLoad({ songId: 'demo-satb-warmup' });
     assert.equal(p360.data.viewportWidth, 360);
     assert.equal(p360.data.violations, 0);
@@ -736,7 +736,7 @@ test('T2-F07-02: Font size clamped at FONT_MIN (20) and FONT_MAX (48)', () => {
   const host = createWxHost({ windowWidth: 360, windowHeight: 640 });
   try {
     host.bootApp();
-    const page = host.loadPage('pages/scoreview/scoreview.js');
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
     page.onLoad({ songId: 'demo-satb-warmup' });
 
     for (let i = 0; i < 20; i++) page.handleFontStep({ currentTarget: { dataset: { delta: -4 } } });
@@ -752,7 +752,7 @@ test('T2-F07-02: Font size clamped at FONT_MIN (20) and FONT_MAX (48)', () => {
 });
 
 test('T2-F07-03: Extreme pitch range (C2 bass ledger lines + C6 high soprano + double beams + dots)', () => {
-  const { layoutGroups, layoutScore } = freshRequire('utils/scorelayout.js');
+  const { layoutGroups, layoutScore } = freshRequire('subpackages/score/utils/scorelayout.js');
   const normal = layoutGroups([
     { role: 'S', notes: [{ pitch: 72, digit: '1', startSeconds: 0 }] },
     { role: 'B', notes: [{ pitch: 48, digit: '1', startSeconds: 0 }] },
@@ -785,7 +785,7 @@ test('T2-F07-03: Extreme pitch range (C2 bass ledger lines + C6 high soprano + d
 });
 
 test('T2-F07-04: Adversarial checkOverlaps negative test (corrupted ink intervals)', () => {
-  const { checkOverlaps } = freshRequire('utils/scorelayout.js');
+  const { checkOverlaps } = freshRequire('subpackages/score/utils/scorelayout.js');
   const corrupted = [
     { role: 'S', top: 20, staffTop: 10, staffBottom: 40, jianpuTop: 35, jianpuBottom: 70, bottom: 60 },
     { role: 'A', top: 65, staffTop: 70, staffBottom: 100, jianpuTop: 110, jianpuBottom: 140, bottom: 140 },
@@ -802,7 +802,7 @@ test('T2-F07-05: Empty score (0 notes across all 4 roles) in layoutScore / score
   const host = createWxHost({ hasCanvas2d: false });
   try {
     host.bootApp();
-    const { layoutScore } = freshRequire('utils/scorelayout.js');
+    const { layoutScore } = freshRequire('subpackages/score/utils/scorelayout.js');
     const emptyLayout = layoutScore([
       { role: 'S', notes: [] },
       { role: 'A', notes: [] },
@@ -814,7 +814,7 @@ test('T2-F07-05: Empty score (0 notes across all 4 roles) in layoutScore / score
 
     const restXml = makeRestOnlyRoleXml('NONE');
     const model = storeConfirmedSatbSong(restXml, { title: 'All Rests' });
-    const page = host.loadPage('pages/scoreview/scoreview.js');
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
     page.onLoad({ songId: model.id });
     assert.equal(page.data.violations, 0);
     assert.ok(page.data.notice.includes(branding.scorePage.empty));
@@ -849,7 +849,7 @@ test('T1-F08-02: Exported PDF saves cleanly to wx.env.USER_DATA_PATH via FileSys
   const host = createWxHost({ throwOnNetwork: true, windowWidth: 360, windowHeight: 640 });
   try {
     host.bootApp();
-    const page = host.loadPage('pages/scoreview/scoreview.js');
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
     page.onLoad({ songId: 'demo-satb-warmup' });
     await triggerScorePdfExport(page);
 
@@ -951,7 +951,7 @@ test('T2-F08-01: PDF export blocked on unconfirmed mapping or missing ScoreDoc',
     const unconfirmed = songFromMusicXml(loadSatbMusicXml(), { source: 'musicxml' });
     putSong(unconfirmed);
 
-    const scoredata = freshRequire('utils/scoredata.js');
+    const scoredata = freshRequire('subpackages/score/utils/scoredata.js');
     assert.throws(
       () => scoredata.buildFullScoreSource(unconfirmed.id),
       (err) => err && err.code === 'SCORE_MAPPING_REQUIRED',
@@ -961,7 +961,7 @@ test('T2-F08-01: PDF export blocked on unconfirmed mapping or missing ScoreDoc',
       (err) => err && err.code === 'SCORE_NOT_FOUND',
     );
 
-    const page = host.loadPage('pages/scoreview/scoreview.js');
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
     page.onLoad({ songId: unconfirmed.id });
     const res = await triggerScorePdfExport(page);
     assert.equal(res, null);
@@ -1024,7 +1024,7 @@ test('T2-F08-04: PDF export handles FileSystemManager write failure (ENOSPC) gra
   const host = createWxHost({ failFsWriteError: 'ENOSPC', windowWidth: 360, windowHeight: 640 });
   try {
     host.bootApp();
-    const page = host.loadPage('pages/scoreview/scoreview.js');
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
     page.onLoad({ songId: 'demo-satb-warmup' });
     await triggerScorePdfExport(page);
 
@@ -1064,7 +1064,7 @@ test('T3-02: Confirmed ScoreDoc -> R3 dual view (staff & mixed) -> PDF export', 
   try {
     host.bootApp();
     const model = storeConfirmedSatbSong(makeFullSemanticsXml(), { title: 'Dual View Export' });
-    const page = host.loadPage('pages/scoreview/scoreview.js');
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
     page.onLoad({ songId: model.id });
 
     toggleScoreViewMode(page, 'staff');
@@ -1091,7 +1091,7 @@ test('T3-03: Narrow-screen (360px) reflow + font-size change + 59-measure pagina
   try {
     host.bootApp();
     const model = storeConfirmedSatbSong(loadRainMusicXml(), { title: '雨后轻风有香' });
-    const page = host.loadPage('pages/scoreview/scoreview.js');
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
     page.onLoad({ songId: model.id });
     assert.equal(page.data.viewportWidth, 360);
     assert.equal(page.data.violations, 0);
@@ -1123,7 +1123,7 @@ test('T3-12: Real 59-measure fixture (雨后轻风有香.musicxml) -> mapping ->
     putSong(rawModel);
 
     // Confirm through mapping page UI (2-part score: bind S/T -> P1, A/B -> P2, enable unison)
-    const mappingPage = host.loadPage('pages/mapping/mapping.js');
+    const mappingPage = host.loadPage('subpackages/omr/mapping/mapping.js');
     mappingPage.onLoad({ id: rawModel.id });
     host.setActionSheetTap(0);
     mappingPage.handleRowTap({ currentTarget: { dataset: { role: 'S' } } });
@@ -1135,7 +1135,7 @@ test('T3-12: Real 59-measure fixture (雨后轻风有香.musicxml) -> mapping ->
     assert.equal(mappingPage.data.canConfirm, true);
     mappingPage.handleConfirm();
 
-    const scorePage = host.loadPage('pages/scoreview/scoreview.js');
+    const scorePage = host.loadPage('subpackages/score/workbench/workbench.js');
     scorePage.onLoad({ songId: rawModel.id });
     assert.equal(scorePage.data.measureCount, 59);
     assert.equal(scorePage.data.viewportWidth, 360);

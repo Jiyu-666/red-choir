@@ -8,7 +8,7 @@ const path = require('node:path');
 
 const ROOT = path.join(__dirname, '..', '..');
 const MP = path.join(ROOT, 'miniprogram');
-const OMR_PAGE = path.join(MP, 'pages', 'omr', 'omr.js');
+const OMR_PAGE = path.join(MP, 'subpackages', 'omr', 'omr', 'omr.js');
 const branding = require(path.join(MP, 'config', 'branding.js'));
 const { loadScoreDoc } = require(path.join(MP, 'vendor', 'score.js'));
 
@@ -171,7 +171,7 @@ test('五线谱模式页面流程：存在歧义时拦截确认，补齐第 5 �
 
   page.onLoad({ mode: 'staff', pdfKey: pending.key, title: encodeURIComponent('合唱谱') });
   // 替换 decodePagePixels 结果通过 mock core 验证页面状态机
-  const origPdfImage = require(path.join(MP, 'utils', 'pdfimage.js'));
+  const origPdfImage = require(path.join(MP, 'subpackages', 'omr', 'utils', 'pdfimage.js'));
   const origDecode = origPdfImage.decodePagePixels;
   origPdfImage.decodePagePixels = () => ({ kind: 'raw', width: 10, height: 10, comps: 1, bpc: 8, data: new Uint8Array(100) });
   try {

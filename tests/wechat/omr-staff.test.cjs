@@ -217,7 +217,7 @@ test('Bug #1：rebuildSlots 与 restructureSystem 保留先前的速度/音符/�
 
 test('recognizeScannedPdf 支持按页取消（cancelled）', async () => {
   setupMockWx();
-  const omrStaff = require(path.join(MP, 'utils', 'omr-staff.js'));
+  const omrStaff = require(path.join(MP, 'subpackages', 'omr', 'utils', 'omr-staff.js'));
   const zlib = require('node:zlib');
   const raw = Buffer.from(zlib.deflateSync(Buffer.alloc(20 * 20, 255)));
   const makePage = (n) => Buffer.concat([
@@ -248,7 +248,7 @@ test('真实 11 页扫描版《身骑白马》纯离线识别 → 源框保留 �
     return;
   }
   setupMockWx();
-  const omrStaff = require(path.join(MP, 'utils', 'omr-staff.js'));
+  const omrStaff = require(path.join(MP, 'subpackages', 'omr', 'utils', 'omr-staff.js'));
   const omrstore = require(path.join(MP, 'utils', 'omrstore.js'));
   const { songFromMusicXml, confirmMapping } = require(path.join(MP, 'utils', 'songmodel.js'));
   const { suggestBindings } = require(path.join(MP, 'utils', 'mapping-suggest.js'));
@@ -381,7 +381,7 @@ test('真实 11 页扫描版《身骑白马》纯离线识别 → 源框保留 �
 });
 
 test('mergePageText 在 en_US 与 zh_CN 语言环境下正确切换兜底双语文案', () => {
-  const { mergePageText, FALLBACK_I18N } = require(path.join(MP, 'utils', 'omr-staff.js'));
+  const { mergePageText, FALLBACK_I18N } = require(path.join(MP, 'subpackages', 'omr', 'utils', 'omr-staff.js'));
   const prevWx = global.wx;
   try {
     global.wx = { getAppBaseInfo: () => ({ language: 'en_US' }) };

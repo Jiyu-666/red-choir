@@ -1,8 +1,9 @@
 {
   "permissions": {
-    "openapi": []
+    "openapi": ["security.msgSecCheck"]
   },
   "runtime": "Nodejs16.13",
   "memorySize": 3072,
-  "timeout": 60
+  "timeout": 60,
+  "triggers": [{ "name": "sweepExpired", "type": "timer", "config": "0 0 * * * * *" }]
 }

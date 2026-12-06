@@ -1,0 +1,6 @@
+<view class="container landing" wx:if="{{message}}">
+    <view class="card">
+        <view class="landing-message">{{message}}</view>
+        <button class="btn-primary" bindtap="handleLibrary">{{libraryButton}}</button>
+    </view>
+</view>

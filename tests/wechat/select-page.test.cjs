@@ -35,7 +35,7 @@ test('内置曲：打开混排总谱并带上曲目 id', () => {
   assert.equal(page.data.selectedSongId, 'demo-jasmine-flower');
   page.handleScore();
   assert.equal(urls.length, 1);
-  assert.equal(urls[0], '/pages/scoreview/scoreview?songId=demo-jasmine-flower');
+  assert.equal(urls[0], '/subpackages/score/workbench/workbench?mode=view&songId=demo-jasmine-flower');
 });
 
 test('导入曲未确认声部：先去映射页，不打开不完整的总谱', () => {
@@ -57,7 +57,7 @@ test('导入曲未确认声部：先去映射页，不打开不完整的总谱',
   page.handleSongTap({ currentTarget: { dataset: { id: model.id } } });
   page.handleScore();
   assert.equal(urls.length, 1);
-  assert.equal(urls[0], '/pages/mapping/mapping?id=' + model.id);
+  assert.equal(urls[0], '/subpackages/omr/mapping/mapping?id=' + model.id);
 });
 
 test('导入曲已确认声部：可直接打开混排总谱', () => {
@@ -77,5 +77,5 @@ test('导入曲已确认声部：可直接打开混排总谱', () => {
   assert.equal(page.data.importedSongs[0].pending, false);
   page.handleSongTap({ currentTarget: { dataset: { id: model.id } } });
   page.handleScore();
-  assert.equal(urls[0], '/pages/scoreview/scoreview?songId=' + model.id);
+  assert.equal(urls[0], '/subpackages/score/workbench/workbench?mode=view&songId=' + model.id);
 });

@@ -1,0 +1,76 @@
+<view class="container" wx:if="{{branding}}">
+  <text class="page-title">{{branding.result.title}}</text>
+
+  <view wx:if="{{hasResult}}">
+    <view class="card summary">
+      <text class="summary-title">{{songTitle}} · {{roleName}}</text>
+
+      <view class="score-hero" wx:if="{{showScore}}">
+        <text class="score-label">{{branding.result.overallScore}}</text>
+        <text class="score-number">{{scorePercent}} {{branding.result.scoreUnit}}</text>
+      </view>
+      <view class="score-banner" wx:else>
+        <text class="score-banner-text">{{scoreStatusText}}</text>
+      </view>
+
+      <view class="metric">
+        <text class="metric-label">{{branding.result.coverage}}</text>
+        <text class="metric-value">{{coveragePercent}}%</text>
+      </view>
+      <view class="metric" wx:if="{{showConclusion && accuracyPercent !== null}}">
+        <text class="metric-label">{{branding.result.accuracy}}</text>
+        <text class="metric-value accent">{{accuracyPercent}}%</text>
+      </view>
+
+      <view class="diag-box" wx:if="{{centsDiagnostic || octaveDiagnostic}}">
+        <text class="diag-text" wx:if="{{centsDiagnostic}}">{{centsDiagnostic}}</text>
+        <text class="diag-warn" wx:if="{{octaveDiagnostic}}">{{octaveDiagnostic}}</text>
+      </view>
+      <text class="text-muted" wx:if="{{rhythmEstimated && !calibratedHeadphone}}">{{branding.result.latencyNote}}</text>
+    </view>
+
+    <view class="card">
+      <text class="section-title">{{branding.result.problemMeasures}}</text>
+      <view class="problem-list" wx:if="{{problemOccurrences.length}}">
+        <view
+          class="problem-tag"
+          wx:for="{{problemOccurrences}}"
+          wx:key="key"
+          data-from="{{item.fromOccurrence}}"
+          data-to="{{item.toOccurrence}}"
+          bindtap="handleJumpOccurrence"
+        >
+          <text class="problem-label">{{item.label}}</text>
+          <text class="problem-hint">{{branding.result.jumpHint}}</text>
+        </view>
+      </view>
+      <text class="text-muted" wx:else>{{branding.result.noProblem}}</text>
+    </view>
+
+    <view class="card">
+      <text class="section-title">{{branding.result.historyTitle}}</text>
+      <text class="history-summary" wx:if="{{historyTrendText}}">{{historyTrendText}}</text>
+      <view class="history-chart" wx:if="{{historyBars.length}}">
+        <view class="history-col" wx:for="{{historyBars}}" wx:key="id">
+          <text class="bar-score">{{item.scorePercent}}</text>
+          <view class="bar-track">
+            <view class="bar-fill {{item.isLatest ? 'bar-latest' : ''}}" style="height: {{item.heightPercent}}%;"></view>
+          </view>
+          <text class="bar-label">{{item.dateText || item.label}}</text>
+        </view>
+      </view>
+      <text class="text-muted" wx:else>{{branding.result.historyEmpty}}</text>
+    </view>
+
+    <button class="btn-primary action-btn" bindtap="handleRetry">{{branding.result.retryButton}}</button>
+    <button wx:if="{{!calibratedHeadphone}}" class="btn-secondary action-btn" bindtap="handleCalibrate">{{branding.result.calibrateButton}}</button>
+    <button class="btn-secondary action-btn" bindtap="handleBack">{{branding.result.backButton}}</button>
+    <button class="btn-secondary action-btn" bindtap="handleGoAbout">{{branding.result.aboutButton}}</button>
+  </view>
+
+  <view class="card" wx:else>
+    <text class="text-muted">{{branding.result.noRecord}}</text>
+    <button class="btn-secondary action-btn" bindtap="handleBack">{{branding.result.backButton}}</button>
+    <button class="btn-secondary action-btn" bindtap="handleGoAbout">{{branding.result.aboutButton}}</button>
+  </view>
+</view>

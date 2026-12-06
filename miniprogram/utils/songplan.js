@@ -25,7 +25,6 @@ const {
   projectChoir,
   tempoEventsOfDoc,
   TempoClock,
-  midiPitch,
   jianpuShape,
   nominalQuarters,
   ROLES,
@@ -113,10 +112,12 @@ function pianoPartIdsOf(model, source = sourceDocOf(model)) {
     .filter((id) => !boundParts.has(id) && source.songs[0].parts.some((part) => part.id === id));
 }
 
-function buildAccompanimentPlan(model, speed = 1) {
+function buildAccompanimentPlan(model, speedOrOptions = 1) {
+  const { speed, semitoneTranspose, fromOccurrence, toOccurrence } = typeof speedOrOptions === 'number'
+    ? { speed: speedOrOptions } : speedOrOptions;
   const source = sourceDocOf(model);
   const pianoPartIds = pianoPartIdsOf(model, source);
-  return pianoPartIds.length ? compileAccompanimentPlan(source, model.revision, pianoPartIds, { speed }) : null;
+  return pianoPartIds.length ? compileAccompanimentPlan(source, model.revision, pianoPartIds, { speed, semitoneTranspose, fromOccurrence, toOccurrence }) : null;
 }
 
 /** 查询给定拍位（或默认 0 拍）下的有效 BPM。 */
@@ -193,6 +194,7 @@ function buildImportedPlan(model, role, speed, options) {
   const opts = options || {};
   const { source, derived } = derivedDocOf(model, opts);
   const compileOpts = { role, speed: speed || 1 };
+  if (opts.semitoneTranspose !== undefined) compileOpts.semitoneTranspose = opts.semitoneTranspose;
   if (opts.octave !== undefined) compileOpts.octave = opts.octave;
   if (opts.fromOccurrence !== undefined) compileOpts.fromOccurrence = opts.fromOccurrence;
   if (opts.toOccurrence !== undefined) compileOpts.toOccurrence = opts.toOccurrence;
@@ -202,7 +204,12 @@ function buildImportedPlan(model, role, speed, options) {
   const chords = chordIndex(fixed ? applySolfegeMode(derived, 'fixed') : derived, role);
 
   // plan.measures[].measure 是 0 起内部序号；视图统一为 1 起显示号（与内置示例曲一致）
-  const measures = plan.measures.map((m) => ({
+  const measures = plan.measures.map((m, index) => ({
+    occurrenceIndex: m.occurrenceIndex ?? index,
+    sourceMeasureId: m.sourceMeasureId ?? `m-${m.measure}`,
+    measureIndex0: m.measureIndex0 ?? m.measure,
+    measureNumber: m.measureNumber ?? String(m.measure + 1),
+    isPickup: Boolean(m.isPickup),
     measure: m.measure + 1,
     occurrence: m.occurrence,
     pass: m.pass,
@@ -222,8 +229,8 @@ function buildImportedPlan(model, role, speed, options) {
     const hit = n.elementId !== undefined ? chords.get(n.elementId) : null;
     if (hit) {
       // The projected lane is monophonic. Its written pitch may differ from the playback MIDI.
-      const target = fixed ? hit.chord.notes[0]
-        : hit.chord.notes.find((note) => note.pitch && midiPitch(note.pitch) === n.pitch);
+      const noteIndex = Number(String(n.noteId).split(':')[1]);
+      const target = hit.chord.notes[noteIndex] ?? hit.chord.notes[0];
       if (target && target.degree) {
         degree = target.degree;
         if (fixed && target.pitch && !degree.accidental) {
@@ -239,6 +246,18 @@ function buildImportedPlan(model, role, speed, options) {
     const measure = measures[measureIndex] ? measures[measureIndex].measure : 1;
     return {
       key: n.key,
+      elementId: n.elementId,
+      revision: n.revision,
+      occurrenceIndex: n.occurrenceIndex,
+      sourceMeasureId: n.sourceMeasureId,
+      measureIndex0: n.measureIndex0,
+      measureNumber: n.measureNumber,
+      noteId: n.noteId,
+      beat: n.beat,
+      partRole: n.partRole,
+      tieFromPrev: n.tieFromPrev,
+      tieToNext: n.tieToNext,
+      tiedSpans: n.tiedSpans,
       pitch: n.pitch,
       velocity: n.velocity,
       startBeat: n.startBeat,
@@ -271,6 +290,9 @@ function buildImportedPlan(model, role, speed, options) {
   // 不读 model.meta——旧版保存的 meta 可能带着错误速度（WX-01 缺陷 2）。
   return {
     role,
+    revision: plan.revision,
+    occurrencePrecise: plan.occurrencePrecise,
+    semitoneTranspose: plan.semitoneTranspose ?? (opts.semitoneTranspose ?? 0),
     speed: plan.speed,
     bpmDefault: plan.tempos.length ? plan.tempos[0].bpm : model.meta.bpmDefault,
     bpmAssumed: plan.assumedInitialTempo,

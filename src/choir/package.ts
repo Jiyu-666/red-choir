@@ -77,8 +77,10 @@ function record(value:unknown,keys:readonly string[]):asserts value is Record<st
 const finite=(v:unknown):v is number=>typeof v==="number"&&Number.isFinite(v);
 const integer=(v:unknown):v is number=>finite(v)&&Number.isSafeInteger(v)&&v>=0;
 function validatePlan(plan:PerformancePlan,role:ChoirRole,ids:Map<number,number>,pitches:Map<number,number>):void{
-  record(plan,["version","revision","role","speed","octave","durationBeats","durationSeconds","tempos","notes","anchors","measures","clicks","rests","assumedInitialTempo"]);
+  record(plan,["version","revision","role","speed","octave","durationBeats","durationSeconds","tempos","notes","anchors","measures","clicks","rests","assumedInitialTempo","semitoneTranspose","occurrencePrecise"]);
   if(plan.version!==1||plan.role!==role||plan.speed!==1||plan.octave!==0||typeof plan.revision!=="string"||typeof plan.assumedInitialTempo!=="boolean"||!finite(plan.durationBeats)||plan.durationBeats<=0||!finite(plan.durationSeconds)||plan.durationSeconds<=0)throw new Error("Invalid practice plan");
+  if (plan.semitoneTranspose !== undefined && plan.semitoneTranspose !== 0 ||
+      plan.occurrencePrecise !== undefined && typeof plan.occurrencePrecise !== "boolean") throw new Error("Invalid practice plan");
   const interval=(item:{startSeconds:number;endSeconds:number})=>{if(!finite(item.startSeconds)||!finite(item.endSeconds)||item.startSeconds<0||item.endSeconds<=item.startSeconds||item.endSeconds>plan.durationSeconds+1e-6)throw new Error("Invalid practice interval");};
   const id=(value:unknown):void=>{if(!integer(value)||!ids.has(value))throw new Error("Unknown practice note locator");};
   if(![plan.tempos,plan.notes,plan.anchors,plan.measures,plan.clicks,plan.rests].every(Array.isArray)||!plan.tempos.length||!plan.measures.length)throw new Error("Missing practice timeline");
@@ -87,10 +89,23 @@ function validatePlan(plan:PerformancePlan,role:ChoirRole,ids:Map<number,number>
   if(plan.tempos.some((t,i)=>i>0&&t.t<=plan.tempos[i-1].t))throw new Error("Unordered tempo map");
   const clock=new TempoClock(plan.tempos);
   if(Math.abs(clock.secondsAt(plan.durationBeats)-plan.durationSeconds)>1e-5)throw new Error("Practice timing disagrees with tempo map");
-  for(const n of plan.notes){record(n,["key","elementId","pitch","velocity","startBeat","endBeat","startSeconds","endSeconds"]);interval(n);id(n.elementId);if(typeof n.key!=="string"||n.key.length>256||!integer(n.pitch)||n.pitch>127||n.pitch!==pitches.get(n.elementId!)||!integer(n.velocity)||n.velocity<1||n.velocity>127||!finite(n.startBeat)||!finite(n.endBeat)||n.startBeat<0||n.endBeat<=n.startBeat||n.endBeat>plan.durationBeats+1e-6||Math.abs(clock.secondsAt(n.startBeat)-n.startSeconds)>1e-5||Math.abs(clock.secondsAt(n.endBeat)-n.endSeconds)>1e-5)throw new Error("Invalid practice note");}
+  for(const n of plan.notes){record(n,["key","elementId","pitch","velocity","startBeat","endBeat","startSeconds","endSeconds","revision","partRole","sourceMeasureId","occurrenceIndex","measureIndex0","measureNumber","noteId","beat","tieFromPrev","tieToNext","tiedSpans"]);interval(n);id(n.elementId);if(typeof n.key!=="string"||n.key.length>256||!integer(n.pitch)||n.pitch>127||n.pitch!==pitches.get(n.elementId!)||!integer(n.velocity)||n.velocity<1||n.velocity>127||!finite(n.startBeat)||!finite(n.endBeat)||n.startBeat<0||n.endBeat<=n.startBeat||n.endBeat>plan.durationBeats+1e-6||Math.abs(clock.secondsAt(n.startBeat)-n.startSeconds)>1e-5||Math.abs(clock.secondsAt(n.endBeat)-n.endSeconds)>1e-5)throw new Error("Invalid practice note");}
+  for (const n of plan.notes) {
+    if (n.tiedSpans === undefined) continue;
+    if (!Array.isArray(n.tiedSpans)) throw new Error("Invalid tied note spans");
+    for (const span of n.tiedSpans) {
+      record(span, ["sourceMeasureId","occurrenceIndex","measureIndex0","noteId","elementId","startBeat","endBeat"]);
+      if (typeof span.sourceMeasureId !== "string" || !integer(span.occurrenceIndex) ||
+          !integer(span.measureIndex0) || !integer(span.elementId) || typeof span.noteId !== "string" ||
+          !finite(span.startBeat) || !finite(span.endBeat) || span.startBeat < 0 ||
+          span.endBeat <= span.startBeat || span.endBeat > plan.durationBeats + 1e-6) {
+        throw new Error("Invalid tied note span");
+      }
+    }
+  }
   if(plan.notes.some((n,i)=>i>0&&n.startSeconds<plan.notes[i-1].endSeconds-1e-6))throw new Error("Polyphonic practice target");
   for(const a of plan.anchors){record(a,["elementId","pass","occurrence","seconds"]);id(a.elementId);if(!finite(a.seconds)||a.seconds<0||a.seconds>plan.durationSeconds||!integer(a.pass)||!integer(a.occurrence))throw new Error("Invalid practice anchor");}
-  for(const m of plan.measures){record(m,["measure","occurrence","pass","startBeat","endBeat","time","startSeconds","endSeconds","assumedTempo"]);interval(m);record(m.time,["beats","beatType"]);if(!integer(m.measure)||!integer(m.occurrence)||m.occurrence<1||!integer(m.pass)||!finite(m.startBeat)||!finite(m.endBeat)||m.startBeat<0||m.endBeat<=m.startBeat||m.endBeat>plan.durationBeats+1e-6||Math.abs(clock.secondsAt(m.startBeat)-m.startSeconds)>1e-5||Math.abs(clock.secondsAt(m.endBeat)-m.endSeconds)>1e-5||!integer(m.time.beats)||m.time.beats<1||!integer(m.time.beatType)||m.time.beatType<1||m.assumedTempo!==undefined&&typeof m.assumedTempo!=="boolean")throw new Error("Invalid practice measure");}
+  for(const m of plan.measures){record(m,["measure","occurrence","pass","startBeat","endBeat","time","startSeconds","endSeconds","assumedTempo","occurrenceIndex","sourceMeasureId","measureIndex0","measureNumber","isPickup"]);interval(m);record(m.time,["beats","beatType"]);if(!integer(m.measure)||!integer(m.occurrence)||m.occurrence<1||!integer(m.pass)||!finite(m.startBeat)||!finite(m.endBeat)||m.startBeat<0||m.endBeat<=m.startBeat||m.endBeat>plan.durationBeats+1e-6||Math.abs(clock.secondsAt(m.startBeat)-m.startSeconds)>1e-5||Math.abs(clock.secondsAt(m.endBeat)-m.endSeconds)>1e-5||!integer(m.time.beats)||m.time.beats<1||!integer(m.time.beatType)||m.time.beatType<1||m.assumedTempo!==undefined&&typeof m.assumedTempo!=="boolean")throw new Error("Invalid practice measure");}
   for(const c of plan.clicks){record(c,["seconds","down"]);if(!finite(c.seconds)||c.seconds<0||c.seconds>plan.durationSeconds||typeof c.down!=="boolean")throw new Error("Invalid practice click");}
   for(const r of plan.rests){record(r,["startSeconds","endSeconds"]);interval(r);}
   if(plan.measures[0].startSeconds!==0||Math.abs(plan.measures[plan.measures.length-1].endSeconds-plan.durationSeconds)>1e-6||plan.measures.some((m,i)=>i>0&&Math.abs(m.startSeconds-plan.measures[i-1].endSeconds)>1e-6))throw new Error("Invalid measure occurrences");
@@ -120,6 +135,27 @@ export async function readPracticePackage(bytes:Uint8Array):Promise<LoadedPracti
   if((data.defaults.fromOccurrence??0)>=data.plans.S.measures.length||(data.defaults.toOccurrence??0)>=data.plans.S.measures.length)throw new Error("Invalid default practice range");
   // Rebind runtime IDs by verified structural locators; never assume reparsing retains numeric IDs.
   const plans=structuredClone(data.plans);
-  for(const plan of Object.values(plans)){for(const n of plan.notes)n.elementId=ids.get(n.elementId!);for(const a of plan.anchors)a.elementId=ids.get(a.elementId!);}
+  for (const plan of Object.values(plans)) {
+    for (const n of plan.notes) {
+      const oldId = n.elementId!;
+      n.elementId = ids.get(oldId)!;
+      if (typeof n.noteId === "string" && n.noteId.startsWith(`${oldId}:`)) {
+        const previousNoteId = n.noteId;
+        n.noteId = `${n.elementId}:${previousNoteId.slice(String(oldId).length + 1)}`;
+        if (n.key.endsWith(`:${previousNoteId}`)) n.key = n.key.slice(0, -previousNoteId.length) + n.noteId;
+      }
+      for (const [spanIdx, span] of (n.tiedSpans ?? []).entries()) {
+        const oldSpanId = span.elementId;
+        const rebound = ids.get(oldSpanId) ?? (spanIdx === 0 ? n.elementId : undefined);
+        if (rebound !== undefined) {
+          span.elementId = rebound;
+          if (span.noteId.startsWith(`${oldSpanId}:`)) {
+            span.noteId = `${span.elementId}:${span.noteId.slice(String(oldSpanId).length + 1)}`;
+          }
+        }
+      }
+    }
+    for (const a of plan.anchors) a.elementId = ids.get(a.elementId!);
+  }
   return {package:data,doc,plans};
 }

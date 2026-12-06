@@ -27,6 +27,36 @@
     line-height: 1.7;
 }
 
+.status-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10rpx 0;
+    border-bottom: 1rpx solid #f3ebe6;
+}
+
+.status-label {
+    font-size: 28rpx;
+    color: #5d4a3f;
+}
+
+.status-value {
+    font-size: 28rpx;
+    font-weight: 600;
+}
+
+.status-ok {
+    color: #1e7e34;
+}
+
+.status-pending {
+    color: #8a7d74;
+}
+
+.calibration-btn {
+    margin-top: 20rpx;
+}
+
 .license-item {
     margin-bottom: 12rpx;
 }

@@ -12,7 +12,7 @@ const MP = path.join(ROOT, 'miniprogram');
 const {
   countInInfo, speedForBpm, clampBpm, effectiveBpmRange, clampPracticeBpm, ClickFeed,
   LOOKAHEAD_SECONDS, BPM_MIN, BPM_MAX, isCompound,
-} = require(path.join(MP, 'utils', 'metronome.js'));
+} = require(path.join(MP, 'subpackages', 'practice', 'utils', 'metronome.js'));
 const { getDemoSongById } = require(path.join(MP, 'data', 'songs.js'));
 const { songFromMusicXml, confirmMapping } = require(path.join(MP, 'utils', 'songmodel.js'));
 const { buildImportedPlan } = require(path.join(MP, 'utils', 'songplan.js'));

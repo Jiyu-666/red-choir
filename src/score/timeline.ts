@@ -75,6 +75,8 @@ export interface TimelineChord {
 }
 
 export interface TimelineMeasure {
+  readonly number?: string;
+  readonly implicit?: boolean;
   /** 和弦与其它条目混排；只取 `isTimelineChord` 为真的那些。 */
   readonly entries: readonly object[];
   /** 小节时值（末和弦的位置 + 时值）。**没有和弦时抛错**，与 `layout/input.ts::measureDuration` 同口径。 */
@@ -121,6 +123,16 @@ export function partGain(opts: PlayOptions | undefined, part: number): number {
   return Math.max(0, Math.min(1, v));
 }
 
+export interface TiedSpan {
+  sourceMeasureId: string;
+  occurrenceIndex: number;
+  measureIndex0: number;
+  noteId: string;
+  elementId: number;
+  startBeat: number;
+  endBeat: number;
+}
+
 export interface TimedNote {
   t0: number; // quarter-note units
   t1: number;
@@ -128,6 +140,15 @@ export interface TimedNote {
   part: number;
   velocity: number;
   chord: TimelineChord;
+  noteIndex?: number;
+  occurrenceIndex?: number;
+  measureIndex0?: number;
+  measureNumber?: string;
+  sourceMeasureId?: string;
+  beat?: number;
+  tieFromPrev?: boolean;
+  tieToNext?: boolean;
+  tiedSpans?: TiedSpan[];
   /** 这一遍唱的字（`lyricOfPass`）；一字多音的后几个音是 `-`（歌声合成软件的「延续上一字」） */
   lyric?: string;
 }
@@ -158,7 +179,7 @@ export interface Anchor {
 
 export interface Timeline {
   tempos: TempoPoint[];
-  occurrences: { measure: number; occurrence: number; pass: number; t0: number; t1: number; sourceFrom: number; sourceTo: number }[];
+  occurrences: { measure: number; measureNumber: string; isPickup: boolean; occurrence: number; pass: number; t0: number; t1: number; sourceFrom: number; sourceTo: number }[];
   notes: TimedNote[];
   anchors: Anchor[]; // melody (`PlaySource.lead`) sounding chords, ascending by t0 — for cursor
   /** 所有声部、所有 voice 的起音和弦（按 t0 升序，同刻主旋律在前、其余按声部序）。五线谱的竖直播放线跟它走：女高音休止、别的声部在唱也照走 */
@@ -298,7 +319,14 @@ export function buildTimeline(src: PlaySource, timingSource = src): Timeline {
       addTempo(pos, bpm);
       for (const tempo of sourceTempos) if (tempo.measure === mid && tempo.beat > startOffset && tempo.beat < sourceEnd) addTempo(pos + tempo.beat - startOffset, tempo.bpm);
       const occurrence = (seen.get(mid) ?? 0) + 1; seen.set(mid, occurrence);
-      occurrences.push({ measure: mid, occurrence, pass: range.pass, t0:pos, t1:pos+sourceEnd-startOffset, sourceFrom:startOffset, sourceTo:sourceEnd });
+      const occMeasure = leadMeasure(timingSource, mid) ?? src.parts.find(p => p.measures[mid])?.measures[mid];
+      const occTime = occMeasure?.time;
+      const occFull = occTime ? (occTime.beats * 4) / occTime.beatType : 0;
+      const measureNumber = occMeasure?.number ?? String(mid + 1);
+      const isPickup = Boolean(occMeasure?.implicit) || (mid === 0 && occTime !== undefined && sourceEnd < occFull - 1e-9);
+      const occurrenceIndex = occurrences.length;
+      const sourceMeasureId = `m-${mid}`;
+      occurrences.push({ measure: mid, measureNumber, isPickup, occurrence, pass: range.pass, t0:pos, t1:pos+sourceEnd-startOffset, sourceFrom:startOffset, sourceTo:sourceEnd });
       for (let pi = 0; pi < src.parts.length; pi++) {
         const m = src.parts[pi]!.measures[mid];
         if (!m) continue;
@@ -361,15 +389,26 @@ export function buildTimeline(src: PlaySource, timingSource = src): Timeline {
             const key = `${voicePitch}:${staff}`;
             let open = openTies.get(voicePitch);
             const prev = tiedAtBeat.get(nt);
+            const span = ent.id === undefined ? undefined : {
+              sourceMeasureId, occurrenceIndex, measureIndex0: mid, elementId: ent.id,
+              noteId: `${ent.id}:${k}`, startBeat: t0, endBeat: t1,
+            };
             if (nt.tieStart && !open) openTies.set(voicePitch, open = new Map());
             // 只接首尾相接的那个：反复跳转、中间隔了休止都照常起音
             if (prev) {
               prev.t1 = t1;
+              prev.tieToNext = true;
+              if (span) (prev.tiedSpans ??= []).push(span);
               lastByPitch.set(key, prev);
               if (nt.tieStart) open?.set(staff, prev);
               return;
             }
-            const tn: TimedNote = { t0, t1, pitch: nt.pitch, part: pi, velocity, chord: ent };
+            const tn: TimedNote = {
+              t0, t1, pitch: nt.pitch, part: pi, velocity, chord: ent,
+              noteIndex: k, occurrenceIndex, measureIndex0: mid, measureNumber, sourceMeasureId,
+              beat: cp - startOffset, tieFromPrev: nt.tieStop === true, tieToNext: false,
+              tiedSpans: span ? [span] : undefined,
+            };
             if (k === 0) {
               // 这一遍没字、紧接着同一遍里上一个有字（或也在拖腔）的音：一字多音，记 `-`。隔了休止、换了一遍都不算。
               // 起头的字带续记号的是谱上写明的；没写的，在弧里、或这一遍后面还有字才算（否则是这一遍的词唱完了，见 `looseDash`）

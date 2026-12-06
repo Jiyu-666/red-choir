@@ -49,6 +49,7 @@ function createHost(options) {
     chooseMedia: ({ success }) => success && success({ tempFiles: [{ tempFilePath: '/fake/score.png' }] }),
     navigateTo: ({ url }) => nav.push({ type: 'navigate', url }),
     redirectTo: ({ url }) => nav.push({ type: 'redirect', url }),
+    switchTab: ({ url }) => nav.push({ type: 'switchTab', url }),
     setNavigationBarTitle: ({ title }) => titles.push(title),
     getWindowInfo: () => ({ windowWidth: 360, windowHeight: 720, pixelRatio: 2 }),
     getSystemInfoSync: () => ({ brand: 'node', model: 'fake', system: 'test', SDKVersion: '0' }),
@@ -56,15 +57,17 @@ function createHost(options) {
     setClipboardData: () => {},
   };
   global.wx = new Proxy(stub, { get: (target, prop) => (prop in target ? target[prop] : undefined) });
-  global.getApp = () => ({ globalData: { branding, lastPractice: null } });
-  return { stub, storage, files, nav, titles };
+  const app = { globalData: { branding, lastPractice: null } };
+  global.getApp = () => app;
+  return { app, stub, storage, files, nav, titles };
 }
 
 /** 加载页面定义并模拟页面实例：setData 合并到 data，方法挂在原型链上。 */
 function loadPage(name) {
   let captured = null;
   global.Page = (config) => { captured = config; };
-  const file = path.join(MP, 'pages', name, name + '.js');
+  const route = name.includes('/') ? name : 'pages/' + name + '/' + name;
+  const file = path.join(MP, route + '.js');
   delete require.cache[require.resolve(file)];
   require(file);
   assert.ok(captured, name + ' 未调用 Page()');
@@ -90,19 +93,20 @@ function importAndGetMapping(host) {
   imp.onLoad();
   assert.equal(imp.data.unsupported, false, '宿主应提供 chooseMessageFile');
   imp.handleChoose();
-  const url = lastUrl(host.nav, 'redirect', '/pages/mapping/mapping');
+  const url = lastUrl(host.nav, 'redirect', '/subpackages/omr/mapping/mapping');
   assert.ok(url, '导入成功后应跳映射页');
   return { imp, id: queryOf(url).get('id') };
 }
 
 /** 映射页 → 确认 → 选曲页。 */
 function confirmMapping(host, id) {
-  const mp = loadPage('mapping');
+  const mp = loadPage('subpackages/omr/mapping/mapping');
   mp.onLoad({ id });
   assert.equal(mp.data.rows.length, 4);
   assert.equal(mp.data.canConfirm, true, '四声部结构应能自动给出完整建议');
   mp.handleConfirm();
-  assert.ok(lastUrl(host.nav, 'redirect', '/pages/select/select'), '确认后应回选曲页');
+  assert.equal(lastUrl(host.nav, 'switchTab', '/pages/select/select'), '/pages/select/select', '确认后应回选曲页');
+  assert.equal(host.app.globalData.pendingSelectSongId, id);
   return mp;
 }
 
@@ -111,15 +115,17 @@ function storedModel(host, id) {
   return raw && raw.model;
 }
 
-test('首页可直接选曲、导入或拍照识谱', () => {
+test('曲库为首个标签页，可进入导入标签和拍照识谱', () => {
   const host = createHost();
-  const home = loadPage('index');
-  home.onLoad();
-  home.handleStart();
-  home.handleImport();
-  home.handleOmr();
-  assert.deepEqual(host.nav.map(({ url }) => url), [
-    '/pages/select/select', '/pages/import/import', '/pages/omr/omr',
+  const appJson = require(path.join(MP, 'app.json'));
+  assert.equal(appJson.pages[0], 'pages/select/select');
+  const select = loadPage('select');
+  select.onLoad({});
+  select.handleImport();
+  select.handleOmr();
+  assert.deepEqual(host.nav, [
+    { type: 'switchTab', url: '/pages/import/import' },
+    { type: 'navigate', url: '/subpackages/omr/omr/omr' },
   ]);
 });
 
@@ -133,23 +139,23 @@ test('MusicXML 导入 → 映射 → 选曲 → 练唱 → 混排总谱：全链
   assert.ok(model.mapping.bindings.every((b) => b.confirmed === true));
 
   const select = loadPage('select');
-  select.onLoad(Object.fromEntries(queryOf(lastUrl(host.nav, 'redirect', '/pages/select/select'))));
+  select.onLoad({});
   select.onShow();
   assert.equal(select.data.importedSongs.length, 1);
   assert.equal(select.data.importedSongs[0].pending, false);
   assert.equal(select.data.selectedSongId, id, '确认映射后默认选中刚导入的谱');
   select.handlePartTap({ currentTarget: { dataset: { id: 'S' } } });
   select.handleStart();
-  assert.ok(lastUrl(host.nav, 'navigate', '/pages/practice/practice'));
+  assert.ok(lastUrl(host.nav, 'navigate', '/subpackages/score/workbench/workbench?mode=practice&'));
 
-  const practice = loadPage('practice');
-  practice.onLoad({ songId: id, role: 'S' });
+  const practice = loadPage('subpackages/score/workbench/workbench');
+  practice.onLoad({ mode: 'practice', songId: id, role: 'S' });
   assert.ok(practice.data.scoreRows.length > 0);
   assert.equal(practice.data.songTitle, 'Choir test');
   assert.equal(practice.plan.firstPitch, 72, 'C5 在网页端 C4=60 约定下为 72');
   assert.equal(practice.data.bpmAssumed, true, '无 tempo 谱面必须标出假定速度');
 
-  const scoredata = require(path.join(MP, 'utils', 'scoredata.js'));
+  const scoredata = require(path.join(MP, 'subpackages', 'score', 'utils', 'scoredata.js'));
   const data = scoredata.buildScoreData(id);
   assert.equal(data.roles.length, 4);
   assert.deepEqual(data.roles.map((r) => r.role), ['S', 'A', 'T', 'B']);
@@ -160,7 +166,7 @@ test('MusicXML 导入 → 映射 → 选曲 → 练唱 → 混排总谱：全链
   assert.ok(Math.abs(data.durationSeconds - practice.plan.durationSeconds) < 1e-9,
     '总谱与练唱页必须用同一份 PerformancePlan 时间线');
 
-  const score = loadPage('scoreview');
+  const score = loadPage('subpackages/score/workbench/workbench');
   score.onLoad({ songId: id, role: 'S' });
   assert.equal(score.data.violations, 0);
   assert.ok(score.data.columnCount > 0);
@@ -168,11 +174,13 @@ test('MusicXML 导入 → 映射 → 选曲 → 练唱 → 混排总谱：全链
   assert.equal(score.data.fallbackSystems[0].rows.length, 4, '文本谱面必须有四组');
   score.handleRoleChange({ detail: { value: '1' } });
   score.handlePractice();
-  const fromScore = Object.fromEntries(queryOf(lastUrl(host.nav, 'navigate', '/pages/practice/practice')));
-  assert.deepEqual(fromScore, { songId: id, role: 'A', solfegeMode: 'movable', displayScope: 'all', includePiano: '0' });
-  const alto = loadPage('practice');
-  alto.onLoad(fromScore);
-  assert.equal(alto.plan.firstPitch, 69, '从总谱进入时跟唱选择的女低音');
+  assert.equal(score.data.mode, 'practice');
+  assert.equal(score.data.songId, id);
+  assert.equal(score.role, 'A');
+  assert.equal(score.data.solfegeMode, 'movable');
+  assert.equal(score.data.displayScope, 'all');
+  assert.equal(score.data.includePiano, false);
+  assert.equal(score.plan.firstPitch, 69, '从总谱进入时跟唱选择的女低音');
 
   // 全链路所有页面都必须先落地 branding（首版白屏缺陷的回归点）
   for (const [name, page] of [['import', imp], ['mapping', mp], ['select', select],
@@ -194,16 +202,16 @@ test('未确认声部的导入曲：选曲/练唱/总谱都先去映射页，且
   assert.equal(select.data.importedSongs[0].pending, true);
   select.handleSongTap({ currentTarget: { dataset: { id: model.id } } });
   select.handleStart();
-  assert.ok(lastUrl(host.nav, 'navigate', '/pages/mapping/mapping'));
+  assert.ok(lastUrl(host.nav, 'navigate', '/subpackages/omr/mapping/mapping'));
   select.handleScore();
-  assert.equal(host.nav.filter((n) => n.url.indexOf('/pages/mapping/') === 0).length, 2);
+  assert.equal(host.nav.filter((n) => n.url.indexOf('/subpackages/omr/mapping/') === 0).length, 2);
 
-  const practice = loadPage('practice');
-  practice.onLoad({ songId: model.id, role: 'S' });
-  assert.ok(lastUrl(host.nav, 'redirect', '/pages/mapping/mapping'));
+  const practice = loadPage('subpackages/score/workbench/workbench');
+  practice.onLoad({ mode: 'practice', songId: model.id, role: 'S' });
+  assert.ok(lastUrl(host.nav, 'redirect', '/subpackages/omr/mapping/mapping'));
   assert.ok(practice.data.branding, '跳转前的渲染数据也必须落地，不能留下空白帧');
 
-  const score = loadPage('scoreview');
+  const score = loadPage('subpackages/score/workbench/workbench');
   score.onLoad({ songId: model.id });
   assert.ok(score.data.notice.indexOf(branding.scorePage.pendingMapping) >= 0);
   assert.equal(score.data.fallbackSystems.length, 0);
@@ -221,7 +229,7 @@ test('导入 .mxl 明确拒绝，不落库、不跳转', () => {
 
 test('识谱产物（三声部整小节休止）也能走完映射、练唱与总谱', () => {
   const host = createHost();
-  const { buildMusicXml } = require(path.join(MP, 'utils', 'omr.js'));
+  const { buildMusicXml } = require(path.join(MP, 'subpackages', 'omr', 'utils', 'omr.js'));
   const { songFromMusicXml } = require(path.join(MP, 'utils', 'songmodel.js'));
   const { putSong } = require(path.join(MP, 'utils', 'songstore.js'));
   const cells = [1, 2, 3, 5].map((digit, i) => ({
@@ -233,7 +241,7 @@ test('识谱产物（三声部整小节休止）也能走完映射、练唱与�
 
   const mp = confirmMapping(host, model.id);
   assert.equal(mp.data.errorText, '');
-  const scoredata = require(path.join(MP, 'utils', 'scoredata.js'));
+  const scoredata = require(path.join(MP, 'subpackages', 'score', 'utils', 'scoredata.js'));
   const data = scoredata.buildScoreData(model.id);
   assert.equal(data.roles.find((r) => r.role === 'T').notes.length, 4);
   for (const role of ['S', 'A', 'B']) {
@@ -241,16 +249,16 @@ test('识谱产物（三声部整小节休止）也能走完映射、练唱与�
       role + ' 在本谱只有休止，不应凭空补旋律');
   }
 
-  const practice = loadPage('practice');
-  practice.onLoad({ songId: model.id, role: 'T' });
+  const practice = loadPage('subpackages/score/workbench/workbench');
+  practice.onLoad({ mode: 'practice', songId: model.id, role: 'T' });
   assert.ok(practice.data.scoreRows.length > 0);
-  const empty = loadPage('practice');
-  empty.onLoad({ songId: model.id, role: 'S' });
+  const empty = loadPage('subpackages/score/workbench/workbench');
+  empty.onLoad({ mode: 'practice', songId: model.id, role: 'S' });
   assert.equal(empty.data.scoreRows.length, 0);
   assert.ok(empty.data.branding, '空声部也不能白屏');
   assert.ok(empty.data.notice.length > 0, '纯休止声部必须给出可见提示');
 
-  const score = loadPage('scoreview');
+  const score = loadPage('subpackages/score/workbench/workbench');
   score.onLoad({ songId: model.id, role: 'T' });
   assert.equal(score.data.violations, 0);
   assert.equal(score.data.fallbackSystems[0].rows.length, 4);
@@ -259,7 +267,7 @@ test('识谱产物（三声部整小节休止）也能走完映射、练唱与�
 test('齐唱需二次确认：未勾选禁止确认，勾选后 bindings 带 allowUnison', () => {
   const host = createHost();
   const { id } = importAndGetMapping(host);
-  const mp = loadPage('mapping');
+  const mp = loadPage('subpackages/omr/mapping/mapping');
   mp.onLoad({ id });
   const rows = mp.data.rows.map((r) => ({ ...r }));
   rows[1].lane = rows[0].lane; // A 与 S 共用同一来源
@@ -284,15 +292,15 @@ test('BPM 改动后练唱与总谱数据层同源；设置冻结后不可再改'
   const host = createHost();
   const { id } = importAndGetMapping(host);
   confirmMapping(host, id);
-  const practice = loadPage('practice');
-  practice.onLoad({ songId: id, role: 'S' });
+  const practice = loadPage('subpackages/score/workbench/workbench');
+  practice.onLoad({ mode: 'practice', songId: id, role: 'S' });
   const before = practice.plan.durationSeconds;
   practice.handleBpmStep({ currentTarget: { dataset: { delta: 10 } } });
   assert.equal(practice.bpm, 100);
   assert.ok(practice.plan.durationSeconds < before, '提速后总时长必须缩短');
   assert.equal(practice.plan.tempos[0].bpm, 100, '有效 BPM 必须与用户设置一致');
 
-  const scoredata = require(path.join(MP, 'utils', 'scoredata.js'));
+  const scoredata = require(path.join(MP, 'subpackages', 'score', 'utils', 'scoredata.js'));
   const speed = practice.bpm / practice.bpmDefault;
   const data = scoredata.buildScoreData(id, { speed });
   assert.ok(Math.abs(data.durationSeconds - practice.plan.durationSeconds) < 1e-9);
@@ -312,17 +320,15 @@ test('重复导入同一份谱：索引不重复、模型被覆盖', () => {
   assert.equal([...host.storage.keys()].filter((k) => k.indexOf('song:') === 0).length, 1);
 });
 
-test('所有业务页无参数 onLoad 均不抛异常、渲染数据落地（工具页单独检查）', () => {
+test('所有注册页面无参数 onLoad 均不抛异常，渲染数据落地', () => {
   createHost();
-  for (const name of ['index', 'select', 'import', 'mapping', 'omr', 'practice',
-    'result', 'about', 'scoreview']) {
-    const page = loadPage(name);
-    assert.doesNotThrow(() => page.onLoad({}), name + '.onLoad 抛异常');
-    const displayText = name === 'index' ? page.data.text : page.data.branding;
-    assert.ok(displayText, name + ' 的界面文案未落地');
+  const { pages, subpackages } = require(path.join(MP, 'app.json'));
+  const routes = [...pages, ...subpackages.flatMap(({ root, pages }) => pages.map((page) => root + '/' + page))];
+  for (const route of routes) {
+    const page = loadPage(route);
+    assert.doesNotThrow(() => page.onLoad({}), route + '.onLoad 抛异常');
+    assert.ok(page.data.branding, route + ' 的界面文案未落地');
   }
-  const spike = loadPage('spike');
-  assert.doesNotThrow(() => spike.onLoad(), 'spike 探测页在无能力宿主也必须可打开');
 });
 
 test('换分配后保存重读：练唱计划与总谱跟随新映射，无效映射不放行（WX-01 缺陷 1）', () => {
@@ -330,17 +336,17 @@ test('换分配后保存重读：练唱计划与总谱跟随新映射，无效�
   const { imp, id } = importAndGetMapping(host);
   confirmMapping(host, id); // 自动建议：S→S、A→A、T→T、B→B
 
-  const practiceFirst = loadPage('practice');
-  practiceFirst.onLoad({ songId: id, role: 'S' });
+  const practiceFirst = loadPage('subpackages/score/workbench/workbench');
+  practiceFirst.onLoad({ mode: 'practice', songId: id, role: 'S' });
   assert.equal(practiceFirst.plan.firstPitch, 72, '原分配女高唱 C5=72');
 
-  const scoredata = require(path.join(MP, 'utils', 'scoredata.js'));
+  const scoredata = require(path.join(MP, 'subpackages', 'score', 'utils', 'scoredata.js'));
   const dataFirst = scoredata.buildScoreData(id);
   assert.equal(dataFirst.roles.find((r) => r.role === 'S').notes[0].pitch, 72);
   assert.equal(dataFirst.roles.find((r) => r.role === 'A').notes[0].pitch, 69);
 
   // 重开映射页，走真实页面交互仅互换 S/A 来源（ActionSheet 选对应 lane）
-  const mp = loadPage('mapping');
+  const mp = loadPage('subpackages/omr/mapping/mapping');
   mp.onLoad({ id });
   const pickLane = (partId) => {
     host.stub.showActionSheet = ({ success }) => success && success({
@@ -359,8 +365,8 @@ test('换分配后保存重读：练唱计划与总谱跟随新映射，无效�
   assert.equal(swapped.revision, practiceFirst.model.revision, 'XML 未变，revision 不变');
 
   // 重新读取（真实 storage 路径）生成新练唱计划与总谱
-  const practiceSecond = loadPage('practice');
-  practiceSecond.onLoad({ songId: id, role: 'S' });
+  const practiceSecond = loadPage('subpackages/score/workbench/workbench');
+  practiceSecond.onLoad({ mode: 'practice', songId: id, role: 'S' });
   assert.equal(practiceSecond.plan.firstPitch, 69, '换分配后女高应唱 A4=69');
 
   const dataSecond = scoredata.buildScoreData(id);
@@ -399,28 +405,31 @@ test('.dolcechoir 合唱工程导入：已确认映射直接进选曲练唱，�
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
   assert.equal(imp.data.errorText, '', '工程解包不应报错：' + imp.data.errorText);
-  const url = lastUrl(host.nav, 'redirect', '/pages/select/select');
-  assert.ok(url,
-    '已确认映射的工程应直接进选曲，不再走映射页');
+  const url = lastUrl(host.nav, 'switchTab', '/pages/select/select');
+  assert.equal(url, '/pages/select/select', '已确认映射的工程应直接进选曲，不再走映射页');
+  const selectedId = host.app.globalData.pendingSelectSongId;
+  assert.match(selectedId, /^imp-/);
 
   // 选曲页：导入曲不显示「待确认」
   const select = loadPage('select');
-  select.onLoad(Object.fromEntries(queryOf(url)));
+  select.onLoad({});
   select.onShow();
   assert.equal(select.data.importedSongs.length, 1);
   assert.equal(select.data.importedSongs[0].pending, false, '工程自带映射，pending 应为 false');
+  assert.equal(select.data.selectedSongId, selectedId);
+  assert.equal(host.app.globalData.pendingSelectSongId, undefined);
 
   // 练唱页直接可用：计划音高与工程映射一致（satb 恒等映射，女高 C5=72）
   const id = select.data.importedSongs[0].id;
   assert.equal(select.data.selectedSongId, id, '打开合唱工程后默认选中工程里的谱');
-  const practice = loadPage('practice');
-  practice.onLoad({ songId: id, role: 'S' });
+  const practice = loadPage('subpackages/score/workbench/workbench');
+  practice.onLoad({ mode: 'practice', songId: id, role: 'S' });
   assert.ok(practice.data.scoreRows.length > 0);
   assert.equal(practice.plan.firstPitch, 72);
   assert.equal(practice.model.source, 'dolcechoir');
 
   // 总谱路径同样直接可用
-  const scoredata = require(path.join(MP, 'utils', 'scoredata.js'));
+  const scoredata = require(path.join(MP, 'subpackages', 'score', 'utils', 'scoredata.js'));
   const data = scoredata.buildScoreData(id);
   assert.equal(data.roles.length, 4);
   assert.equal(data.roles.find((r) => r.role === 'A').notes[0].pitch, 69);
@@ -447,7 +456,7 @@ test('.dolcechoir 未确认工程：解包成功但必须仍走声部映射页',
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
   assert.equal(imp.data.errorText, '');
-  assert.ok(lastUrl(host.nav, 'redirect', '/pages/mapping/mapping'),
+  assert.ok(lastUrl(host.nav, 'redirect', '/subpackages/omr/mapping/mapping'),
     '未确认工程必须去映射页确认，不得静默练错声部');
 });
 
@@ -464,20 +473,16 @@ test('.dolcechoir 损坏文件：如实报错，不落库、不跳转', async ()
   assert.equal([...host.storage.keys()].filter((k) => k.indexOf('song:') === 0).length, 0, '失败不落库');
 });
 
-test('app.json 不声明无效 scope.record 权限，spike 优先使用新设备/基础信息接口', () => {
-  const appJson = JSON.parse(fs.readFileSync(path.join(MP, 'app.json'), 'utf8'));
-  assert.equal(appJson.permission && appJson.permission['scope.record'], undefined,
-    'scope.record 不属于 app.json.permission 合法键');
-
+test('app.json 不声明无效 scope.record 权限，谱面优先使用 getWindowInfo', () => {
+  const appJson = require(path.join(MP, 'app.json'));
+  assert.equal(appJson.permission?.['scope.record'], undefined);
   const host = createHost();
   let deprecatedCalled = false;
   host.stub.getSystemInfoSync = () => { deprecatedCalled = true; return {}; };
-  host.stub.getDeviceInfo = () => ({ brand: 'Apple', model: 'iPhone', system: 'iOS 18' });
-  host.stub.getAppBaseInfo = () => ({ SDKVersion: '3.18.0' });
-  const spike = loadPage('spike');
-  spike.onLoad();
-  assert.equal(deprecatedCalled, false, '有新接口时不得触发废弃的 getSystemInfoSync');
-  assert.match(spike.data.device, /Apple.*iPhone.*iOS 18.*3\.18\.0/);
+  const score = loadPage('subpackages/score/workbench/workbench');
+  score.onLoad({ songId: 'demo-satb-warmup' });
+  assert.equal(deprecatedCalled, false);
+  assert.ok(score.data.viewportWidth > 0);
 });
 
 test('app.js 在 wx.getAppBaseInfo 返回 undefined / null 时不崩溃并回退中文，en_US 时切换英文', () => {
@@ -492,7 +497,7 @@ test('app.js 在 wx.getAppBaseInfo 返回 undefined / null 时不崩溃并回退
       delete require.cache[require.resolve(appFile)];
       require(appFile);
       assert.ok(captured && captured.globalData && captured.globalData.branding);
-      assert.equal(captured.globalData.branding.home.startButton, branding.home.startButton);
+      assert.equal(captured.globalData.branding.select.startPractice, branding.select.startPractice);
     }
 
     let enCaptured = null;
@@ -500,7 +505,7 @@ test('app.js 在 wx.getAppBaseInfo 返回 undefined / null 时不崩溃并回退
     global.wx = { getAppBaseInfo: () => ({ language: 'en_US' }) };
     delete require.cache[require.resolve(appFile)];
     require(appFile);
-    assert.equal(enCaptured.globalData.branding.home.startButton, branding.en.home.startButton);
+    assert.equal(enCaptured.globalData.branding.select.startPractice, branding.en.select.startPractice);
   } finally {
     delete require.cache[require.resolve(appFile)];
     global.wx = prevWx;

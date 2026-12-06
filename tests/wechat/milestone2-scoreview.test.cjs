@@ -5,11 +5,11 @@ const assert = require('node:assert/strict');
 const { inflateSync } = require('node:zlib');
 const { createWxHost } = require('./e2e/helpers/wx-runtime.cjs');
 const { getDemoSongById } = require('../../miniprogram/data/songs.js');
-const { buildScoreData, buildFullScoreSource } = require('../../miniprogram/utils/scoredata.js');
-const { findHitNoteTarget } = require('../../miniprogram/utils/scorerender.js');
-const { exportScorePdf, getPdfLibSync } = require('../../miniprogram/utils/scorepdf.js');
+const { buildScoreData, buildFullScoreSource } = require('../../miniprogram/subpackages/score/utils/scoredata.js');
+const { findHitNoteTarget } = require('../../miniprogram/subpackages/score/utils/scorerender.js');
+const { exportScorePdf, getPdfLibSync } = require('../../miniprogram/subpackages/score/utils/scorepdf.js');
 const { chooseSampleKey, playbackRateFor } = require('../../miniprogram/utils/piano-schedule.js');
-const { SAMPLE_KEYS } = require('../../miniprogram/utils/piano.js');
+const { SAMPLE_KEYS } = require('../../miniprogram/subpackages/practice/utils/piano.js');
 const { songFromMusicXml, confirmMapping } = require('../../miniprogram/utils/songmodel.js');
 const { putSong } = require('../../miniprogram/utils/songstore.js');
 
@@ -19,7 +19,7 @@ const setMode = (page, mode) => page.handleSolfegeChange({ currentTarget: { data
 
 function openScore(host, query = {}) {
   host.bootApp();
-  return host.loadPage('pages/scoreview/scoreview.js', { query: { songId, role: 'S', ...query } });
+  return host.loadPage('subpackages/score/workbench/workbench.js', { query: { songId, role: 'S', ...query } });
 }
 
 function saveDMajorFixture() {
@@ -304,7 +304,7 @@ test('draft still blocks PDF export, open and share after changing solfege and f
     const demo = getDemoSongById(songId);
     const draft = { ...demo, id: 'imp-milestone2-draft', meta: { ...demo.meta, reviewStatus: 'draft' } };
     putSong(draft);
-    const page = host.loadPage('pages/scoreview/scoreview.js', { query: { songId: draft.id } });
+    const page = host.loadPage('subpackages/score/workbench/workbench.js', { query: { songId: draft.id } });
     setMode(page, 'fixed');
     page.handleDisplayScopeToggle();
     page.handlePianoToggle();
@@ -370,7 +370,7 @@ test('export rechecks stored draft and every view option immediately before writ
       host.bootApp();
       const song = { ...getDemoSongById(songId), id: 'imp-milestone2-export-race' };
       putSong(song);
-      const page = host.loadPage('pages/scoreview/scoreview.js', { query: { songId: song.id } });
+      const page = host.loadPage('subpackages/score/workbench/workbench.js', { query: { songId: song.id } });
       assert.equal(page.data.isDraft, false);
       const fs = host.stub.getFileSystemManager();
       const mkdir = fs.mkdirSync;
@@ -437,7 +437,7 @@ test('text fallback and exported PDF follow the same piano visibility toggle', a
     const page = openScore(host);
     assert.equal(page.data.fallback, true);
     const xml = require('node:fs').readFileSync(require('node:path').join(__dirname,
-      '../../miniprogram/pages/scoreview/scoreview.wxml'), 'utf8');
+      '../../miniprogram/subpackages/score/workbench/workbench.wxml'), 'utf8');
     assert.match(xml, /<scroll-view class="fallback-scroll"[^>]*>\s*<view[^>]*wx:if="\{\{hasPiano && showPiano\}\}"[^>]*>\{\{ui.fallbackPiano\}\}<\/view>/);
     assert.ok(page.data.ui.fallbackPiano);
     for (const show of [true, false]) {
@@ -459,17 +459,19 @@ test('sample start failure immediately disconnects the source and both gain node
     const disconnected = [];
     const error = new Error('start failed');
     const source = { connect() {}, disconnect() { disconnected.push('source'); }, start() { throw error; } };
-    const gains = ['amplitude', 'fade'].map((name) => ({
+    const gains = ['amplitude', 'master', 'fade'].map((name) => ({
       gain: { setValueAtTime() {} }, connect() {}, disconnect() { disconnected.push(name); },
     }));
     host.stub.createWebAudioContext = () => ({
       destination: {}, createBufferSource: () => source, createGain: () => gains.shift(),
     });
-    const { createAudioEngine } = require('../../miniprogram/utils/audio.js');
+    const { createAudioEngine } = require('../../miniprogram/subpackages/practice/utils/audio.js');
     const engine = createAudioEngine();
-    assert.throws(() => engine.scheduleBuffer({}, { at: 0, duration: 1, fadeOnStop: true }), (caught) => caught === error);
-    assert.deepEqual(disconnected, ['source', 'amplitude', 'fade']);
-    assert.equal(source.onended, null);
+    try {
+      assert.throws(() => engine.scheduleBuffer({}, { at: 0, duration: 1, fadeOnStop: true }), (caught) => caught === error);
+      assert.deepEqual(disconnected, ['source', 'amplitude', 'fade']);
+      assert.equal(source.onended, null);
+    } finally { engine.close(); }
   } finally {
     host.cleanup();
   }
@@ -499,7 +501,7 @@ test('Canvas keeps scaled jianpu below 6 px aligned with its note target', () =>
   try {
     const page = openScore(host);
     const core = require('../../miniprogram/subpackages/score/layout.js');
-    const { renderPageToCanvas } = require('../../miniprogram/utils/scorerender.js');
+    const { renderPageToCanvas } = require('../../miniprogram/subpackages/score/utils/scorerender.js');
     const layout = page.fullLayout;
     const laid = layout.pages[0];
     const system = laid.root.children.find((item) => item.classes.has('staff-system')

@@ -89,24 +89,19 @@ function midiToHz(midi) {
 // F09: Score-to-practice handoff & same-source sync (Tier 1 & Tier 2)
 // ============================================================================
 
-test('T1-F09-01: scoreview -> practice carries songId, confirmed role, and bpm', () => {
+test('T1-F09-01: switching to workbench practice preserves songId, confirmed role, and tempo', () => {
   const host = createWxHost({ windowWidth: 360, windowHeight: 640 });
   try {
     host.bootApp();
-    const scorePage = host.loadPage('pages/scoreview/scoreview.js');
+    const scorePage = host.loadPage('subpackages/score/workbench/workbench.js');
     scorePage.onLoad({ songId: 'demo-satb-warmup', role: 'A', bpm: '108' });
     scorePage.handlePractice();
 
-    const nav = host.lastNav();
-    assert.ok(nav && nav.type === 'navigate', 'handlePractice must navigate to practice');
-    assert.ok(nav.url.startsWith('/pages/practice/practice'), `Unexpected target: ${nav.url}`);
-    const q = host.queryOf(nav.url);
-    assert.equal(q.get('songId'), 'demo-satb-warmup');
-    assert.equal(q.get('role'), 'A');
-    assert.ok(
-      q.has('bpm') && Number(q.get('bpm')) > 0,
-      `[FAIL_UNTIL_M4] scoreview -> practice navigation must carry bpm query param, got ${nav.url}`,
-    );
+    assert.equal(scorePage.data.mode, 'practice');
+    assert.equal(scorePage.data.songId, 'demo-satb-warmup');
+    assert.equal(scorePage.role, 'A');
+    assert.equal(scorePage.data.bpm, 108);
+    assert.deepEqual(host.nav, []);
   } finally {
     host.cleanup();
   }
@@ -116,39 +111,23 @@ test('T1-F09-02: practice -> scoreview -> return to practice preserves songId, r
   const host = createWxHost({ windowWidth: 360, windowHeight: 640 });
   try {
     host.bootApp();
-    const p1 = host.loadPage('pages/practice/practice.js');
-    p1.onLoad({ role: 'A' });
+    const p1 = host.loadPage('subpackages/score/workbench/workbench.js');
+    p1.onLoad({ mode: 'practice', role: 'A' });
     p1.handleBpmInput({ detail: { value: '108' } });
     assert.equal(p1.data.bpm, 108);
 
     p1.handleScore();
-    const toScore = host.lastNav();
-    assert.ok(toScore && toScore.url.startsWith('/pages/scoreview/scoreview'));
-    const qs = host.queryOf(toScore.url);
-    assert.equal(qs.get('songId'), 'demo-jasmine-flower');
-    assert.equal(qs.get('role'), 'A');
-    assert.equal(qs.get('bpm'), '108');
+    assert.equal(p1.data.mode, 'view');
+    assert.equal(p1.data.songId, 'demo-jasmine-flower');
+    assert.equal(p1.highlightRole, 'A');
+    assert.equal(p1.bpm, 108);
 
-    // Open scoreview with those params (including direct open with fromPractice omitted)
-    const sv = host.loadPage('pages/scoreview/scoreview.js');
-    sv.onLoad({ songId: qs.get('songId'), role: qs.get('role'), bpm: qs.get('bpm') });
-    sv.handlePractice();
-
-    const toPractice = host.lastNav();
-    assert.ok(toPractice && toPractice.url.startsWith('/pages/practice/practice'));
-    const qp = host.queryOf(toPractice.url);
-    assert.equal(qp.get('songId'), 'demo-jasmine-flower');
-    assert.equal(qp.get('role'), 'A');
-    assert.equal(
-      qp.get('bpm'),
-      '108',
-      `[FAIL_UNTIL_M4] Returning from scoreview to practice must preserve bpm=108, got ${toPractice.url}`,
-    );
-
-    const p2 = host.loadPage('pages/practice/practice.js');
-    p2.onLoad({ songId: qp.get('songId'), role: qp.get('role'), bpm: qp.get('bpm') });
-    assert.equal(p2.role, 'A');
-    assert.equal(p2.data.bpm, 108);
+    p1.handlePractice();
+    assert.equal(p1.data.mode, 'practice');
+    assert.equal(p1.data.songId, 'demo-jasmine-flower');
+    assert.equal(p1.role, 'A');
+    assert.equal(p1.data.bpm, 108);
+    assert.deepEqual(host.nav, []);
   } finally {
     host.cleanup();
   }
@@ -158,12 +137,12 @@ test('T1-F09-03: scoreview and practice consume identical PerformancePlan pitche
   const host = createWxHost({ windowWidth: 360, windowHeight: 640 });
   try {
     host.bootApp();
-    const scoredata = freshRequire('utils/scoredata.js');
+    const scoredata = freshRequire('subpackages/score/utils/scoredata.js');
     const scoreViewData = scoredata.buildScoreData('demo-satb-warmup', { speed: 1 });
 
     for (const role of ['S', 'A', 'T', 'B']) {
-      const p = host.loadPage('pages/practice/practice.js');
-      p.onLoad({ songId: 'demo-satb-warmup', role });
+      const p = host.loadPage('subpackages/score/workbench/workbench.js');
+      p.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role });
       const svRole = scoreViewData.roles.find((r) => r.role === role);
       assert.ok(svRole, `Missing role ${role} in scoredata`);
       assert.ok(Math.abs(scoreViewData.durationSeconds - p.plan.durationSeconds) < 1e-9);
@@ -184,8 +163,8 @@ test('T1-F09-04: Practice cue pitch, piano accompaniment, metronome, and cursor 
   try {
     host.bootApp();
     const model = storeConfirmedSatbSong(loadDemoMusicXml(), { title: 'Demo Sync' });
-    const page = host.loadPage('pages/practice/practice.js');
-    page.onLoad({ songId: model.id, role: 'S' });
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
+    page.onLoad({ mode: 'practice', songId: model.id, role: 'S' });
     page.toggleMetronome();
     page.togglePiano();
     assert.equal(page.data.metronomeOn, true);
@@ -272,21 +251,24 @@ test('T1-F09-05: Confirmed .dolcechoir ZIP imports directly into select -> pract
     await new Promise((r) => setTimeout(r, 30));
 
     const nav = host.lastNav();
-    assert.ok(nav && nav.url.startsWith('/pages/select/select?songId='), `Expected direct select redirect, got ${nav && nav.url}`);
-    const songId = host.queryOf(nav.url).get('songId');
+    assert.deepEqual(nav, { type: 'switchTab', url: '/pages/select/select' });
+    const songId = getApp().globalData.pendingSelectSongId;
+    assert.match(songId, /^imp-/);
 
     const selectPage = host.loadPage('pages/select/select.js');
-    selectPage.onLoad({ songId });
+    selectPage.onLoad({});
     selectPage.show();
+    assert.equal(selectPage.data.selectedSongId, songId);
+    assert.equal(getApp().globalData.pendingSelectSongId, undefined);
     const entry = selectPage.data.importedSongs.find((s) => s.id === songId);
     assert.ok(entry && entry.pending === false, 'Confirmed .dolcechoir must not be pending');
 
-    const sv = host.loadPage('pages/scoreview/scoreview.js');
+    const sv = host.loadPage('subpackages/score/workbench/workbench.js');
     sv.onLoad({ songId, role: 'S' });
     assert.equal(sv.data.fallback, false);
 
-    const pr = host.loadPage('pages/practice/practice.js');
-    pr.onLoad({ songId, role: 'S' });
+    const pr = host.loadPage('subpackages/score/workbench/workbench.js');
+    pr.onLoad({ mode: 'practice', songId, role: 'S' });
     assert.equal(pr.data.phase, 'ready');
     assert.equal(pr.plan.notes[0].pitch, 72);
   } finally {
@@ -299,8 +281,8 @@ test('T2-F09-01: Practice entered with rest-only role shows emptyRole notice wit
   try {
     host.bootApp();
     const model = storeConfirmedSatbSong(makeRestOnlyRoleXml('T'), { title: 'Tenor Solo' });
-    const page = host.loadPage('pages/practice/practice.js');
-    assert.doesNotThrow(() => page.onLoad({ songId: model.id, role: 'S' }));
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
+    assert.doesNotThrow(() => page.onLoad({ mode: 'practice', songId: model.id, role: 'S' }));
     assert.ok(page.data.branding);
     assert.equal(page.data.scoreRows.length, 0);
     assert.ok(page.data.notice.includes(branding.practice.emptyRole));
@@ -318,11 +300,11 @@ test('T2-F09-02: Practice entered with unconfirmed songId redirects to mapping',
     const model = songFromMusicXml(loadSatbMusicXml(), { source: 'musicxml' });
     putSong(model);
 
-    const page = host.loadPage('pages/practice/practice.js');
-    page.onLoad({ songId: model.id, role: 'S' });
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
+    page.onLoad({ mode: 'practice', songId: model.id, role: 'S' });
     assert.ok(page.data.branding);
     const nav = host.lastNav();
-    assert.ok(nav && nav.type === 'redirect' && nav.url.startsWith('/pages/mapping/mapping?id='));
+    assert.ok(nav && nav.type === 'redirect' && nav.url.startsWith('/subpackages/omr/mapping/mapping?id='));
   } finally {
     host.cleanup();
   }
@@ -333,8 +315,8 @@ test('T2-F09-03: scoreview excludes rest-only roles from practiceParts picker', 
   try {
     host.bootApp();
     const model = storeConfirmedSatbSong(makeRestOnlyRoleXml('T'), { title: 'Tenor Only' });
-    const page = host.loadPage('pages/scoreview/scoreview.js');
-    page.onLoad({ songId: model.id });
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
+    page.onLoad({ mode: 'view', songId: model.id });
     assert.deepEqual(page.data.practiceParts.map((p) => p.role), ['T']);
   } finally {
     host.cleanup();
@@ -345,12 +327,12 @@ test('T2-F09-04: Invalid/unknown role query param in scoreview or practice handl
   const host = createWxHost({ hasCanvas2d: false });
   try {
     host.bootApp();
-    const pr = host.loadPage('pages/practice/practice.js');
-    assert.doesNotThrow(() => pr.onLoad({ songId: 'demo-satb-warmup', role: 'X' }));
+    const pr = host.loadPage('subpackages/score/workbench/workbench.js');
+    assert.doesNotThrow(() => pr.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'X' }));
     assert.equal(pr.data.phase, 'unsupported');
     assert.ok(/声部|invalid/i.test(pr.data.notice));
 
-    const sv = host.loadPage('pages/scoreview/scoreview.js');
+    const sv = host.loadPage('subpackages/score/workbench/workbench.js');
     assert.doesNotThrow(() => sv.onLoad({ songId: 'demo-satb-warmup', role: 'X' }));
     assert.ok(sv.data.practicePartIndex >= 0);
   } finally {
@@ -362,30 +344,23 @@ test('T2-F09-05: Changing BPM in scoreview or returning from practice keeps BPM 
   const host = createWxHost({ windowWidth: 360, windowHeight: 640 });
   try {
     host.bootApp();
-    const pHigh = host.loadPage('pages/practice/practice.js');
-    pHigh.onLoad({ songId: 'demo-satb-warmup', role: 'S', bpm: '999' });
+    const pHigh = host.loadPage('subpackages/score/workbench/workbench.js');
+    pHigh.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S', bpm: '999' });
     assert.equal(pHigh.data.bpm, 208);
 
-    const pLow = host.loadPage('pages/practice/practice.js');
-    pLow.onLoad({ songId: 'demo-satb-warmup', role: 'S', bpm: '10' });
+    const pLow = host.loadPage('subpackages/score/workbench/workbench.js');
+    pLow.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S', bpm: '10' });
     assert.equal(pLow.data.bpm, 40);
 
-    const pRound = host.loadPage('pages/practice/practice.js');
-    pRound.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+    const pRound = host.loadPage('subpackages/score/workbench/workbench.js');
+    pRound.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
     pRound.handleBpmInput({ detail: { value: '140' } });
     pRound.handleScore();
 
-    const sv = host.loadPage('pages/scoreview/scoreview.js');
-    const q = host.queryOf();
-    sv.onLoad({ songId: q.get('songId'), role: q.get('role'), bpm: q.get('bpm') });
-    sv.handlePractice();
-
-    const back = host.lastNav();
-    assert.equal(
-      host.queryOf(back.url).get('bpm'),
-      '140',
-      `[FAIL_UNTIL_M4] Round-trip bpm=140 must be preserved back to practice, got ${back.url}`,
-    );
+    assert.equal(pRound.data.mode, 'view');
+    pRound.handlePractice();
+    assert.equal(pRound.data.mode, 'practice');
+    assert.equal(pRound.data.bpm, 140);
   } finally {
     host.cleanup();
   }
@@ -417,8 +392,8 @@ test('T1-F10-02: BPM change on mid-song tempo score scales all clicks, notes, an
   try {
     host.bootApp();
     const { TempoClock } = loadCoreModel();
-    const page = host.loadPage('pages/practice/practice.js');
-    page.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
+    page.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
     assert.ok(Math.abs(page.plan.durationSeconds - 12.0) < 1e-9);
 
     // Slowdown: 90 -> 45 (speed = 0.5) => duration doubles to 24.0s
@@ -480,7 +455,7 @@ test('T1-F10-04: Compound meter (6/8) count-in uses dotted-quarter beats aligned
   const host = createWxHost();
   try {
     host.bootApp();
-    const { countInInfo } = freshRequire('utils/metronome.js');
+    const { countInInfo } = freshRequire('subpackages/practice/utils/metronome.js');
     const info = countInInfo({
       beatsPerMeasure: 6,
       beatType: 8,
@@ -491,8 +466,8 @@ test('T1-F10-04: Compound meter (6/8) count-in uses dotted-quarter beats aligned
     assert.ok(Math.abs(info.step - 0.75) < 1e-9);
 
     const model = storeConfirmedSatbSong(makeCompound68Xml(120), { title: 'Compound 6/8' });
-    const page = host.loadPage('pages/practice/practice.js');
-    page.onLoad({ songId: model.id, role: 'S' });
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
+    page.onLoad({ mode: 'practice', songId: model.id, role: 'S' });
     assert.deepEqual(page.data.countinBeats, [1, 2]);
   } finally {
     host.cleanup();
@@ -503,8 +478,8 @@ test('T1-F10-05: Piano schedule & cursor (tick) stay synchronized across mid-son
   const host = createWxHost({ windowWidth: 360, windowHeight: 640 });
   try {
     host.bootApp();
-    const page = host.loadPage('pages/practice/practice.js');
-    page.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
+    page.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
     page.toggleMetronome();
     page.togglePiano();
     await page.handleStart();
@@ -546,12 +521,12 @@ test('T2-F10-01: BPM input boundary clamping ([40, 208], NaN, negative, float)',
   const host = createWxHost();
   try {
     host.bootApp();
-    const { clampBpm, clampPracticeBpm } = freshRequire('utils/metronome.js');
+    const { clampBpm, clampPracticeBpm } = freshRequire('subpackages/practice/utils/metronome.js');
     assert.equal(clampBpm(-20), 40);
     assert.equal(clampPracticeBpm(90, -20), 40);
 
-    const page = host.loadPage('pages/practice/practice.js');
-    page.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
+    page.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
 
     page.handleBpmInput({ detail: { value: '10' } });
     assert.equal(page.data.bpm, 40);
@@ -573,7 +548,7 @@ test('T2-F10-01: BPM input boundary clamping ([40, 208], NaN, negative, float)',
 });
 
 test('T2-F10-02: Speed multiplier clamping ([0.25, 3]) when bpmDefault is extreme', () => {
-  const { speedForBpm } = freshRequire('utils/metronome.js');
+  const { speedForBpm } = freshRequire('subpackages/practice/utils/metronome.js');
   const { compilePerformance, loadScoreDoc, projectChoir } = loadCoreModel();
 
   assert.equal(speedForBpm(200, 40), 0.25);
@@ -603,8 +578,8 @@ test('T2-F10-04: Settings locked (settingsLocked: true) freezes BPM, metronome, 
   const host = createWxHost();
   try {
     host.bootApp();
-    const page = host.loadPage('pages/practice/practice.js');
-    page.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
+    page.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
     const bpmBefore = page.data.bpm;
     const metroBefore = page.data.metronomeOn;
     const pianoBefore = page.data.pianoOn;
@@ -646,8 +621,8 @@ test('T2-F10-05: Stale model.meta.bpmDefault healed from authoritative ScoreDoc 
     );
     putSong(stale);
 
-    const page = host.loadPage('pages/practice/practice.js');
-    page.onLoad({ songId: stale.id, role: 'S' });
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
+    page.onLoad({ mode: 'practice', songId: stale.id, role: 'S' });
     assert.equal(page.data.bpm, 60);
     assert.equal(page.data.bpmAssumed, false);
     const healed = getSong(stale.id);
@@ -676,16 +651,16 @@ test('T1-F11-01: Zero network / CloudBase calls during import, OMR, mapping, sco
     imp.handleChoose();
     const songId = host.queryOf().get('id');
 
-    const mapPage = host.loadPage('pages/mapping/mapping.js');
+    const mapPage = host.loadPage('subpackages/omr/mapping/mapping.js');
     mapPage.onLoad({ id: songId });
     mapPage.handleConfirm();
 
-    const sv = host.loadPage('pages/scoreview/scoreview.js');
+    const sv = host.loadPage('subpackages/score/workbench/workbench.js');
     sv.onLoad({ songId, role: 'S' });
     sv.handlePractice();
 
-    const pr = host.loadPage('pages/practice/practice.js');
-    pr.onLoad({ songId, role: 'S' });
+    const pr = host.loadPage('subpackages/score/workbench/workbench.js');
+    pr.onLoad({ mode: 'practice', songId, role: 'S' });
     pr.handleCue();
     await pr.handleStart();
     try {
@@ -696,7 +671,7 @@ test('T1-F11-01: Zero network / CloudBase calls during import, OMR, mapping, sco
       pr.handleStop();
     }
 
-    const resPage = host.loadPage('pages/result/result.js');
+    const resPage = host.loadPage('subpackages/practice/result/result.js');
     resPage.onLoad();
     assert.equal(app.globalData.lastPractice, null);
     assert.equal(host.networkCalls.length, 0);
@@ -709,8 +684,8 @@ test('T1-F11-02: Recorder lazy-created only after user clicks Start practice wit
   const host = createWxHost();
   try {
     host.bootApp();
-    const page = host.loadPage('pages/practice/practice.js');
-    page.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
+    page.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
     assert.equal(page.recorder, null);
     assert.equal(host.recorder.startOptions.length, 0);
 
@@ -741,8 +716,8 @@ test('T1-F11-03: Toggling pitch feedback off runs follow-along without mic permi
       authorizeCalls += 1;
       if (o && o.success) o.success();
     };
-    const page = host.loadPage('pages/practice/practice.js');
-    page.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
+    page.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
     page.toggleFeedback({ detail: { value: false } });
     assert.equal(page.data.demoMode, true);
 
@@ -754,7 +729,7 @@ test('T1-F11-03: Toggling pitch feedback off runs follow-along without mic permi
     } finally {
       page.handleStop();
     }
-    assert.equal(host.nav.some((n) => n.url.includes('/pages/result/result')), false);
+    assert.equal(host.nav.some((n) => n.url.includes('/subpackages/practice/result/result')), false);
   } finally {
     host.cleanup();
   }
@@ -764,8 +739,8 @@ test('T1-F11-04: Practice result is session-only and cleared on read/unload', as
   const host = createWxHost();
   try {
     const app = host.bootApp();
-    const page = host.loadPage('pages/practice/practice.js');
-    page.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
+    page.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
     await page.handleStart();
 
     // Advance into practicing phase and feed voiced C5 frames so comparison produces a valid result
@@ -777,14 +752,14 @@ test('T1-F11-04: Practice result is session-only and cleared on read/unload', as
     page.handleStop();
 
     assert.ok(app.globalData.lastPractice !== null, 'Result must populate session lastPractice');
-    const resPage = host.loadPage('pages/result/result.js');
+    const resPage = host.loadPage('subpackages/practice/result/result.js');
     resPage.onLoad();
     assert.equal(resPage.data.hasResult, true);
     assert.equal(app.globalData.lastPractice, null, 'lastPractice must clear immediately on result.onLoad');
 
     // Unload on practice also clears comparison and lastPractice
-    const page2 = host.loadPage('pages/practice/practice.js');
-    page2.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+    const page2 = host.loadPage('subpackages/score/workbench/workbench.js');
+    page2.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
     await page2.handleStart();
     assert.ok(page2.comparison !== null);
     page2.unload();
@@ -799,8 +774,8 @@ test('T1-F11-05: Audio & recorder clean up on onHide and onUnload (no background
   const host = createWxHost();
   try {
     host.bootApp();
-    const page = host.loadPage('pages/practice/practice.js');
-    page.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
+    page.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
     await page.handleStart();
     page.hide();
     assert.ok(host.recorder.stopped >= 1);
@@ -823,8 +798,8 @@ test('T2-F11-01: Missing wx.getRecorderManager degrades to follow-along demo mod
   const host = createWxHost({ hasRecorder: false });
   try {
     host.bootApp();
-    const page = host.loadPage('pages/practice/practice.js');
-    page.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
+    page.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
     assert.equal(page.data.micSupported, false);
     assert.equal(page.data.demoMode, true);
     assert.ok(page.data.notice.length > 0);
@@ -845,8 +820,8 @@ test('T2-F11-02: Mic permission denied (wx.authorize fails) enters denied phase'
   const host = createWxHost({ hasAuthorize: 'deny' });
   try {
     host.bootApp();
-    const page = host.loadPage('pages/practice/practice.js');
-    page.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
+    page.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
     await page.handleStart();
     assert.equal(page.data.phase, 'denied');
     assert.equal(page.data.phaseText, branding.practice.micDenied);
@@ -860,8 +835,8 @@ test('T2-F11-03: Missing wx.createWebAudioContext degrades cleanly without crash
   const host = createWxHost({ hasWebAudio: false });
   try {
     host.bootApp();
-    const page = host.loadPage('pages/practice/practice.js');
-    assert.doesNotThrow(() => page.onLoad({ songId: 'demo-satb-warmup', role: 'S' }));
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
+    assert.doesNotThrow(() => page.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' }));
     assert.equal(page.data.audioAvailable, false);
     assert.ok(page.data.notice.includes(branding.practice.audioUnsupported));
     assert.doesNotThrow(() => page.handleCue());
@@ -880,8 +855,8 @@ test('T2-F11-04: Missing piano sample decoding (base64ToArrayBuffer absent) cann
   const host = createWxHost({ hasBase64: false });
   try {
     host.bootApp();
-    const page = host.loadPage('pages/practice/practice.js');
-    page.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
+    page.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
     page.togglePiano();
     assert.equal(page.data.pianoOn, false);
     assert.ok(page.data.notice.includes(branding.practice.pianoUnsupported));
@@ -900,8 +875,8 @@ test('T2-F11-05: System audio interruption (onInterruptionBegin) stops recorder 
   const host = createWxHost();
   try {
     host.bootApp();
-    const page = host.loadPage('pages/practice/practice.js');
-    page.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
+    page.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
     await page.handleStart();
     assert.equal(page.data.settingsLocked, true);
 
@@ -923,38 +898,27 @@ test('T3-04: ScoreDoc -> R3 (scoreview) -> R4 (practice) -> BPM change -> return
   try {
     host.bootApp();
     const model = storeConfirmedSatbSong(loadDemoMusicXml(), { title: 'RoundTrip Score' });
-    const scoredata = freshRequire('utils/scoredata.js');
+    const scoredata = freshRequire('subpackages/score/utils/scoredata.js');
 
-    const sv1 = host.loadPage('pages/scoreview/scoreview.js');
+    const sv1 = host.loadPage('subpackages/score/workbench/workbench.js');
     sv1.onLoad({ songId: model.id, role: 'A' });
     sv1.handlePractice();
-    const q1 = host.queryOf();
-    assert.equal(q1.get('songId'), model.id);
-    assert.equal(q1.get('role'), 'A');
-
-    const pr1 = host.loadPage('pages/practice/practice.js');
-    pr1.onLoad({ songId: q1.get('songId'), role: q1.get('role'), bpm: q1.get('bpm') || '' });
+    const pr1 = sv1;
+    assert.equal(pr1.data.mode, 'practice');
+    assert.equal(pr1.data.songId, model.id);
+    assert.equal(pr1.role, 'A');
     pr1.handleBpmInput({ detail: { value: '120' } });
     assert.equal(pr1.data.bpm, 120);
     pr1.handleScore();
-
-    const q2 = host.queryOf();
-    assert.equal(q2.get('songId'), model.id);
-    assert.equal(q2.get('role'), 'A');
-    assert.equal(q2.get('bpm'), '120');
-
-    const sv2 = host.loadPage('pages/scoreview/scoreview.js');
-    sv2.onLoad({ songId: q2.get('songId'), role: q2.get('role'), bpm: q2.get('bpm') });
-    sv2.handlePractice();
-
-    const q3 = host.queryOf();
-    assert.equal(q3.get('songId'), model.id);
-    assert.equal(q3.get('role'), 'A');
-    assert.equal(
-      q3.get('bpm'),
-      '120',
-      `[FAIL_UNTIL_M4] scoreview -> practice must preserve bpm=120 from practice -> scoreview -> practice`,
-    );
+    assert.equal(pr1.data.mode, 'view');
+    assert.equal(pr1.data.songId, model.id);
+    assert.equal(pr1.highlightRole, 'A');
+    assert.equal(pr1.bpm, 120);
+    pr1.handlePractice();
+    assert.equal(pr1.data.mode, 'practice');
+    assert.equal(pr1.data.songId, model.id);
+    assert.equal(pr1.role, 'A');
+    assert.equal(pr1.data.bpm, 120);
 
     const speed = 120 / pr1.bpmDefault;
     const svData = scoredata.buildScoreData(model.id, { speed });
@@ -970,15 +934,15 @@ test('T3-05: Re-mapping roles (S <-> A) at same revision updates both R3 (scorev
     host.bootApp();
     const model = storeConfirmedSatbSong(loadSatbMusicXml(), { title: 'Swap S/A' });
 
-    const sv1 = host.loadPage('pages/scoreview/scoreview.js');
+    const sv1 = host.loadPage('subpackages/score/workbench/workbench.js');
     sv1.onLoad({ songId: model.id, role: 'S' });
-    const pr1 = host.loadPage('pages/practice/practice.js');
-    pr1.onLoad({ songId: model.id, role: 'S' });
+    const pr1 = host.loadPage('subpackages/score/workbench/workbench.js');
+    pr1.onLoad({ mode: 'practice', songId: model.id, role: 'S' });
     assert.equal(sv1.scoreData.roles.find((r) => r.role === 'S').notes[0].pitch, 72);
     assert.equal(pr1.plan.notes[0].pitch, 72);
 
     // Swap S <-> A in mapping page (same revision!)
-    const mapPage = host.loadPage('pages/mapping/mapping.js');
+    const mapPage = host.loadPage('subpackages/omr/mapping/mapping.js');
     mapPage.onLoad({ id: model.id });
     host.setActionSheetTap(1); // A lane
     mapPage.handleRowTap({ currentTarget: { dataset: { role: 'S' } } });
@@ -986,10 +950,10 @@ test('T3-05: Re-mapping roles (S <-> A) at same revision updates both R3 (scorev
     mapPage.handleRowTap({ currentTarget: { dataset: { role: 'A' } } });
     mapPage.handleConfirm();
 
-    const sv2 = host.loadPage('pages/scoreview/scoreview.js');
+    const sv2 = host.loadPage('subpackages/score/workbench/workbench.js');
     sv2.onLoad({ songId: model.id, role: 'S' });
-    const pr2 = host.loadPage('pages/practice/practice.js');
-    pr2.onLoad({ songId: model.id, role: 'S' });
+    const pr2 = host.loadPage('subpackages/score/workbench/workbench.js');
+    pr2.onLoad({ mode: 'practice', songId: model.id, role: 'S' });
     assert.equal(sv2.scoreData.roles.find((r) => r.role === 'S').notes[0].pitch, 69);
     assert.equal(sv2.scoreData.roles.find((r) => r.role === 'A').notes[0].pitch, 72);
     assert.equal(pr2.plan.notes[0].pitch, 69);
@@ -1012,18 +976,18 @@ test('T3-07: End-to-end offline privacy across all stages (import -> OMR -> mapp
     imp.handleChoose();
     const songId = host.queryOf().get('id');
 
-    const mapPage = host.loadPage('pages/mapping/mapping.js');
+    const mapPage = host.loadPage('subpackages/omr/mapping/mapping.js');
     mapPage.onLoad({ id: songId });
     mapPage.handleConfirm();
 
-    const sv = host.loadPage('pages/scoreview/scoreview.js');
+    const sv = host.loadPage('subpackages/score/workbench/workbench.js');
     sv.onLoad({ songId, role: 'S' });
     assert.equal(typeof sv.handleExportPdf, 'function', '[FAIL_UNTIL_M3] scoreview.handleExportPdf required for full offline privacy chain');
     await sv.handleExportPdf();
 
     sv.handlePractice();
-    const pr = host.loadPage('pages/practice/practice.js');
-    pr.onLoad({ songId, role: 'S' });
+    const pr = host.loadPage('subpackages/score/workbench/workbench.js');
+    pr.onLoad({ mode: 'practice', songId, role: 'S' });
     await pr.handleStart();
     try {
       host.audio.currentTime = pr.planStartClock + 0.1;
@@ -1033,7 +997,7 @@ test('T3-07: End-to-end offline privacy across all stages (import -> OMR -> mapp
       pr.handleStop();
     }
 
-    const res = host.loadPage('pages/result/result.js');
+    const res = host.loadPage('subpackages/practice/result/result.js');
     res.onLoad();
     assert.equal(host.networkCalls.length, 0);
   } finally {
@@ -1043,7 +1007,7 @@ test('T3-07: End-to-end offline privacy across all stages (import -> OMR -> mapp
 
 test('T3-08: zh/en i18n consistency across all 10 pages + runtime language switch', async () => {
   const appJson = JSON.parse(fs.readFileSync(path.join(MP, 'app.json'), 'utf8'));
-  const requiredPages = ['home', 'select', 'importPage', 'omrPage', 'mapping', 'scorePage', 'practice', 'result', 'about'];
+  const requiredPages = ['select', 'importPage', 'omrPage', 'mapping', 'scorePage', 'practice', 'result', 'about', 'shareLanding', 'workbench'];
 
   for (const lang of ['zh_CN', 'en']) {
     const host = createWxHost({ language: lang, windowWidth: 360, windowHeight: 640 });
@@ -1076,8 +1040,8 @@ test('T3-11: Mid-song tempo change + BPM scaling + missing-mic demo mode', async
   const host = createWxHost({ hasRecorder: false, windowWidth: 360, windowHeight: 640 });
   try {
     host.bootApp();
-    const page = host.loadPage('pages/practice/practice.js');
-    page.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+    const page = host.loadPage('subpackages/score/workbench/workbench.js');
+    page.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
     assert.equal(page.data.demoMode, true);
 
     // Scale 90 -> 60 BPM (speed = 2/3): m1-m2 (8 beats) takes 8 * 60 / 60 = 8.0s
@@ -1099,7 +1063,7 @@ test('T3-11: Mid-song tempo change + BPM scaling + missing-mic demo mode', async
       page.handleStop();
     }
     assert.equal(page.data.phase, 'ready');
-    assert.equal(host.nav.some((n) => n.url.includes('/pages/result/result')), false);
+    assert.equal(host.nav.some((n) => n.url.includes('/subpackages/practice/result/result')), false);
   } finally {
     host.cleanup();
   }

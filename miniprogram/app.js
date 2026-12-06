@@ -1,11 +1,11 @@
 // 必须最先注入：vendor bundles 依赖的 Web 全局（structuredClone/TextEncoder/performance）
 require('./vendor/shims/polyfill.js');
 const defaults = require('./config/branding.js');
-const { applyInnerAudioOption } = require('./utils/audio.js');
+const { applyInnerAudioOption } = require('./utils/audio-option.js');
 const language = typeof wx !== 'undefined' && typeof wx.getAppBaseInfo === 'function'
     ? (wx.getAppBaseInfo() || {}).language
     : '';
-const SECTIONS = ['home', 'select', 'importPage', 'omrPage', 'mapping', 'scorePage', 'practice', 'result', 'about'];
+const SECTIONS = ['select', 'importPage', 'omrPage', 'mapping', 'scorePage', 'practice', 'result', 'about', 'shareLanding', 'workbench'];
 const branding = /^en(?:$|[-_])/i.test(language || '')
     ? Object.assign(
         { ...defaults, en: defaults.en },

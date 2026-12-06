@@ -5,8 +5,8 @@
 const SAMPLE_RATE = 44100;
 const ATTACK = 0.005;
 const RELEASE = 0.18;
-const LEVEL = 0.45;
-const ACCOMPANIMENT_GAIN = 0.25;
+const LEVEL = 0.78;
+const ACCOMPANIMENT_GAIN = 0.50;
 
 /** 采样包络：线性起音、尾部线性释音。 */
 function envelope(age, duration) {

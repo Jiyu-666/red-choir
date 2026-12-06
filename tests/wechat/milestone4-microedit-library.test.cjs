@@ -14,14 +14,14 @@ const { songFromMusicXml } = require('../../miniprogram/utils/songmodel.js');
 const { sha256Text } = require('../../miniprogram/utils/sha256.js');
 const { getSong, putSong, removeSong } = require('../../miniprogram/utils/songstore.js');
 const { getOmr, removeOmr } = require('../../miniprogram/utils/omrstore.js');
-const { extractOmrSidecar } = require('../../miniprogram/utils/cloud-omr.js');
-const { extractVerifiedCropPage } = require('../../miniprogram/utils/pdfimage.js');
+const { extractOmrSidecar } = require('../../miniprogram/subpackages/omr/utils/cloud-omr.js');
+const { extractVerifiedCropPage } = require('../../miniprogram/subpackages/omr/utils/pdfimage.js');
 const { mappingToWire, readLibraryXml } = require('../../miniprogram/utils/library-payload.js');
 const library = require('../../miniprogram/utils/cloud-library.js');
 const {
   unresolvedItemsOf, uncertainMeasureIndicesOf, describeMicroEditItem, computeCropRegion, renderCropSnippet,
   applyMicroEdit, applyQuickConfirmMapping, canQuickConfirmMapping,
-} = require('../../miniprogram/utils/omr-microedit.js');
+} = require('../../miniprogram/subpackages/omr/utils/omr-microedit.js');
 
 const seed = BUILTIN_CURATED_SEED.find((item) => item.slug === 'ode-to-joy');
 const pitchItem = { id: 'pitch-review', kind: 'unknown-symbol', partId: 'S', measure: 1, entry: 0, page: 0 };
@@ -269,7 +269,7 @@ test('scoreview highlights two uncertain measures, rolls back failed storage, th
     const sourcePdfPath = host.stub.env.USER_DATA_PATH + '/omr-pdfs/' + model.id + '.pdf';
     host.stub.getFileSystemManager().writeFileSync(sourcePdfPath, bytes);
     putSong(model, extractOmrSidecar(sourceGeometry(model), model, sourcePdfPath));
-    const page = host.loadPage('scoreview', { query: { songId: model.id, draft: '1' } });
+    const page = host.loadPage('subpackages/score/workbench/workbench', { query: { songId: model.id, draft: '1' } });
     assert.equal(page.data.draftCount, 2);
     assert.deepEqual(page.data.uncertainMeasures, [0, 1]);
     assert.ok(host.canvasCalls.some(({ selector, m, args }) => selector === '#score-canvas' && m === 'fillText' && args[0] === '?'));
@@ -360,12 +360,12 @@ test('select is offline at launch, then supports curated practice, authenticated
     const curated = getSong(page.data.selectedSongId);
     assert.equal(curated.meta.reviewStatus, 'confirmed');
     assert.throws(() => library.importDownloadedScore({ ...seed, revision: 'invalid' }), { code: 'LIBRARY_REVISION_MISMATCH' });
-    const score = host.loadPage('scoreview', { query: { songId: curated.id } });
+    const score = host.loadPage('subpackages/score/workbench/workbench', { query: { songId: curated.id } });
     assert.equal(score.data.choirReady, true);
     score.handlePractice();
-    const practice = host.loadPage('practice', { query: Object.fromEntries(host.queryOf(host.lastNav().url)) });
-    assert.ok(practice.data.measureCount > 0);
-    practice.unload();
+    assert.equal(score.data.mode, 'practice');
+    assert.ok(score.data.measureCount > 0);
+    assert.ok(score.plan.measures.length > 0);
     score.unload();
 
     const model = draft([pitchItem], seed.xmlInline + '\n');
@@ -404,7 +404,7 @@ test('select is offline at launch, then supports curated practice, authenticated
     await page.handleRestoreCloudScore(event({ id: model.id }));
     assert.equal(getSong(model.id).meta.reviewStatus, 'draft');
     assert.equal(getSong(model.id).hasAmbiguity, true);
-    const restored = host.loadPage('scoreview', { query: { songId: model.id } });
+    const restored = host.loadPage('subpackages/score/workbench/workbench', { query: { songId: model.id } });
     assert.equal(restored.data.isDraft, true);
     assert.equal(await restored.handleExportPdf(), null);
     restored.unload();
@@ -435,7 +435,7 @@ test('an unmapped cloud draft can view and hear the original parts with PDF acti
     host.bootApp();
     const model = { ...draft([pitchItem]), mapping: null };
     putSong(model);
-    const page = host.loadPage('scoreview', { query: { songId: model.id } });
+    const page = host.loadPage('subpackages/score/workbench/workbench', { query: { songId: model.id } });
     assert.equal(page.data.choirReady, false);
     assert.equal(page.fullSource.partScope, 'source');
     assert.equal(page.fullSource.doc.songs[0].parts.length, 5);
@@ -511,7 +511,7 @@ test('a failed view build writes nothing, and a failed rollback reloads the actu
     host.bootApp();
     const model = draft([pitchItem]);
     putSong(model, { ...extractOmrSidecar(sourceGeometry(model), model), stats: { padding: 'x'.repeat(270 * 1024) } });
-    const page = host.loadPage('scoreview', { query: { songId: model.id, draft: '1' } });
+    const page = host.loadPage('subpackages/score/workbench/workbench', { query: { songId: model.id, draft: '1' } });
     page.openMicroEdit(0);
     const tap = microEvent(page, { type: 'shift-semitone', delta: 1 });
     const prepare = page.prepareMicroEditView;
@@ -545,7 +545,7 @@ test('a failed view build writes nothing, and a failed rollback reloads the actu
     host.stub.setStorageSync = set;
     const confirmable = { ...draft([]), id: model.id };
     putSong(confirmable, extractOmrSidecar(sourceGeometry(confirmable), confirmable));
-    const secondPage = host.loadPage('scoreview', { query: { songId: model.id, draft: '1' } });
+    const secondPage = host.loadPage('subpackages/score/workbench/workbench', { query: { songId: model.id, draft: '1' } });
     secondPage.prepareMicroEditView = () => { throw new Error('injected quick-confirm build failure'); };
     secondPage.handleQuickConfirmDraft();
     assert.equal(getSong(model.id).meta.reviewStatus, 'draft');
@@ -562,7 +562,7 @@ function shortScore(measures) {
 
 test('both review actions abort before storage on a candidate layout failure', () => {
   const host = createWxHost();
-  const layouts = require('../../miniprogram/utils/scorelayout.js');
+  const layouts = require('../../miniprogram/subpackages/score/utils/scorelayout.js');
   const { layoutScore, layoutFullScore } = layouts;
   try {
     host.bootApp();
@@ -570,7 +570,7 @@ test('both review actions abort before storage on a candidate layout failure', (
       const model = draft(quickConfirm ? [] : [pitchItem]);
       putSong(model, extractOmrSidecar(sourceGeometry(model), model));
       for (const layout of ['layoutScore', 'layoutFullScore']) {
-        const page = host.loadPage('scoreview', { query: { songId: model.id, draft: '1' } });
+        const page = host.loadPage('subpackages/score/workbench/workbench', { query: { songId: model.id, draft: '1' } });
         if (!quickConfirm) page.openMicroEdit(0);
         const oldScore = page.scoreData;
         const oldFull = page.fullLayout;
@@ -581,7 +581,7 @@ test('both review actions abort before storage on a candidate layout failure', (
         host.stub.setStorageSync = (...args) => { writes.push(args[0]); oldSet(...args); };
         layouts[layout] = () => { calls++; throw new Error('injected candidate layout failure'); };
         // Capture the injected layout function in the page module's destructured imports.
-        const faulted = host.loadPage('scoreview');
+        const faulted = host.loadPage('subpackages/score/workbench/workbench');
         Object.setPrototypeOf(page, Object.getPrototypeOf(faulted));
         if (quickConfirm) page.handleQuickConfirmDraft();
         else page.handleMicroEditAction(microEvent(page, { type: 'shift-semitone', delta: 1 }));

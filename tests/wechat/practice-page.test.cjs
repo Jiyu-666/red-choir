@@ -13,7 +13,7 @@ const path = require('node:path');
 const { createWxHost } = require('./e2e/helpers/wx-runtime.cjs');
 
 const MINIPROGRAM = path.join(__dirname, '..', '..', 'miniprogram');
-const PRACTICE_PAGE = path.join(MINIPROGRAM, 'pages', 'practice', 'practice.js');
+const PRACTICE_PAGE = path.join(MINIPROGRAM, 'subpackages', 'score', 'workbench', 'workbench.js');
 const branding = require(path.join(MINIPROGRAM, 'config', 'branding.js'));
 
 /** 构造一个最小宿主：只提供页面渲染必需的接口，故意不提供录音与音频接口。 */
@@ -38,8 +38,9 @@ function loadPracticePage(wxStub) {
   // 模拟小程序页面实例：setData 合并到 data
   const page = Object.create(captured);
   page.data = JSON.parse(JSON.stringify(captured.data));
-  page.setData = function setData(patch) {
+  page.setData = function setData(patch, callback) {
     Object.assign(this.data, patch);
+    callback?.();
     calls.push(patch);
   };
   return { page, calls };
@@ -47,7 +48,7 @@ function loadPracticePage(wxStub) {
 
 test('缺少录音接口时 onLoad 不抛异常，且页面数据完整', () => {
   const { page } = loadPracticePage({});
-  assert.doesNotThrow(() => page.onLoad({ songId: 'demo-satb-warmup', role: 'S' }));
+  assert.doesNotThrow(() => page.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' }));
 
   assert.ok(page.data.branding, 'branding 必须落地，否则整页 wx:if 渲染为空');
   assert.equal(page.data.songTitle.length > 0, true);
@@ -61,7 +62,7 @@ test('缺少录音接口时 onLoad 不抛异常，且页面数据完整', () => 
 
 test('缺少录音接口时页面不创建录音器，也不阻塞看谱', () => {
   const { page } = loadPracticePage({});
-  page.onLoad({ songId: 'demo-satb-warmup', role: 'B' });
+  page.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'B' });
   assert.equal(page.recorder, null, '录音器必须懒创建');
   assert.equal(page.role, 'B');
   // 低音声部首音低于 C4，应带下点
@@ -72,7 +73,7 @@ test('缺少录音接口时页面不创建录音器，也不阻塞看谱', () =>
 test('无录音接口时点击开始进入跟谱演示：走时间线但不采集、不评分', async () => {
   const redirects = [];
   const { page } = loadPracticePage({ redirectTo: ({ url }) => redirects.push(url) });
-  page.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+  page.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
   await page.handleStart();
 
   assert.equal(page.data.phase, 'leadin');
@@ -107,7 +108,7 @@ test('宿主提供录音接口时进入预备态并调度起音', async () => {
     redirectTo: ({ url }) => redirects.push(url),
   };
   const { page } = loadPracticePage(wxStub);
-  page.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+  page.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
   assert.equal(page.data.micSupported, true);
 
   await page.handleStart();
@@ -123,7 +124,7 @@ test('宿主提供录音接口时进入预备态并调度起音', async () => {
   page.handleStop();
   assert.equal(stops.length, 1);
   assert.equal(redirects.length, 1);
-  assert.equal(redirects[0], '/pages/result/result');
+  assert.equal(redirects[0], '/subpackages/practice/result/result');
 });
 
 test('关闭音准反馈后保持跟谱练唱，且不请求麦克风', async () => {
@@ -131,7 +132,7 @@ test('关闭音准反馈后保持跟谱练唱，且不请求麦克风', async ()
     getRecorderManager: () => assert.fail('关闭反馈时不得创建录音器'),
     authorize: () => assert.fail('关闭反馈时不得请求录音权限'),
   });
-  page.onLoad({ role: 'A' });
+  page.onLoad({ mode: 'practice', role: 'A' });
   page.toggleFeedback({ detail: { value: false } });
   await page.handleStart();
   assert.equal(page.data.phase, 'leadin');
@@ -164,7 +165,7 @@ test('导入曲走 vendor 计划：起音、预备拍、结束均不依赖内置
     openSetting: () => {},
   });
 
-  assert.doesNotThrow(() => page.onLoad({ songId: model.id, role: 'S' }));
+  assert.doesNotThrow(() => page.onLoad({ mode: 'practice', songId: model.id, role: 'S' }));
   assert.equal(page.model.xml, model.xml);
   assert.equal(page.songId, model.id);
   assert.equal(page.data.songTitle, model.title);
@@ -200,7 +201,7 @@ test('BPM 联动重建计划、两个开关独立、开始后设置冻结', asyn
     redirectTo: () => {},
     openSetting: () => {},
   });
-  page.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+  page.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
   const baseDuration = page.plan.durationSeconds;
   const baseClicks = page.clicks.length;
 
@@ -233,11 +234,12 @@ test('BPM 联动重建计划、两个开关独立、开始后设置冻结', asyn
 test('练唱页「四声部总谱」入口带上当前曲目与声部', () => {
   const urls = [];
   const { page } = loadPracticePage({ navigateTo: ({ url }) => urls.push(url) });
-  page.onLoad({ songId: 'demo', role: 'T' });
+  page.onLoad({ mode: 'practice', songId: 'demo', role: 'T' });
   page.handleScore();
-  assert.equal(urls.length, 1);
-  assert.equal(new URLSearchParams(urls[0].split('?')[1]).get('songId'), 'demo-jasmine-flower');
-  assert.ok(urls[0].indexOf('role=T') > 0, '应高亮当前声部');
+  assert.deepEqual(urls, []);
+  assert.equal(page.data.mode, 'view');
+  assert.equal(page.data.songId, 'demo-jasmine-flower');
+  assert.equal(page.highlightRole, 'T', '应高亮当前声部');
 });
 
 test('录音器 onError 回调降级为权限提示', () => {
@@ -256,7 +258,7 @@ test('录音器 onError 回调降级为权限提示', () => {
     setNavigationBarTitle: () => {},
     openSetting: () => {},
   });
-  page.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+  page.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
   page.ensureRecorder();
   handlers.error({ errMsg: 'operateRecorder:fail auth denied' });
   assert.equal(page.data.phase, 'denied');
@@ -288,7 +290,7 @@ test('导入曲谱首 tempo=60：界面 BPM、调度倍率与总谱用同一份�
     redirectTo: () => {},
     openSetting: () => {},
   });
-  page.onLoad({ songId: stale.id, role: 'S' });
+  page.onLoad({ mode: 'practice', songId: stale.id, role: 'S' });
 
   assert.equal(page.plan.bpmDefault, 60, '计划基准 BPM 为谱面 60');
   assert.equal(page.data.bpm, 60, '界面 BPM 控件必须来自同一份计划，而不是过期 meta');
@@ -322,8 +324,9 @@ function loadPageModule(relPath, wxStub, appState) {
   require(abs);
   const page = Object.create(captured);
   page.data = JSON.parse(JSON.stringify(captured.data));
-  page.setData = function setData(patch) {
+  page.setData = function setData(patch, callback) {
     Object.assign(this.data, patch);
+    callback?.();
   };
   return { page, appObj };
 }
@@ -379,7 +382,7 @@ test('RELEASE 修复回归：planStartClock 有限、预备拍正数 1..count、
     redirectTo: () => {},
     openSetting: () => {},
   });
-  page.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+  page.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
   page.engine = {
     available: true,
     canDecodeSamples: false,
@@ -434,7 +437,7 @@ test('RELEASE 修复回归：planStartClock 有限、预备拍正数 1..count、
 
 test('钢琴跟唱 + 节拍器 + 光标在「钢琴引子休止 + 曲中变速」上按 0.5x 与 1.5x 对齐', async () => {
   const { songFromMusicXml, confirmMapping } = require(path.join(MINIPROGRAM, 'utils', 'songmodel.js'));
-  const { createPianoPlayer } = require(path.join(MINIPROGRAM, 'utils', 'piano.js'));
+  const { createPianoPlayer } = require(path.join(MINIPROGRAM, 'subpackages', 'practice', 'utils', 'piano.js'));
   const xml = buildMultiTempoIntroXml();
   const m0 = songFromMusicXml(xml, {});
   const mapRole = { P_S: 'S', P_A: 'A', P_T: 'T', P_B: 'B' };
@@ -456,7 +459,7 @@ test('钢琴跟唱 + 节拍器 + 光标在「钢琴引子休止 + 曲中变速�
       redirectTo: () => {},
       openSetting: () => {},
     });
-    page.onLoad({ songId: model.id, role: 'S', bpm: String(reqBpm), mixMode: 'solo' });
+    page.onLoad({ mode: 'practice', songId: model.id, role: 'S', bpm: String(reqBpm), mixMode: 'solo' });
     assert.equal(page.data.bpm, reqBpm);
     assert.equal(page.data.scoreRows.length, 10, '包含前 4 小节钢琴引子休止行');
     assert.equal(page.data.scoreRows[0].isRestMeasure, true);
@@ -549,7 +552,7 @@ test('从第 5 小节起唱（跨过变速与拍号边界）：预备拍与 Clic
     setStorageSync: (k, v) => storage.set(k, v),
     setNavigationBarTitle: () => {},
   });
-  page.onLoad({ songId: model.id, role: 'S', bpm: '135', startMeasureIndex: '4' });
+  page.onLoad({ mode: 'practice', songId: model.id, role: 'S', bpm: '135', startMeasureIndex: '4' });
   assert.equal(page.data.startMeasureIndex, 4);
   assert.equal(page.data.startMeasureNumber, 5);
   assert.deepEqual(page.data.countinBeats, [1, 2], '第 5 小节为 2/4 拍，预备拍 2 拍');
@@ -602,13 +605,18 @@ test('BPM 跨页回环与结果页 1 起小节号映射：practice ↔ scoreview
     redirectTo: ({ url }) => redirectUrls.push(url),
   };
 
-  const { page: practice } = loadPageModule(path.join('pages', 'practice', 'practice.js'), wxBase, sharedApp);
-  practice.onLoad({ songId: 'demo-satb-warmup', role: 'T', bpm: '135' });
+  const { page: practice } = loadPageModule(path.join('subpackages', 'score', 'workbench', 'workbench.js'), wxBase, sharedApp);
+  practice.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'T', bpm: '135' });
   assert.equal(practice.data.bpm, 135);
   assert.ok(Math.abs(practice.plan.durationSeconds - 12 / 1.5) < 1e-6);
 
   practice.handleScore();
-  assert.ok(navUrls[0].includes('bpm=135'), '进入总谱保留当前 BPM');
+  assert.equal(practice.data.mode, 'view');
+  assert.equal(practice.bpm, 135, '进入总谱保留当前速度');
+  practice.handlePractice();
+  assert.deepEqual(navUrls, []);
+  assert.equal(practice.data.mode, 'practice');
+  assert.equal(practice.data.bpm, 135);
 
   await practice.handleStart();
   practice.comparison = {
@@ -621,14 +629,14 @@ test('BPM 跨页回环与结果页 1 起小节号映射：practice ↔ scoreview
     }),
   };
   practice.handleStop();
-  assert.equal(redirectUrls[0], '/pages/result/result');
+  assert.equal(redirectUrls[0], '/subpackages/practice/result/result');
   assert.equal(sharedApp.globalData.lastPractice.bpm, 135);
   assert.deepEqual(sharedApp.globalData.lastPractice.measureNumbers, [1, 2, 3, 4]);
   const summary = sharedApp.globalData.lastPractice;
   practice.onUnload();
   assert.strictEqual(sharedApp.globalData.lastPractice, summary);
 
-  const { page: resultPage } = loadPageModule(path.join('pages', 'result', 'result.js'), wxBase, sharedApp);
+  const { page: resultPage } = loadPageModule(path.join('subpackages', 'practice', 'result', 'result.js'), wxBase, sharedApp);
   resultPage.onLoad();
   assert.equal(resultPage.data.hasResult, true);
   assert.deepEqual(resultPage.data.problemMeasures, [1, 3], '0 起索引必须映射为 1 起小节号，严禁第 0 小节');
@@ -642,8 +650,8 @@ test('BPM 跨页回环与结果页 1 起小节号映射：practice ↔ scoreview
 });
 
 test('unloading practice without a result handoff clears the shared summary', () => {
-  const { page, appObj } = loadPageModule(path.join('pages', 'practice', 'practice.js'), {});
-  page.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+  const { page, appObj } = loadPageModule(path.join('subpackages', 'score', 'workbench', 'workbench.js'), {});
+  page.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
   appObj.globalData.lastPractice = { stale: true };
   page.onUnload();
   assert.equal(appObj.globalData.lastPractice, null);
@@ -651,7 +659,7 @@ test('unloading practice without a result handoff clears the shared summary', ()
 
 test('cue unlocks interrupted audio synchronously and replaces active preview and cue tones', async () => {
   const { page } = loadPracticePage({});
-  page.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+  page.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
   const calls = [];
   let finishResume;
   page.engine = {
@@ -686,7 +694,7 @@ test('cue unlocks interrupted audio synchronously and replaces active preview an
 test('finishing a non-looping attempt cancels the queued cue and count-in', async () => {
   const host = createWxHost({ hasRecorder: false });
   host.bootApp();
-  const page = host.loadPage('practice', { query: { songId: 'demo-satb-warmup', role: 'S' } });
+  const page = host.loadPage('subpackages/score/workbench/workbench', { query: { mode: 'practice', songId: 'demo-satb-warmup', role: 'S' } });
   try {
     await page.handleStart();
     assert.equal(page.loopEndSeconds, null);
@@ -709,7 +717,7 @@ test('finishing a non-looping attempt cancels the queued cue and count-in', asyn
 
 test('playClick drops overdue clicks and clamps a late click to the remaining window', () => {
   const host = createWxHost();
-  const { createAudioEngine } = require('../../miniprogram/utils/audio.js');
+  const { createAudioEngine } = require('../../miniprogram/subpackages/practice/utils/audio.js');
   const engine = createAudioEngine();
   try {
     host.audio.currentTime = 10;
@@ -741,7 +749,7 @@ test('onHide during pending microphone permission resets start token so onShow a
     getRecorderManager: () => manager,
     authorize({ success }) { resolveAuth = success; },
   });
-  page.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+  page.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
   try {
     const first = page.handleStart();
     assert.ok(page._startToken > 0);
@@ -756,23 +764,13 @@ test('onHide during pending microphone permission resets start token so onShow a
   }
 });
 
-test('result returns to the nearest song picker and redirects when none is available', (t) => {
+test('result returns to the song library using a query-free tab switch', () => {
   const calls = [];
-  const { page } = loadPageModule(path.join('pages', 'result', 'result.js'), {
-    navigateBack: ({ delta }) => calls.push(delta),
-    redirectTo: ({ url }) => calls.push(url),
+  const { page } = loadPageModule(path.join('subpackages', 'practice', 'result', 'result.js'), {
+    switchTab: ({ url }) => calls.push(url),
   });
-  const original = global.getCurrentPages;
-  t.after(() => {
-    if (original === undefined) delete global.getCurrentPages;
-    else global.getCurrentPages = original;
-  });
-  global.getCurrentPages = () => ['select', 'scoreview', 'select', 'scoreview', 'result']
-    .map((name) => ({ route: 'pages/' + name + '/' + name }));
   page.handleBack();
-  delete global.getCurrentPages;
-  page.handleBack();
-  assert.deepEqual(calls, [2, '/pages/select/select']);
+  assert.deepEqual(calls, ['/pages/select/select']);
 });
 
 test('歧义/过期/未确认映射/无效声部/缺失曲目在 select 与 practice 严格拦截', () => {
@@ -828,26 +826,26 @@ test('歧义/过期/未确认映射/无效声部/缺失曲目在 select 与 prac
 
   sel.handleSongTap({ currentTarget: { dataset: { id: unconfirmedModel.id } } });
   sel.handleStart();
-  assert.equal(navUrls[0], '/pages/mapping/mapping?id=' + unconfirmedModel.id);
+  assert.equal(navUrls[0], '/subpackages/omr/mapping/mapping?id=' + unconfirmedModel.id);
 
   // practice 拦截歧义、过期映射、无效声部与缺失曲目
-  const { page: pAmbig } = loadPageModule(path.join('pages', 'practice', 'practice.js'), wxStub);
-  pAmbig.onLoad({ songId: ambiguousModel.id, role: 'S' });
+  const { page: pAmbig } = loadPageModule(path.join('subpackages', 'score', 'workbench', 'workbench.js'), wxStub);
+  pAmbig.onLoad({ mode: 'practice', songId: ambiguousModel.id, role: 'S' });
   assert.equal(pAmbig.data.phase, 'unsupported');
   assert.ok(pAmbig.data.notice.length > 0);
   assert.equal(redirectUrls.length, 0);
 
-  const { page: pStale } = loadPageModule(path.join('pages', 'practice', 'practice.js'), wxStub);
-  pStale.onLoad({ songId: staleModel.id, role: 'S' });
-  assert.ok(redirectUrls[0].startsWith('/pages/mapping/mapping?id=' + staleModel.id));
+  const { page: pStale } = loadPageModule(path.join('subpackages', 'score', 'workbench', 'workbench.js'), wxStub);
+  pStale.onLoad({ mode: 'practice', songId: staleModel.id, role: 'S' });
+  assert.ok(redirectUrls[0].startsWith('/subpackages/omr/mapping/mapping?id=' + staleModel.id));
 
-  const { page: pBadRole } = loadPageModule(path.join('pages', 'practice', 'practice.js'), wxStub);
-  assert.doesNotThrow(() => pBadRole.onLoad({ songId: 'demo-satb-warmup', role: 'X' }));
+  const { page: pBadRole } = loadPageModule(path.join('subpackages', 'score', 'workbench', 'workbench.js'), wxStub);
+  assert.doesNotThrow(() => pBadRole.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'X' }));
   assert.equal(pBadRole.data.phase, 'unsupported');
   assert.ok(pBadRole.data.notice.length > 0);
 
-  const { page: pMissing } = loadPageModule(path.join('pages', 'practice', 'practice.js'), wxStub);
-  pMissing.onLoad({ songId: 'imp-not-exist', role: 'S' });
+  const { page: pMissing } = loadPageModule(path.join('subpackages', 'score', 'workbench', 'workbench.js'), wxStub);
+  pMissing.onLoad({ mode: 'practice', songId: 'imp-not-exist', role: 'S' });
   assert.equal(pMissing.data.phase, 'unsupported');
   assert.ok(pMissing.data.notice.length > 0);
   assert.equal(redirectUrls.length, 1, '缺失的 imp-* 不得误跳映射页');
@@ -881,7 +879,7 @@ test('纯休止声部（firstPitch === null）：跳过起音不发 8Hz，previe
     getStorageSync: (k) => (storage.has(k) ? storage.get(k) : null),
     setNavigationBarTitle: () => {},
   });
-  page.onLoad({ songId: model.id, role: 'S' });
+  page.onLoad({ mode: 'practice', songId: model.id, role: 'S' });
   assert.equal(page.firstPitch, null);
   assert.equal(page.data.scoreRows.length, 0);
 
@@ -907,12 +905,12 @@ test('离线隐私与异常清理：零网络调用，handleMicFailure 停止录
   let stopped = 0;
   const networkCalls = [];
   const sharedApp = { globalData: { branding, lastPractice: { stale: true } } };
-  const { page } = loadPageModule(path.join('pages', 'practice', 'practice.js'), {
+  const { page } = loadPageModule(path.join('subpackages', 'score', 'workbench', 'workbench.js'), {
     request: () => networkCalls.push('request'),
     uploadFile: () => networkCalls.push('uploadFile'),
     setNavigationBarTitle: () => {},
   }, sharedApp);
-  page.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+  page.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
   page.recorder = { stop: () => { stopped += 1; } };
   page.comparison = { dummy: true };
   page.setData({ pianoOn: true });
@@ -961,15 +959,15 @@ test('英文 locale（en）：select / practice / result 渲染英文文案且�
   }
   assert.equal(hasCjk(sel.data.parts[0].name), false);
 
-  const { page: prac } = loadPageModule(path.join('pages', 'practice', 'practice.js'), wxEn, sharedApp);
-  prac.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+  const { page: prac } = loadPageModule(path.join('subpackages', 'score', 'workbench', 'workbench.js'), wxEn, sharedApp);
+  prac.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
   for (const k of ['title', 'cueButton', 'startButton', 'settingsTitle', 'bpmLabel', 'measureLabel', 'restIndicator']) {
     assert.equal(hasCjk(prac.data.branding.practice[k]), false, `practice.${k} 不得含中文`);
   }
   assert.equal(hasCjk(prac.data.roleName), false);
   assert.equal(hasCjk(prac.data.notice), false);
 
-  const { page: res } = loadPageModule(path.join('pages', 'result', 'result.js'), wxEn, sharedApp);
+  const { page: res } = loadPageModule(path.join('subpackages', 'practice', 'result', 'result.js'), wxEn, sharedApp);
   res.onLoad();
   for (const k of ['title', 'coverage', 'accuracy', 'problemMeasures', 'retryButton', 'measurePrefix']) {
     assert.equal(hasCjk(res.data.branding.result[k]), false, `result.${k} 不得含中文`);
@@ -977,7 +975,7 @@ test('英文 locale（en）：select / practice / result 渲染英文文案且�
   assert.equal(res.data.branding.result.measurePrefix, 'Measure ');
   assert.deepEqual(res.data.problemMeasures, [1]);
   assert.equal(hasCjk(titles[0]), false, 'select 导航栏标题不得含中文');
-  assert.ok(titles[1].endsWith(' · Soprano S'), 'practice 导航栏声部后缀应为英文');
+  assert.equal(titles[1], branding.en.workbench.title);
   assert.equal(hasCjk(titles[2]), false, 'result 导航栏标题不得含中文');
 });
 
@@ -1021,7 +1019,7 @@ test('多休止小节高亮：第 2 个休止块激活 rest-<idx>-1 而非 -0', 
     setStorageSync: (k, v) => storage.set(k, v),
     setNavigationBarTitle: () => {},
   });
-  page.onLoad({ songId: model.id, role: 'S' });
+  page.onLoad({ mode: 'practice', songId: model.id, role: 'S' });
   const tokens = page.data.scoreRows[0].notes;
   assert.equal(tokens.filter((t) => t.isRest).length, 2, '第 1 小节应有 2 个休止 token');
   assert.equal(tokens.filter((t) => t.isRest)[0].key, 'rest-0-0');
@@ -1079,12 +1077,12 @@ test('微信 en_US / en_GB locale 在 select / practice / result 均命中英文
     sel.onShow();
     assert.equal(sel.data.branding.select.title, 'Select Song & Part', `${lang} select 应为英文`);
 
-    const { page: prac } = loadPageModule(path.join('pages', 'practice', 'practice.js'), wxLocale, sharedApp);
-    prac.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+    const { page: prac } = loadPageModule(path.join('subpackages', 'score', 'workbench', 'workbench.js'), wxLocale, sharedApp);
+    prac.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
     assert.equal(prac.data.branding.practice.title, 'Practice', `${lang} practice 应为英文`);
     assert.equal(prac.data.roleName, 'Soprano S');
 
-    const { page: res } = loadPageModule(path.join('pages', 'result', 'result.js'), wxLocale, sharedApp);
+    const { page: res } = loadPageModule(path.join('subpackages', 'practice', 'result', 'result.js'), wxLocale, sharedApp);
     res.onLoad();
     assert.equal(res.data.branding.result.title, 'Practice Summary', `${lang} result 应为英文`);
   }
@@ -1093,13 +1091,13 @@ test('微信 en_US / en_GB locale 在 select / practice / result 均命中英文
 test('BPM 清空或非正数输入与非法 options.bpm 不得静默夹紧到 40', () => {
   for (const badOpt of ['0', '-10', '', 'abc']) {
     const { page } = loadPracticePage({ setNavigationBarTitle: () => {} });
-    page.onLoad({ songId: 'demo-satb-warmup', role: 'S', bpm: badOpt });
+    page.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S', bpm: badOpt });
     assert.equal(page.bpm, 90, `options.bpm=${JSON.stringify(badOpt)} 应回退到 bpmDefault=90`);
     assert.equal(page.data.bpm, 90);
   }
 
   const { page, calls } = loadPracticePage({ setNavigationBarTitle: () => {} });
-  page.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+  page.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
   page.handleBpmInput({ detail: { value: '120' } });
   assert.equal(page.bpm, 120);
   assert.equal(page.data.bpm, 120);
@@ -1161,11 +1159,11 @@ test('bindings 缺失 confirmed 字段（undefined）或缺失四声部时 selec
   assert.equal(sel.data.importedSongs.find((s) => s.id === emptyBindingsWithRev.id).pending, true);
   assert.equal(sel.data.importedSongs.find((s) => s.id === legacyNoRevEmpty.id).pending, false);
 
-  const { page: pUndef } = loadPageModule(path.join('pages', 'practice', 'practice.js'), wxStub);
-  pUndef.onLoad({ songId: undefinedConfirmedModel.id, role: 'S' });
-  assert.equal(redirects[0], '/pages/mapping/mapping?id=' + undefinedConfirmedModel.id);
+  const { page: pUndef } = loadPageModule(path.join('subpackages', 'score', 'workbench', 'workbench.js'), wxStub);
+  pUndef.onLoad({ mode: 'practice', songId: undefinedConfirmedModel.id, role: 'S' });
+  assert.equal(redirects[0], '/subpackages/omr/mapping/mapping?id=' + undefinedConfirmedModel.id);
 
-  const { page: pEmptyRev } = loadPageModule(path.join('pages', 'practice', 'practice.js'), wxStub);
-  pEmptyRev.onLoad({ songId: emptyBindingsWithRev.id, role: 'S' });
-  assert.equal(redirects[1], '/pages/mapping/mapping?id=' + emptyBindingsWithRev.id);
+  const { page: pEmptyRev } = loadPageModule(path.join('subpackages', 'score', 'workbench', 'workbench.js'), wxStub);
+  pEmptyRev.onLoad({ mode: 'practice', songId: emptyBindingsWithRev.id, role: 'S' });
+  assert.equal(redirects[1], '/subpackages/omr/mapping/mapping?id=' + emptyBindingsWithRev.id);
 });

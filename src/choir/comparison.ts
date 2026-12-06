@@ -120,10 +120,10 @@ export class PracticeComparison {
     const coverage=eligibleSeconds?Math.min(1,judgedSeconds/eligibleSeconds):0,accuracy=judgedSeconds?correctSeconds/judgedSeconds:null;
     const onsets=notes.filter(n=>n.onsetOffsetSeconds!==null),problems=new Set<number>();
     for(const [i,n]of notes.entries())if(n.eligibleSeconds&&(n.judgedSeconds/n.eligibleSeconds<.9||n.judgedSeconds&&n.correctSeconds/n.judgedSeconds<.8||n.onsetWithinTolerance===false)){
-      const target=this.plan.notes[i];this.plan.measures.forEach((m,k)=>{if(m.startSeconds<target.endSeconds&&m.endSeconds>target.startSeconds)problems.add(k);});
+      const target=this.plan.notes[i];this.plan.measures.forEach((m,k)=>{if(m.startSeconds<target.endSeconds&&m.endSeconds>target.startSeconds)problems.add(m.occurrenceIndex ?? k);});
     }
     if(restVoicingSeconds>.05)this.plan.measures.forEach((m,k)=>{
-      if(this.plan.rests.some(r=>evidence.some(f=>f.state==="pitched"&&Math.min(m.endSeconds,r.endSeconds,f.end)-Math.max(m.startSeconds,r.startSeconds,f.start)>.05)))problems.add(k);
+      if(this.plan.rests.some(r=>evidence.some(f=>f.state==="pitched"&&Math.min(m.endSeconds,r.endSeconds,f.end)-Math.max(m.startSeconds,r.startSeconds,f.start)>.05)))problems.add(m.occurrenceIndex ?? k);
     });
     return {version:1,fingerprint:this.fingerprint,role:this.plan.role,speed:this.plan.speed,octave:this.plan.octave,attempt:this.attempt,
       range:this.plan.measures.map(m=>({measure:m.measure,occurrence:m.occurrence})),notes,coverage,pitchAccuracy:accuracy,pitchConclusion:coverage>=.5?accuracy:null,eligibleSeconds,judgedSeconds,restVoicingSeconds,

@@ -38,19 +38,7 @@ function freshRequire(relPath) {
 }
 
 function loadM2StaffOmrBridge() {
-  const candidates = [
-    path.join(MP, 'utils', 'omr-staff.js'),
-    path.join(MP, 'subpackages', 'omr', 'index.js'),
-    path.join(MP, 'subpackages', 'omr', 'rasteromr.js'),
-    path.join(MP, 'subpackages', 'omr', 'omr.js'),
-  ];
-  for (const p of candidates) {
-    if (fs.existsSync(p)) {
-      delete require.cache[require.resolve(p)];
-      return require(p);
-    }
-  }
-  assert.fail('[FAIL_UNTIL_M2] Offline scanned staff OMR entrypoint missing (expected miniprogram/utils/omr-staff.js or miniprogram/subpackages/omr/)');
+  return freshRequire('subpackages/omr/utils/omr-staff.js');
 }
 
 function loadM2OmrStore() {
@@ -64,7 +52,7 @@ function loadM2OmrStore() {
 
 function loadM3ScorePdf() {
   const candidates = [
-    path.join(MP, 'utils', 'scorepdf.js'),
+    path.join(MP, 'subpackages', 'score', 'utils', 'scorepdf.js'),
     path.join(MP, 'subpackages', 'score', 'pdf.js'),
     path.join(MP, 'subpackages', 'score', 'scorepdf.js'),
   ];
@@ -74,7 +62,7 @@ function loadM3ScorePdf() {
       return require(p);
     }
   }
-  assert.fail('[FAIL_UNTIL_M3] Offline PDF export module missing (expected miniprogram/utils/scorepdf.js)');
+  assert.fail('[FAIL_UNTIL_M3] Offline PDF export module missing (expected miniprogram/subpackages/score/utils/scorepdf.js)');
 }
 
 async function verifyPdfDoc(bytes, minPages) {
@@ -134,7 +122,7 @@ test('T4-01: 11-page scanned choir score (身骑白马) full local offline inges
     assert.ok(imp.data.pdfKey, 'Multi-page PDF must register pending pdfKey');
     assert.equal(host.networkCalls.length, 0);
 
-    const pdfimage = freshRequire('utils/pdfimage.js');
+    const pdfimage = freshRequire('subpackages/omr/utils/pdfimage.js');
     assert.equal(typeof pdfimage.inspectPdfPages, 'function');
     assert.equal(typeof pdfimage.extractPageImage, 'function');
     const indexed = pdfimage.inspectPdfPages(new Uint8Array(pdfBytes));
@@ -147,10 +135,10 @@ test('T4-01: 11-page scanned choir score (身骑白马) full local offline inges
     // Step 2: Navigate to OMR staff mode and run genuine 11-page offline OMR
     imp.handlePdfFullStaffTap();
     const toOmr = host.lastNav();
-    assert.ok(toOmr && toOmr.url.startsWith('/pages/omr/omr?mode=staff'));
+    assert.ok(toOmr && toOmr.url.startsWith('/subpackages/omr/omr/omr?mode=staff'));
     const qOmr = host.queryOf(toOmr.url);
 
-    const omrPage = host.loadPage('pages/omr/omr.js');
+    const omrPage = host.loadPage('subpackages/omr/omr/omr.js');
     omrPage.onLoad({ mode: 'staff', pdfKey: qOmr.get('pdfKey'), title: qOmr.get('title') });
     const omrRes = await omrPage.recognizeStaffPdf(qOmr.get('pdfKey'), { yieldBetweenPages: false });
     assert.ok(omrRes && omrRes.result && omrRes.session, '11-page offline scanned OMR must succeed');
@@ -196,7 +184,7 @@ test('T4-01: 11-page scanned choir score (身骑白马) full local offline inges
     omrPage.handleConfirm();
 
     const toMap = host.lastNav();
-    assert.ok(toMap && toMap.url.startsWith('/pages/mapping/mapping?id='));
+    assert.ok(toMap && toMap.url.startsWith('/subpackages/omr/mapping/mapping?id='));
     const songId = host.queryOf(toMap.url).get('id');
 
     const omrstore = loadM2OmrStore();
@@ -207,7 +195,7 @@ test('T4-01: 11-page scanned choir score (身骑白马) full local offline inges
     assert.equal(omrstore.getOmr(songId, storedModel.revision).valid, true);
 
     // Step 4: Confirm SATB mapping (resolving any divisi/unison cleanly)
-    const mapPage = host.loadPage('pages/mapping/mapping.js');
+    const mapPage = host.loadPage('subpackages/omr/mapping/mapping.js');
     mapPage.onLoad({ id: songId });
     if (!mapPage.data.rows.every((r) => r.lane)) {
       const lanes = storedModel.lanes || [];
@@ -254,7 +242,7 @@ test('T4-01: 11-page scanned choir score (身骑白马) full local offline inges
     }
 
     // Step 5: Dual-view scoreview (Staff + Mixed) + multi-page PDF export + practice handoff
-    const sv = host.loadPage('pages/scoreview/scoreview.js');
+    const sv = host.loadPage('subpackages/score/workbench/workbench.js');
     sv.onLoad({ songId, role: 'S' });
     assert.equal(
       sv.data.fallback,
@@ -273,11 +261,10 @@ test('T4-01: 11-page scanned choir score (身骑白马) full local offline inges
     await verifyPdfDoc(host.files.get(pdfOut), 2);
 
     sv.handlePractice();
-    const q = host.queryOf();
-    assert.equal(q.get('songId'), songId);
-    assert.ok(q.has('role'));
-    const pr = host.loadPage('pages/practice/practice.js');
-    pr.onLoad({ songId: q.get('songId'), role: q.get('role'), bpm: q.get('bpm') || '' });
+    assert.equal(sv.data.mode, 'practice');
+    assert.equal(sv.data.songId, songId);
+    assert.ok(sv.role);
+    const pr = sv;
     assert.notEqual(pr.data.phase, 'unsupported');
     assert.equal(host.networkCalls.length, 0);
   } finally {
@@ -303,7 +290,7 @@ test('T4-02: 59-measure score (雨后轻风有香.musicxml) dual-view pagination
     imp.handleChoose();
     const songId = host.queryOf().get('id');
 
-    const mapPage = host.loadPage('pages/mapping/mapping.js');
+    const mapPage = host.loadPage('subpackages/omr/mapping/mapping.js');
     mapPage.onLoad({ id: songId });
     host.setActionSheetTap(0);
     mapPage.handleRowTap({ currentTarget: { dataset: { role: 'S' } } });
@@ -315,7 +302,7 @@ test('T4-02: 59-measure score (雨后轻风有香.musicxml) dual-view pagination
     assert.equal(mapPage.data.canConfirm, true);
     mapPage.handleConfirm();
 
-    const sv = host.loadPage('pages/scoreview/scoreview.js');
+    const sv = host.loadPage('subpackages/score/workbench/workbench.js');
     sv.onLoad({ songId, role: 'S' });
     assert.equal(sv.data.measureCount, 59);
     assert.equal(sv.data.viewportWidth, 360);
@@ -326,7 +313,7 @@ test('T4-02: 59-measure score (雨后轻风有香.musicxml) dual-view pagination
       sv.data.view === 'staff' || sv.data.view === 'mixed',
       '[FAIL_UNTIL_M3] scoreview must expose Staff/Mixed dual-view mode for 雨后轻风有香',
     );
-    const { buildFullScoreSource } = freshRequire('utils/scoredata.js');
+    const { buildFullScoreSource } = freshRequire('subpackages/score/utils/scoredata.js');
     const scorepdf = loadM3ScorePdf();
     const exportFn = scorepdf.exportScorePdf || scorepdf.generateScorePdf || scorepdf.exportPdf;
     assert.equal(typeof exportFn, 'function', '[FAIL_UNTIL_M3] scorepdf export function missing');
@@ -334,9 +321,8 @@ test('T4-02: 59-measure score (雨后轻风有香.musicxml) dual-view pagination
     await verifyPdfDoc(pdfOut.bytes || pdfOut, 2);
 
     sv.handlePractice();
-    const q = host.queryOf();
-    const pr = host.loadPage('pages/practice/practice.js');
-    pr.onLoad({ songId: q.get('songId'), role: q.get('role') || 'S', bpm: q.get('bpm') || '' });
+    assert.equal(sv.data.mode, 'practice');
+    const pr = sv;
     assert.equal(pr.data.bpm, 82);
     assert.equal(pr.data.measureCount, 59);
     pr.handleCue();
@@ -358,7 +344,7 @@ test('T4-03: Mid-song tempo-changing choir score practice under BPM slowdown/spe
     const { TempoClock } = loadCoreModel();
     const { songFromMusicXml, confirmMapping } = freshRequire('utils/songmodel.js');
     const { putSong } = freshRequire('utils/songstore.js');
-    const scoredata = freshRequire('utils/scoredata.js');
+    const scoredata = freshRequire('subpackages/score/utils/scoredata.js');
 
     const multiXml = makeMultiTempoXml({
       title: 'Multi-Tempo 60-120-80',
@@ -377,23 +363,19 @@ test('T4-03: Mid-song tempo-changing choir score practice under BPM slowdown/spe
     putSong(model);
 
     // 1) Test demo.musicxml (90 -> 72) at 45 BPM and 135 BPM via scoreview <-> practice round-trip
-    const prDemo = host.loadPage('pages/practice/practice.js');
-    prDemo.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+    const prDemo = host.loadPage('subpackages/score/workbench/workbench.js');
+    prDemo.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
     prDemo.handleBpmInput({ detail: { value: '45' } });
     assert.ok(Math.abs(prDemo.plan.durationSeconds - 24.0) < 1e-9);
     prDemo.handleScore();
-    const svDemo = host.loadPage('pages/scoreview/scoreview.js');
-    svDemo.onLoad({ songId: 'demo-satb-warmup', role: 'S', bpm: host.queryOf().get('bpm') });
-    svDemo.handlePractice();
-    assert.equal(
-      host.queryOf().get('bpm'),
-      '45',
-      '[FAIL_UNTIL_M4] scoreview -> practice must preserve 45 BPM across round-trip',
-    );
+    assert.equal(prDemo.data.mode, 'view');
+    prDemo.handlePractice();
+    assert.equal(prDemo.data.mode, 'practice');
+    assert.equal(prDemo.data.bpm, 45);
 
     // 2) Test 60 -> 120 -> 80 scaled 1.5x (90 -> 180 -> 120) with active metronome, piano, and cursor
-    const pr = host.loadPage('pages/practice/practice.js');
-    pr.onLoad({ songId: model.id, role: 'S', bpm: '90' });
+    const pr = host.loadPage('subpackages/score/workbench/workbench.js');
+    pr.onLoad({ mode: 'practice', songId: model.id, role: 'S', bpm: '90' });
     pr.toggleMetronome();
     pr.togglePiano();
     await pr.handleStart();
@@ -468,7 +450,7 @@ test('T4-04: Vector PDF OMR (recognizeStaffDoc) preservation alongside scanned P
   assert.equal(await staffOmr.isStaffPdf(scannedPdf, pdfjs.OPS), false);
   if (scannedPdf && typeof scannedPdf.destroy === 'function') await scannedPdf.destroy();
 
-  const pdfimage = freshRequire('utils/pdfimage.js');
+  const pdfimage = freshRequire('subpackages/omr/utils/pdfimage.js');
   const indexed = pdfimage.inspectPdfPages(new Uint8Array(scannedBytes));
   const p1Img = pdfimage.extractPageImage(new Uint8Array(scannedBytes), indexed.pages[0]);
   const { PDFDocument } = loadPdfLib();
@@ -525,7 +507,7 @@ test('T4-05: Offline privacy & missing-mic rehearsal across pages + zh/en i18n s
   const hostEn = createWxHost({ language: 'en', hasRecorder: false, throwOnNetwork: true, windowWidth: 360, windowHeight: 640 });
   try {
     const appEn = hostEn.bootApp();
-    const requiredSections = ['home', 'select', 'importPage', 'omrPage', 'mapping', 'scorePage', 'practice', 'result', 'about'];
+    const requiredSections = ['select', 'importPage', 'omrPage', 'mapping', 'scorePage', 'practice', 'result', 'about', 'shareLanding'];
     for (const sec of requiredSections) {
       assert.ok(
         appEn.globalData.branding.en && appEn.globalData.branding.en[sec],
@@ -533,17 +515,19 @@ test('T4-05: Offline privacy & missing-mic rehearsal across pages + zh/en i18n s
       );
     }
 
-    const idx = hostEn.loadPage('pages/index/index.js');
-    idx.onLoad({});
+    const landing = hostEn.loadPage('pages/share-landing/index.js');
+    landing.onLoad({});
+    assert.equal(landing.data.branding.shareLanding.libraryButton, 'Go to Library');
+    assert.deepEqual(hostEn.lastNav(), { type: 'switchTab', url: '/pages/select/select' });
     const sel = hostEn.loadPage('pages/select/select.js');
     sel.onLoad({});
     sel.show();
-    const sv = hostEn.loadPage('pages/scoreview/scoreview.js');
+    const sv = hostEn.loadPage('subpackages/score/workbench/workbench.js');
     sv.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
     sv.handlePractice();
 
-    const pr = hostEn.loadPage('pages/practice/practice.js');
-    pr.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+    const pr = hostEn.loadPage('subpackages/score/workbench/workbench.js');
+    pr.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
     assert.equal(pr.data.demoMode, true);
     await pr.handleStart();
     hostEn.advanceAudioClock(2.5);
@@ -560,9 +544,9 @@ test('T4-05: Offline privacy & missing-mic rehearsal across pages + zh/en i18n s
   const hostZh = createWxHost({ language: 'zh_CN', hasRecorder: false, throwOnNetwork: true, windowWidth: 360, windowHeight: 640 });
   try {
     const appZh = hostZh.bootApp();
-    assert.equal(appZh.globalData.branding.home.startButton, '选曲练唱');
-    const pr = hostZh.loadPage('pages/practice/practice.js');
-    pr.onLoad({ songId: 'demo-satb-warmup', role: 'S' });
+    assert.equal(appZh.globalData.branding.select.startPractice, '进入练唱');
+    const pr = hostZh.loadPage('subpackages/score/workbench/workbench.js');
+    pr.onLoad({ mode: 'practice', songId: 'demo-satb-warmup', role: 'S' });
     assert.equal(pr.data.branding.practice.startButton, '开始练唱');
     assert.equal(hostZh.networkCalls.length, 0);
   } finally {
@@ -623,17 +607,17 @@ test('T4-06: Ambiguous divisi / unconfirmed mapping gate blocks scoreview/PDF/pr
     assert.ok(partialRes.issues.some((i) => i.code === 'unassigned'));
 
     // 3) Unconfirmed model blocks scoreview, practice, and PDF export
-    const svBlocked = host.loadPage('pages/scoreview/scoreview.js');
+    const svBlocked = host.loadPage('subpackages/score/workbench/workbench.js');
     svBlocked.onLoad({ songId: model.id });
     assert.equal(svBlocked.data.fallback, true);
     assert.equal(svBlocked.data.fallbackSystems.length, 0);
 
-    const prBlocked = host.loadPage('pages/practice/practice.js');
-    prBlocked.onLoad({ songId: model.id, role: 'S' });
+    const prBlocked = host.loadPage('subpackages/score/workbench/workbench.js');
+    prBlocked.onLoad({ mode: 'practice', songId: model.id, role: 'S' });
     assert.equal(host.lastNav().type, 'redirect');
-    assert.ok(host.lastNav().url.startsWith('/pages/mapping/mapping'));
+    assert.ok(host.lastNav().url.startsWith('/subpackages/omr/mapping/mapping'));
 
-    const { buildFullScoreSource } = freshRequire('utils/scoredata.js');
+    const { buildFullScoreSource } = freshRequire('subpackages/score/utils/scoredata.js');
     assert.throws(() => buildFullScoreSource(model.id), (err) => err && err.code === 'SCORE_MAPPING_REQUIRED');
 
     const scorepdf = loadM3ScorePdf();
@@ -668,14 +652,14 @@ test('T4-06: Ambiguous divisi / unconfirmed mapping gate blocks scoreview/PDF/pr
     const confirmed = confirmMapping(model, resolvedBindings);
     putSong(confirmed);
 
-    const svOk = host.loadPage('pages/scoreview/scoreview.js');
+    const svOk = host.loadPage('subpackages/score/workbench/workbench.js');
     svOk.onLoad({ songId: confirmed.id, role: 'S' });
     assert.equal(svOk.data.fallback, false);
     const pdfOut = await exportFn(buildFullScoreSource(confirmed.id), { view: 'mixed' });
     await verifyPdfDoc(pdfOut.bytes || pdfOut, 1);
 
-    const prOk = host.loadPage('pages/practice/practice.js');
-    prOk.onLoad({ songId: confirmed.id, role: 'A' });
+    const prOk = host.loadPage('subpackages/score/workbench/workbench.js');
+    prOk.onLoad({ mode: 'practice', songId: confirmed.id, role: 'A' });
     assert.equal(prOk.data.phase, 'ready');
     assert.equal(prOk.plan.notes[0].pitch, 76); // E5 assigned to A
   } finally {
@@ -739,24 +723,24 @@ test('T4-07: Source revision edit & re-proofing invalidation across OMR sidecar,
     const staleRecord = { ...mA, xml: xmlB, revision: mB0.revision };
     putSong(staleRecord);
 
-    const svStale = host.loadPage('pages/scoreview/scoreview.js');
+    const svStale = host.loadPage('subpackages/score/workbench/workbench.js');
     svStale.onLoad({ songId: staleRecord.id });
     assert.equal(svStale.data.fallback, true);
     assert.equal(svStale.data.fallbackSystems.length, 0);
 
-    const prStale = host.loadPage('pages/practice/practice.js');
-    prStale.onLoad({ songId: staleRecord.id, role: 'S' });
+    const prStale = host.loadPage('subpackages/score/workbench/workbench.js');
+    prStale.onLoad({ mode: 'practice', songId: staleRecord.id, role: 'S' });
     assert.equal(host.lastNav().type, 'redirect');
-    assert.ok(host.lastNav().url.startsWith('/pages/mapping/mapping'));
+    assert.ok(host.lastNav().url.startsWith('/subpackages/omr/mapping/mapping'));
 
     // 4) Re-confirming at revision_B restores scoreview & practice
     const reconfirmed = confirmMapping(staleRecord, bindings);
     putSong(reconfirmed);
-    const svOk = host.loadPage('pages/scoreview/scoreview.js');
+    const svOk = host.loadPage('subpackages/score/workbench/workbench.js');
     svOk.onLoad({ songId: reconfirmed.id, role: 'S' });
     assert.equal(svOk.data.fallback, false);
-    const prOk = host.loadPage('pages/practice/practice.js');
-    prOk.onLoad({ songId: reconfirmed.id, role: 'S' });
+    const prOk = host.loadPage('subpackages/score/workbench/workbench.js');
+    prOk.onLoad({ mode: 'practice', songId: reconfirmed.id, role: 'S' });
     assert.equal(prOk.data.phase, 'ready');
     assert.equal(prOk.plan.notes[0].pitch, 74); // D5 after source edit
   } finally {

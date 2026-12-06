@@ -229,41 +229,40 @@ test('T2-F01-03: Working tree has no .agents/teamwork/ metadata or temp artifact
   assert.deepEqual(bad, [], `Disallowed metadata/temp files in repo status: ${bad.join('; ')}`);
 });
 
-test('T2-F01-04: Simulator CSS/API regressions fixed in f019544f stay fixed', async () => {
+test('T2-F01-04: Active pages preserve simulator compatibility and retired pages are removed', () => {
   const appJson = JSON.parse(fs.readFileSync(path.join(MP, 'app.json'), 'utf8'));
-  assert.equal(appJson.permission && appJson.permission['scope.record'], undefined, 'app.json must not declare deprecated scope.record permission');
-
-  const host = createWxHost();
+  assert.equal(appJson.permission?.['scope.record'], undefined, 'app.json must omit deprecated scope.record');
+  for (const route of ['pages/index', 'pages/spike', 'subpackages/omr/index', 'subpackages/score/index']) {
+    assert.equal(fs.existsSync(path.join(MP, route)), false, route + ' must be removed');
+  }
+  const host = createWxHost({ windowWidth: 360 });
   try {
     let deprecatedCalled = false;
-    host.stub.getSystemInfoSync = () => {
-      deprecatedCalled = true;
-      return { brand: 'deprecated', model: 'deprecated', system: 'deprecated', SDKVersion: '0' };
-    };
-    const spike = host.loadPage('pages/spike/spike');
-    spike.onLoad();
-    await new Promise((r) => setTimeout(r, 20));
-    assert.equal(deprecatedCalled, false, 'spike.js must prefer getDeviceInfo/getAppBaseInfo over getSystemInfoSync');
-    assert.match(spike.data.device, /Apple|iPhone|iOS/);
+    host.stub.getSystemInfoSync = () => { deprecatedCalled = true; return {}; };
+    const score = host.loadPage('subpackages/score/workbench/workbench');
+    score.onLoad({ songId: 'demo-satb-warmup' });
+    assert.equal(deprecatedCalled, false, 'Score view must prefer getWindowInfo');
+    assert.ok(score.data.viewportWidth > 0);
+    assert.equal(score.data.fallback, false);
   } finally {
     host.cleanup();
   }
 });
 
-test('T2-F01-05: All registered pages in app.json tolerate empty onLoad({}) without throwing', async () => {
+test('T2-F01-05: All registered pages in app.json tolerate empty onLoad({}) without throwing', () => {
   const appJson = JSON.parse(fs.readFileSync(path.join(MP, 'app.json'), 'utf8'));
-  assert.ok(Array.isArray(appJson.pages) && appJson.pages.length >= 10);
+  assert.deepEqual(appJson.pages, ['pages/select/select', 'pages/import/import', 'pages/about/about', 'pages/share-landing/index']);
+  assert.deepEqual(appJson.tabBar.list.map(({ pagePath, text }) => [pagePath, text]), [
+    ['pages/select/select', '曲库'], ['pages/import/import', '导入'], ['pages/about/about', '我的'],
+  ]);
+  const routes = [...appJson.pages, ...appJson.subpackages.flatMap(({ root, pages }) => pages.map((page) => root + '/' + page))];
   const host = createWxHost();
   try {
     host.bootApp();
-    for (const relPage of appJson.pages) {
-      const page = host.loadPage(`${relPage}.js`);
-      assert.doesNotThrow(() => page.onLoad({}), `${relPage}.onLoad({}) threw`);
-      if (relPage.endsWith('/spike')) {
-        await new Promise((r) => setTimeout(r, 40));
-      } else {
-        assert.ok(page.data.branding !== undefined || page.data.text !== undefined, `${relPage} must populate branding or text on onLoad({})`);
-      }
+    for (const route of routes) {
+      const page = host.loadPage(route);
+      assert.doesNotThrow(() => page.onLoad({}), route + '.onLoad({}) threw');
+      assert.ok(page.data.branding, route + ' must populate branding on onLoad({})');
     }
   } finally {
     host.cleanup();
@@ -418,7 +417,7 @@ test('T1-F12-01: build-wechat-vendor.mjs rebuilds all vendor bundles + manifest.
   }
 });
 
-test('T1-F12-02: [FAIL_UNTIL_M5] verify-wechat.mjs enforces main <= 2 MB, each subpackage <= 2 MB, total <= 30 MB', () => {
+test('T1-F12-02: [FAIL_UNTIL_M5] verify-wechat.mjs enforces main < 2 MiB, each subpackage < 2 MiB, total <= 30 MiB', () => {
   const verifySrc = fs.readFileSync(path.join(ROOT, 'scripts', 'verify-wechat.mjs'), 'utf8');
   assert.match(
     verifySrc,
@@ -442,7 +441,7 @@ test('T1-F12-03: [FAIL_UNTIL_M5] zh and en i18n parity in branding.js across all
   const brandingPath = path.join(MP, 'config', 'branding.js');
   delete require.cache[require.resolve(brandingPath)];
   const branding = require(brandingPath);
-  const requiredSections = ['home', 'select', 'importPage', 'omrPage', 'mapping', 'scorePage', 'practice', 'result', 'about'];
+  const requiredSections = ['select', 'importPage', 'omrPage', 'mapping', 'scorePage', 'practice', 'result', 'about', 'shareLanding', 'workbench'];
   const missing = [];
 
   for (const sec of requiredSections) {
@@ -539,7 +538,7 @@ test('T2-F12-03: [FAIL_UNTIL_M5] Incomplete en i18n key parity detected across e
   const brandingPath = path.join(MP, 'config', 'branding.js');
   delete require.cache[require.resolve(brandingPath)];
   const branding = require(brandingPath);
-  const sections = ['home', 'select', 'importPage', 'omrPage', 'mapping', 'scorePage', 'practice', 'result', 'about'];
+  const sections = ['select', 'importPage', 'omrPage', 'mapping', 'scorePage', 'practice', 'result', 'about', 'shareLanding', 'workbench'];
   const missingSections = sections.filter((s) => !branding.en || !branding.en[s]);
   assert.deepEqual(missingSections, [], `[FAIL_UNTIL_M5] Missing en sections: ${missingSections.join(', ')}`);
 
@@ -555,7 +554,8 @@ test('T2-F12-04: [FAIL_UNTIL_M5] app.js switches cleanly between zh_CN, en-US, a
   try {
     const enApp = enHost.bootApp();
     const enBranding = enApp.globalData.branding;
-    assert.equal(enBranding.home.startButton, 'Choose a song');
+    assert.equal(enBranding.select.startPractice, 'Start Practice');
+    assert.equal(enBranding.shareLanding.libraryButton, 'Go to Library');
     assert.ok(enBranding.select && enBranding.select.startPractice && !/[\u4e00-\u9fff]/.test(enBranding.select.startPractice),
       '[FAIL_UNTIL_M5] app.js must apply English select strings when language=en-US');
     assert.ok(enBranding.importPage && enBranding.importPage.title && !/[\u4e00-\u9fff]/.test(enBranding.importPage.title),
@@ -579,7 +579,7 @@ test('T2-F12-04: [FAIL_UNTIL_M5] app.js switches cleanly between zh_CN, en-US, a
         zhHost.stub.getAppBaseInfo = () => ({});
       }
       const zhApp = zhHost.bootApp();
-      assert.equal(zhApp.globalData.branding.home.startButton, '选曲练唱');
+      assert.equal(zhApp.globalData.branding.select.startPractice, '进入练唱');
     } finally {
       zhHost.cleanup();
     }
@@ -681,10 +681,10 @@ test('T2-F13-01: Assertion integrity: E2E suite uses zero .skip/.only and zero b
 test('T2-F13-02: verify-wechat.mjs detects broken WXML and unregistered route in isolated sandbox', () => {
   const sandbox = createSandboxCopy();
   try {
-    const indexWxml = path.join(sandbox, 'miniprogram', 'pages', 'index', 'index.wxml');
-    fs.appendFileSync(indexWxml, '\n<view><text>unclosed');
-    const indexJs = path.join(sandbox, 'miniprogram', 'pages', 'index', 'index.js');
-    fs.appendFileSync(indexJs, "\nfunction __badNav() { wx.navigateTo({ url: '/pages/nonexistent/nonexistent' }); }\n");
+    const landingWxml = path.join(sandbox, 'miniprogram', 'pages', 'share-landing', 'index.wxml');
+    fs.appendFileSync(landingWxml, '\n<view><text>unclosed');
+    const landingJs = path.join(sandbox, 'miniprogram', 'pages', 'share-landing', 'index.js');
+    fs.appendFileSync(landingJs, "\nfunction __badNav() { wx.navigateTo({ url: '/pages/nonexistent/nonexistent' }); }\n");
 
     const res = runVerifyInSandbox(sandbox);
     assert.equal(res.status, 1, 'verify-wechat.mjs must fail on broken WXML + unregistered route');
@@ -703,15 +703,15 @@ test('T2-F13-03: vendor/manifest.json SHA-256 hashes match actual miniprogram/ve
     assert.ok(fs.existsSync(bundlePath), `Missing vendor bundle ${name}.js`);
     assert.equal(sha256File(bundlePath), meta.sha256, `manifest.json sha256 mismatch for ${name}.js`);
   }
-  const licensePath = path.join(MP, 'piano', 'LICENSE.txt');
-  assert.ok(fs.existsSync(licensePath) && fs.statSync(licensePath).size > 100, 'miniprogram/piano/LICENSE.txt must exist and be non-empty');
+  const licensePath = path.join(MP, 'subpackages', 'practice', 'piano', 'LICENSE.txt');
+  assert.ok(fs.existsSync(licensePath) && fs.statSync(licensePath).size > 100, 'miniprogram/subpackages/practice/piano/LICENSE.txt must exist and be non-empty');
 });
 
 test('T2-F13-04: Performance timing guard: 59-measure 雨后轻风有香 pipeline completes < 2000 ms with 0 layout violations', () => {
   const { songFromMusicXml, confirmMapping } = require(path.join(MP, 'utils', 'songmodel.js'));
   const { putSong, removeSong } = require(path.join(MP, 'utils', 'songstore.js'));
-  const { buildScoreData } = require(path.join(MP, 'utils', 'scoredata.js'));
-  const { layoutScore } = require(path.join(MP, 'utils', 'scorelayout.js'));
+  const { buildScoreData } = require(path.join(MP, 'subpackages', 'score', 'utils', 'scoredata.js'));
+  const { layoutScore } = require(path.join(MP, 'subpackages', 'score', 'utils', 'scorelayout.js'));
 
   const host = createWxHost();
   try {
@@ -756,12 +756,13 @@ test('T2-F13-05: Sandbox helper createSandboxCopy/cleanupDir creates zero persis
 // Tier 3 Pairwise Integrations in R1/R5/R6 Scope (T3-14, T3-15)
 // ============================================================================
 
-test('T3-14: [FAIL_UNTIL_M5] Subpackage boundary: OMR & Score/PDF bundles stay in registered subpackages <= 2 MB, main <= 2 MB', () => {
+test('T3-14: [FAIL_UNTIL_M5] Subpackage boundary: OMR & Score/PDF bundles stay in registered subpackages < 2 MiB, main < 2 MiB', () => {
   const appJson = JSON.parse(fs.readFileSync(path.join(MP, 'app.json'), 'utf8'));
   const subpackages = appJson.subpackages || appJson.subPackages || [];
   const roots = subpackages.map((s) => s.root);
   assert.ok(roots.includes('subpackages/omr'), '[FAIL_UNTIL_M5] app.json must register subpackages/omr');
   assert.ok(roots.includes('subpackages/score'), '[FAIL_UNTIL_M5] app.json must register subpackages/score');
+  assert.ok(roots.includes('subpackages/practice'), 'app.json must register subpackages/practice');
 
   for (const sub of subpackages) {
     const subDir = path.join(MP, sub.root);

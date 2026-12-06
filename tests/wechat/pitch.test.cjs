@@ -1,6 +1,6 @@
 /**
  * 小程序端 MPM 基频检测与帧分析测试。
- * 等价性：同一合成信号，miniprogram/utils/pitch.js 的输出与 pitchy 4.1.0 对齐；
+ * 等价性：同一合成信号，miniprogram/subpackages/practice/utils/pitch.js 的输出与 pitchy 4.1.0 对齐；
  * 门限语义与 src/choir/pitch.ts 一致（4096/1024、0.85、60–1500 Hz）。
  * 运行：node --test tests/wechat/
  */
@@ -9,7 +9,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
-const { PITCH_WINDOW, PITCH_HOP, PitchDetector, WindowedPitchAnalyzer } = require('../../miniprogram/utils/pitch.js');
+const { PITCH_WINDOW, PITCH_HOP, PitchDetector, WindowedPitchAnalyzer } = require('../../miniprogram/subpackages/practice/utils/pitch.js');
 
 const SR = 16000;
 

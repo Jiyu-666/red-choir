@@ -109,14 +109,15 @@ Page({
         const branding = resolveSelectBranding();
         const first = SONGS[0];
         const parts = (branding.select && branding.select.parts) || [];
-        this.requestedSongId = options && options.songId;
+        this.requestedSongId = this.consumePendingSongId() || options?.songId;
         this.setData({
             branding,
             songs: isEnglishLocale() ? SONGS.map((song) => ({
                 ...song, title: song.titleEn || song.title, subtitle: song.subtitleEn || song.subtitle,
             })) : SONGS,
             parts,
-            selectedSongId: first ? first.id : '',
+            selectedSongId: this.requestedSongId && getSong(this.requestedSongId)
+                ? this.requestedSongId : first?.id || '',
             selectedPartId: parts[0] ? parts[0].id : '',
             notice: '',
         });
@@ -127,13 +128,19 @@ Page({
         }
     },
 
+    consumePendingSongId() {
+        const id = app.globalData.pendingSelectSongId;
+        delete app.globalData.pendingSelectSongId;
+        return id;
+    },
+
     onShow() {
         // 导入/确认声部后返回时刷新导入曲列表
         const branding = this.data.branding || resolveSelectBranding();
         const selectText = branding.select || DEFAULT_SELECT_ZH;
         let imported = [];
         try { imported = listSongs(); } catch (err) { imported = []; }
-        const requestedId = this.requestedSongId;
+        const requestedId = this.consumePendingSongId() || this.requestedSongId;
         this.requestedSongId = undefined;
         this.setData({
             importedSongs: imported.map((m) => {
@@ -164,7 +171,7 @@ Page({
                     isDraft,
                 };
             }),
-            selectedSongId: imported.some((model) => model.id === requestedId)
+            selectedSongId: imported.some((model) => model.id === requestedId) || SONGS.some((song) => song.id === requestedId)
                 ? requestedId : this.data.selectedSongId,
             notice: '',
         });
@@ -179,11 +186,11 @@ Page({
     },
 
     handleImport() {
-        wx.navigateTo({ url: '/pages/import/import' });
+        wx.switchTab({ url: '/pages/import/import' });
     },
 
     handleOmr() {
-        wx.navigateTo({ url: '/pages/omr/omr' });
+        wx.navigateTo({ url: '/subpackages/omr/omr/omr' });
     },
 
     handleToggleCloudPanel() {
@@ -261,7 +268,7 @@ Page({
     },
 
     handleReviewParts(event) {
-        wx.navigateTo({ url: '/pages/mapping/mapping?id=' + encodeURIComponent(event.currentTarget.dataset.id) });
+        wx.navigateTo({ url: '/subpackages/omr/mapping/mapping?id=' + encodeURIComponent(event.currentTarget.dataset.id) });
     },
 
     /** 混排总谱需要四声部齐备；存在歧义禁止放行；未确认声部先去映射页。 */
@@ -275,10 +282,10 @@ Page({
             return;
         }
         if (imported && (imported.pending || imported.cloudDraft) && !imported.isDraft) {
-            wx.navigateTo({ url: '/pages/mapping/mapping?id=' + selectedSongId });
+            wx.navigateTo({ url: '/subpackages/omr/mapping/mapping?id=' + selectedSongId });
             return;
         }
-        wx.navigateTo({ url: '/pages/scoreview/scoreview?songId=' + selectedSongId + (imported?.isDraft ? '&draft=1' : '') });
+        wx.navigateTo({ url: '/subpackages/score/workbench/workbench?mode=view&songId=' + selectedSongId + (imported?.isDraft ? '&draft=1' : '') });
     },
 
     handleStart() {
@@ -292,11 +299,11 @@ Page({
         }
         if (imported && ((imported.pending || imported.cloudDraft) && !imported.isDraft || imported.isDraft && !getSong(imported.id)?.mapping)) {
             // 未确认声部：先去映射页
-            wx.navigateTo({ url: '/pages/mapping/mapping?id=' + selectedSongId });
+            wx.navigateTo({ url: '/subpackages/omr/mapping/mapping?id=' + selectedSongId });
             return;
         }
         wx.navigateTo({
-            url: '/pages/practice/practice?songId=' + selectedSongId + '&role=' + selectedPartId
+            url: '/subpackages/score/workbench/workbench?mode=practice&songId=' + selectedSongId + '&role=' + selectedPartId
                 + (imported?.isDraft ? '&draft=1' : ''),
         });
     },

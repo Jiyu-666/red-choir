@@ -4,6 +4,7 @@
  * - 单曲：storage key 'song:<id>' = 完整模型 JSON
  * - 超过 STORAGE_LIMIT 的模型改走文件系统（USER_DATA_PATH/songs/<id>.json），
  *   索引项标记 fileBacked，读取时自动分流。
+ * - 读取与写入统一归一化 ScoreRightsMetadata（pre-v1.0 旧记录默认双出口 fail-closed）。
  * 失败（容量满/读写异常）原样抛出，由页面提示，不静默丢失。
  */
 
@@ -11,6 +12,172 @@ const { stageOmr, removeOmr, utf8ByteLength } = require('./omrstore.js');
 const INDEX_KEY = 'songs:index';
 const SONG_PREFIX = 'song:';
 const STORAGE_LIMIT = 900 * 1024; // 单曲 storage 上限（留余量，总限额 10MB 共享）
+
+const LICENSE_SOURCES = [
+  'user_imported',
+  'public_domain',
+  'original_cc0',
+  'choir_authorized',
+  'private_rehearsal',
+];
+const VISIBILITY_SCOPES = [
+  'public_curated',
+  'private_local',
+  'choir_only',
+  'share_readonly',
+];
+const CONTENT_STATUSES = [
+  'active',
+  'pending_review',
+  'rejected',
+  'revoked',
+  'takedown',
+];
+
+const DEMO_RIGHTS_BY_ID = {
+  'demo-jasmine-flower': {
+    licenseSource: 'public_domain',
+    visibility: 'public_curated',
+    allowForwardAndBackup: true,
+    allowVectorPdfExport: true,
+    choirId: null,
+    ownerOpenId: null,
+    contentStatus: 'active',
+    rightsConfirmedByUser: true,
+  },
+  'demo-satb-warmup': {
+    licenseSource: 'original_cc0',
+    visibility: 'public_curated',
+    allowForwardAndBackup: true,
+    allowVectorPdfExport: true,
+    choirId: null,
+    ownerOpenId: null,
+    contentStatus: 'active',
+    rightsConfirmedByUser: true,
+  },
+};
+
+function defaultVisibilityForSource(licenseSource) {
+  if (licenseSource === 'public_domain' || licenseSource === 'original_cc0') return 'public_curated';
+  if (licenseSource === 'choir_authorized') return 'choir_only';
+  return 'private_local';
+}
+
+function normalizeOptionalId(value) {
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+function legacyFailClosedRights() {
+  return {
+    licenseSource: 'user_imported',
+    visibility: 'private_local',
+    allowForwardAndBackup: false,
+    allowVectorPdfExport: false,
+    choirId: null,
+    ownerOpenId: null,
+    contentStatus: 'active',
+    rightsConfirmedByUser: false,
+  };
+}
+
+function extractRawRights(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  if ('id' in entry || 'xml' in entry || 'rights' in entry) {
+    return entry.rights && typeof entry.rights === 'object' ? entry.rights : null;
+  }
+  if (
+    'licenseSource' in entry ||
+    'visibility' in entry ||
+    'allowForwardAndBackup' in entry ||
+    'allowVectorPdfExport' in entry ||
+    'contentStatus' in entry ||
+    'rightsConfirmedByUser' in entry
+  ) {
+    return entry;
+  }
+  return null;
+}
+
+function normalizeSongRights(entry) {
+  const demoId = entry && typeof entry === 'object' && typeof entry.id === 'string' ? entry.id : '';
+  const raw = extractRawRights(entry);
+  if (!raw) {
+    if (demoId && DEMO_RIGHTS_BY_ID[demoId]) {
+      return { ...DEMO_RIGHTS_BY_ID[demoId] };
+    }
+    return legacyFailClosedRights();
+  }
+
+  const fallbackDemo = demoId && DEMO_RIGHTS_BY_ID[demoId] ? DEMO_RIGHTS_BY_ID[demoId] : null;
+  const licenseSource = LICENSE_SOURCES.includes(raw.licenseSource)
+    ? raw.licenseSource
+    : (fallbackDemo ? fallbackDemo.licenseSource : 'user_imported');
+  const isPrivateRehearsal = licenseSource === 'private_rehearsal';
+  const visibility = isPrivateRehearsal
+    ? 'private_local'
+    : (VISIBILITY_SCOPES.includes(raw.visibility)
+      ? raw.visibility
+      : (fallbackDemo ? fallbackDemo.visibility : defaultVisibilityForSource(licenseSource)));
+  const contentStatus = CONTENT_STATUSES.includes(raw.contentStatus)
+    ? raw.contentStatus
+    : 'active';
+  const rightsConfirmedByUser = typeof raw.rightsConfirmedByUser === 'boolean'
+    ? raw.rightsConfirmedByUser
+    : (fallbackDemo ? fallbackDemo.rightsConfirmedByUser : false);
+
+  const allowForwardAndBackup = isPrivateRehearsal
+    ? false
+    : (typeof raw.allowForwardAndBackup === 'boolean'
+      ? raw.allowForwardAndBackup
+      : (fallbackDemo ? fallbackDemo.allowForwardAndBackup : false));
+
+  const allowVectorPdfExport = isPrivateRehearsal
+    ? false
+    : (typeof raw.allowVectorPdfExport === 'boolean'
+      ? raw.allowVectorPdfExport
+      : (rightsConfirmedByUser ? true : (fallbackDemo ? fallbackDemo.allowVectorPdfExport : false)));
+
+  return {
+    licenseSource,
+    visibility,
+    allowForwardAndBackup,
+    allowVectorPdfExport,
+    choirId: normalizeOptionalId(raw.choirId),
+    ownerOpenId: normalizeOptionalId(raw.ownerOpenId),
+    contentStatus,
+    rightsConfirmedByUser,
+  };
+}
+
+function withNormalizedRights(model) {
+  if (!model || typeof model !== 'object') return null;
+  return { ...model, rights: normalizeSongRights(model) };
+}
+
+function checkSongExportRights(entry) {
+  const rights = normalizeSongRights(entry);
+  if (rights.contentStatus !== 'active') {
+    return { allowed: false, reason: 'RIGHTS_REVOKED', rights };
+  }
+  if (rights.licenseSource === 'private_rehearsal') {
+    return { allowed: false, reason: 'PRIVATE_REHEARSAL_BLOCKED', rights };
+  }
+  if (rights.allowVectorPdfExport !== true) {
+    return { allowed: false, reason: 'EXPORT_RIGHTS_UNCONFIRMED', rights };
+  }
+  return { allowed: true, reason: 'OK', rights };
+}
+
+function canExportVectorPdf(entry) {
+  return checkSongExportRights(entry).allowed;
+}
+
+function canForwardAndBackup(entry) {
+  const rights = normalizeSongRights(entry);
+  if (rights.contentStatus !== 'active') return false;
+  if (rights.licenseSource === 'private_rehearsal') return false;
+  return rights.allowForwardAndBackup === true;
+}
 
 function readIndex() {
   try {
@@ -40,9 +207,9 @@ function getSong(id) {
     if (raw.fileBacked) {
       const fs = wx.getFileSystemManager();
       const text = fs.readFileSync(raw.path, 'utf8');
-      return JSON.parse(text);
+      return withNormalizedRights(JSON.parse(text));
     }
-    return raw.model || null;
+    return withNormalizedRights(raw.model || null);
   } catch (err) {
     return null;
   }
@@ -53,8 +220,9 @@ function putSong(model, sidecar) {
   if (sidecar && (sidecar.songId !== model.id || sidecar.revision !== model.revision)) {
     throw new Error('OMR sidecar does not match the score');
   }
-  const json = JSON.stringify(model);
-  const key = SONG_PREFIX + model.id;
+  const normalizedModel = withNormalizedRights(model);
+  const json = JSON.stringify(normalizedModel);
+  const key = SONG_PREFIX + normalizedModel.id;
   const prev = wx.getStorageSync(key);
   const ids = readIndex();
   const staged = sidecar && stageOmr(sidecar);
@@ -62,20 +230,20 @@ function putSong(model, sidecar) {
   let written = false;
   let indexed = false;
   try {
-    let record = { fileBacked: false, model };
+    let record = { fileBacked: false, model: normalizedModel };
     if (utf8ByteLength(json) > STORAGE_LIMIT) {
       const fs = wx.getFileSystemManager();
       const dir = wx.env.USER_DATA_PATH + '/songs';
       try { fs.mkdirSync(dir, true); } catch (_) { /* 已存在 */ }
-      const base = dir + '/' + encodeURIComponent(model.id);
+      const base = dir + '/' + encodeURIComponent(normalizedModel.id);
       path = base + (prev?.path === base + '.json' ? '.next.json' : '.json');
       fs.writeFileSync(path, json, 'utf8');
       record = { fileBacked: true, path };
     }
     wx.setStorageSync(key, record);
     written = true;
-    if (ids[ids.length - 1] !== model.id) {
-      writeIndex([...ids.filter((id) => id !== model.id), model.id]);
+    if (ids[ids.length - 1] !== normalizedModel.id) {
+      writeIndex([...ids.filter((id) => id !== normalizedModel.id), normalizedModel.id]);
       indexed = true;
     }
     if (staged) staged.commit();
@@ -95,7 +263,41 @@ function putSong(model, sidecar) {
     throw error;
   }
   if (prev?.fileBacked && prev.path !== path) unlinkSongFile(prev.path);
-  return model.id;
+  return normalizedModel.id;
+}
+
+function confirmSongRights(id, options = {}) {
+  const current = getSong(id);
+  if (!current) {
+    throw Object.assign(new Error('未找到歌曲，无法确认权限'), { code: 'SONG_NOT_FOUND' });
+  }
+  const opts = options && typeof options === 'object' ? options : {};
+  const base = normalizeSongRights(current);
+  const licenseSource = LICENSE_SOURCES.includes(opts.licenseSource) ? opts.licenseSource : base.licenseSource;
+  const isPrivateRehearsal = licenseSource === 'private_rehearsal';
+  const visibility = isPrivateRehearsal
+    ? 'private_local'
+    : (VISIBILITY_SCOPES.includes(opts.visibility) ? opts.visibility : base.visibility);
+  const nextRights = normalizeSongRights({
+    id: current.id,
+    rights: {
+      ...base,
+      licenseSource,
+      visibility,
+      choirId: opts.choirId !== undefined ? opts.choirId : base.choirId,
+      ownerOpenId: opts.ownerOpenId !== undefined ? opts.ownerOpenId : base.ownerOpenId,
+      contentStatus: CONTENT_STATUSES.includes(opts.contentStatus) ? opts.contentStatus : base.contentStatus,
+      allowForwardAndBackup: isPrivateRehearsal
+        ? false
+        : (typeof opts.allowForwardAndBackup === 'boolean' ? opts.allowForwardAndBackup : base.allowForwardAndBackup),
+      allowVectorPdfExport: isPrivateRehearsal
+        ? false
+        : (typeof opts.allowVectorPdfExport === 'boolean' ? opts.allowVectorPdfExport : base.allowVectorPdfExport),
+      rightsConfirmedByUser: opts.rightsConfirmedByUser === false ? false : true,
+    },
+  });
+  putSong({ ...current, rights: nextRights });
+  return getSong(id);
 }
 
 function unlinkSongFile(path) {
@@ -115,4 +317,18 @@ function removeSong(id) {
   writeIndex(readIndex().filter((x) => x !== id));
 }
 
-module.exports = { listSongs, getSong, putSong, removeSong, STORAGE_LIMIT };
+module.exports = {
+  listSongs,
+  getSong,
+  putSong,
+  removeSong,
+  normalizeSongRights,
+  confirmSongRights,
+  checkSongExportRights,
+  canExportVectorPdf,
+  canForwardAndBackup,
+  LICENSE_SOURCES,
+  VISIBILITY_SCOPES,
+  CONTENT_STATUSES,
+  STORAGE_LIMIT,
+};

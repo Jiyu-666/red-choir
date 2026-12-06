@@ -7,14 +7,21 @@ const { deflateSync } = require("node:zlib");
 const { performance } = require("node:perf_hooks");
 const config = require("./config.json");
 
-const INLINE_LIMIT = 700_000;
+const {
+  createJobStore, fail, download, tempFilePath, validateResultFileID, pendingDeletes, isMissingStorageFile, INLINE_LIMIT,
+} = require("./lib/job-store.js");
+
+const EXPECTED_APPID = "wx9142fc0ff112bdba";
+const EXPECTED_ENV = "dolce-d0g4g643258589ae3";
 const MAX_SCAN_PAGES = 30;
 const MAX_PDF_BYTES = 50 * 1024 * 1024;
 const WASM_DIR = join(__dirname, "lib", "wasm") + sep;
 const IMAGE_WASM = ["jbig2.wasm", "openjpeg.wasm", "qcms_bg.wasm"];
 const SAFE_SEGMENT = /^[A-Za-z0-9_-]+$/;
-const MISSING_STORAGE_FILE = -503003; // wx-server-sdk 的 STORAGE_FILE_NONEXIST
-const ACTIONS = new Set(["ping", "initJob", "inspect", "recognizeVector", "scanPage", "merge", "cleanup"]);
+const ACTIONS = new Set([
+  "ping", "initJob", "inspect", "recognizeVector", "scanPage", "merge", "cleanup",
+  "cancelJob", "getJob", "getResult", "sweepExpired", "probeMsgSecCheck",
+]);
 
 let sdk;
 function getCloud() {
@@ -79,25 +86,6 @@ function ping(cloud) {
   };
 }
 
-function fail(code, message) {
-  throw Object.assign(new Error(message), { code });
-}
-
-function tempFilePath(fileID, prefix, env) {
-  const match = typeof fileID === "string" && /^cloud:\/\/([A-Za-z0-9_.-]+)\/(\S+)$/u.exec(fileID);
-  if (!match || (env && !match[1].startsWith(`${env}.`)) || !match[2].startsWith(prefix) ||
-      /[%\\?#\u0000-\u001f]/u.test(match[2]) || match[2].split("/").some((part) => !part || part === "." || part === "..")) {
-    fail("OMR_UNSAFE_FILE_ID", "文件必须位于当前用户的 omr-tmp 目录");
-  }
-  return match[2].slice(prefix.length);
-}
-
-async function download(cloud, fileID) {
-  const { fileContent } = await cloud.downloadFile({ fileID });
-  if (!(fileContent instanceof Uint8Array)) fail("OMR_STORAGE_ERROR", "云存储未返回文件内容");
-  return fileContent;
-}
-
 async function downloadPdf(cloud, fileID) {
   const bytes = await download(cloud, fileID);
   if (bytes.length > MAX_PDF_BYTES) fail("PDF_FILE_TOO_LARGE", "PDF 超过 50 MiB 上限");
@@ -110,10 +98,6 @@ function storageOrigin(fileID) {
 
 function inputHash(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
-}
-
-function isMissingStorageFile(error) {
-  return error?.errCode === MISSING_STORAGE_FILE || error?.code === "STORAGE_FILE_NONEXIST";
 }
 
 async function readManifest(cloud, fileID, jobId, jobPrefix, env) {
@@ -145,47 +129,65 @@ async function upload(cloud, cloudPath, fileContent) {
   return fileID;
 }
 
-async function pendingDeletes(cloud, fileIDs) {
-  if (fileIDs.length === 0) return [];
+async function probeMsgSecCheck(cloud, { openid, scene = 2, content }) {
+  if (typeof content !== "string" || !content.trim()) fail("OMR_BAD_REQUEST", "待审核内容不能为空");
   try {
-    const { fileList } = await cloud.deleteFile({ fileList: fileIDs });
-    const deleted = new Set(fileList.filter(({ status }) => status === 0).map(({ fileID }) => fileID));
-    return fileIDs.filter((fileID) => !deleted.has(fileID));
-  } catch {
-    return fileIDs;
+    const res = await cloud.openapi.security.msgSecCheck({ openid, version: 2, scene, content });
+    return {
+      errCode: res?.errCode ?? res?.errcode ?? 0, errMsg: res?.errMsg ?? res?.errmsg ?? "ok",
+      suggest: res?.result?.suggest ?? null, label: res?.result?.label ?? null, raw: res,
+    };
+  } catch (err) {
+    return {
+      ok: false, code: "OMR_MODERATION_PROBE_ERROR", message: err?.errMsg || err?.message || "msgSecCheck 调用失败",
+      errCode: err?.errCode ?? err?.errcode ?? null, errMsg: err?.errMsg ?? err?.errmsg ?? null,
+      rawError: {
+        name: err?.name, message: err?.message, errCode: err?.errCode ?? err?.errcode, errMsg: err?.errMsg ?? err?.errmsg,
+      },
+    };
   }
-}
-
-async function finish(cloud, jobPath, result, fileIDs) {
-  const json = Buffer.from(JSON.stringify(result));
-  const compressed = deflateSync(json);
-  let payload;
-  if (Math.ceil(compressed.length / 3) * 4 <= INLINE_LIMIT) {
-    payload = { resultZlibBase64: compressed.toString("base64") };
-  } else {
-    const resultFileID = await upload(cloud, `omr-results/${jobPath}/result.json`, json);
-    payload = { resultFileID };
-  }
-  // 结果已交付时只重试待删文件，避免并卷因部分删除而无法重试。
-  const cleanupPendingFileIDs = await pendingDeletes(cloud, fileIDs);
-  if (cleanupPendingFileIDs.length) payload.cleanupPendingFileIDs = cleanupPendingFileIDs;
-  return { mode: result.mode, pageCount: result.pageCount, ...payload };
 }
 
 function createHandler(deps = {}) {
+  let jobStore = deps.jobStore;
   return async (event = {}) => {
     const start = performance.now();
     const elapsedMs = () => Math.round(performance.now() - start);
     const ok = (payload) => ({ ok: true, ...payload, elapsedMs: elapsedMs() });
     try {
-      const action = event?.action ?? "ping";
+      const timerEvent = event?.Type === "Timer" || event?.TriggerName === "sweepExpired";
+      const action = timerEvent ? "sweepExpired" : (event?.action ?? "ping");
       if (!ACTIONS.has(action)) fail("OMR_BAD_REQUEST", "未知的 OMR 操作");
-      if (action === "ping") return ok(ping(deps.cloud));
+
+      if (action === "ping") {
+        let pingCtx = {};
+        try { pingCtx = (deps.cloud ?? getCloud()).getWXContext() || {}; } catch { /* 可在无 SDK 的部署包中探测。 */ }
+        if (pingCtx.APPID && pingCtx.APPID !== EXPECTED_APPID) fail("OMR_FORBIDDEN_APP", "微信小程序 AppID 不匹配");
+        if (deps.expectedEnv && pingCtx.ENV !== deps.expectedEnv) fail("OMR_FORBIDDEN_ENV", "云开发环境不匹配");
+        return ok(ping(deps.cloud));
+      }
 
       const cloud = deps.cloud ?? getCloud();
-      const { OPENID: openid, ENV: env } = cloud.getWXContext();
-      if (typeof openid !== "string" || !SAFE_SEGMENT.test(openid)) {
-        fail("OMR_UNAUTHENTICATED", "缺少微信调用者身份");
+      const wxContext = cloud.getWXContext() || {};
+      const { OPENID: openid, APPID: appid, ENV: contextEnv } = wxContext;
+      if ((!deps.cloud && contextEnv && contextEnv !== EXPECTED_ENV) ||
+          (deps.expectedEnv && contextEnv !== deps.expectedEnv)) {
+        fail("OMR_FORBIDDEN_ENV", "云开发环境不匹配");
+      }
+      // Only invocations without a user identity can take the global timer path.
+      const timer = timerEvent && !openid;
+      if (!timer) {
+        if ((appid != null && appid !== EXPECTED_APPID) || (!deps.cloud && appid !== EXPECTED_APPID)) {
+          fail("OMR_FORBIDDEN_APP", "微信小程序 AppID 不匹配");
+        }
+        if (typeof openid !== "string" || !SAFE_SEGMENT.test(openid)) {
+          fail("OMR_UNAUTHENTICATED", "缺少微信调用者身份");
+        }
+      }
+      const env = contextEnv || (deps.cloud ? undefined : EXPECTED_ENV);
+      if (action === "probeMsgSecCheck") {
+        const { scene, content } = event;
+        return ok(await probeMsgSecCheck(cloud, { openid, scene, content }));
       }
       const ownerPrefix = `omr-tmp/${openid}/`;
       if (action === "cleanup") {
@@ -195,9 +197,7 @@ function createHandler(deps = {}) {
         const deletes = new Set(fileIDs);
         if (resultFileID !== undefined) {
           if (typeof jobId !== "string" || !SAFE_SEGMENT.test(jobId)) fail("OMR_BAD_REQUEST", "jobId 格式无效");
-          if (tempFilePath(resultFileID, `omr-results/${openid}/${jobId}/`, env) !== "result.json") {
-            fail("OMR_UNSAFE_FILE_ID", "结果文件路径无效");
-          }
+          validateResultFileID(resultFileID, openid, jobId, env);
           deletes.add(resultFileID);
         }
         const cleanupPendingFileIDs = await pendingDeletes(cloud, [...deletes]);
@@ -207,14 +207,73 @@ function createHandler(deps = {}) {
         return ok({});
       }
 
+      if (!jobStore) {
+        jobStore = createJobStore({
+          cloud, db: deps.db, now: deps.now,
+          allowMemory: Boolean(deps.cloud && (deps.allowMemoryJobStore || typeof cloud.database !== "function")),
+        });
+      }
+      if (action === "sweepExpired") {
+        return ok(await jobStore.sweepExpired({ limit: event.limit, dryRun: event.dryRun, openid: timer ? undefined : openid }));
+      }
+
       const { jobId, title, keepInput, fileID } = event;
       if (typeof jobId !== "string" || !SAFE_SEGMENT.test(jobId)) fail("OMR_BAD_REQUEST", "jobId 格式无效");
+      if (action === "initJob") return ok(await jobStore.initJob(openid, jobId));
+      if (action === "getJob") return ok(await jobStore.getJob(openid, jobId));
+      if (action === "cancelJob") return ok(await jobStore.cancelJob(openid, jobId, event.extraFileIDs, env));
+      if (action === "getResult") {
+        const { resultFileID, chunkIndex, chunkSize } = event;
+        return ok(await jobStore.getResult(openid, jobId, resultFileID, { env, chunkIndex, chunkSize }));
+      }
+
+      const job = await jobStore.assertOwnedActive(jobId, openid);
       const jobPath = `${openid}/${jobId}`;
       const jobPrefix = `omr-tmp/${jobPath}/`;
-      if (action === "initJob") return ok({ jobId, openid, uploadPath: `${jobPrefix}input.pdf` });
       const core = deps.core ?? getRuntime().core;
-      const omrDeps = deps.omrDeps ?? getRuntime().omrDeps;
+      const omrDeps = deps.omrDeps ?? (deps.core ? {} : getRuntime().omrDeps);
       const options = { title, deps: omrDeps };
+
+      async function uploadActive(path, bytes) {
+        await jobStore.assertOwnedActive(jobId, openid, job);
+        return upload(cloud, path, bytes);
+      }
+
+      async function saveProgress(data, fileIDs, uploadedFileID) {
+        try {
+          await jobStore.updateActive(job, data, fileIDs);
+        } catch (error) {
+          if (uploadedFileID && ["OMR_JOB_CANCELLED", "OMR_JOB_EXPIRED", "OMR_JOB_NOT_FOUND"].includes(error.code)) {
+            await pendingDeletes(cloud, [uploadedFileID]);
+          }
+          throw error;
+        }
+      }
+
+      async function trackInput(inputFileID) {
+        if (!job.fileIDs.includes(inputFileID)) {
+          await saveProgress(job.inputFileID ? {} : { inputFileID }, [inputFileID]);
+        }
+      }
+
+      async function finish(result, fileIDs, inputFileID) {
+        const json = Buffer.from(JSON.stringify(result));
+        const resultZlibBase64 = deflateSync(json).toString("base64");
+        const resultFileID = resultZlibBase64.length > INLINE_LIMIT
+          ? await uploadActive(`omr-results/${jobPath}/result.json`, json)
+          : null;
+        const { mode, pageCount } = result;
+        await saveProgress({
+          status: "completed", mode, pageCount, inputFileID, resultFileID,
+          completedAt: new Date((deps.now ?? Date.now)()),
+        }, [...fileIDs, inputFileID, ...(resultFileID ? [resultFileID] : [])], resultFileID);
+        // Cleanup starts only after the result is ready and the job is completed.
+        const cleanupPendingFileIDs = await pendingDeletes(cloud, fileIDs);
+        return {
+          mode, pageCount, ...(resultFileID ? { resultFileID } : { resultZlibBase64 }),
+          ...(cleanupPendingFileIDs.length ? { cleanupPendingFileIDs } : {}),
+        };
+      }
 
       if (action === "merge") {
         const { pageFileIDs, inputFileID } = event;
@@ -238,6 +297,7 @@ function createHandler(deps = {}) {
         const input = manifest?.inputFileID ?? inputFileID;
         if (!input) fail("OMR_BAD_REQUEST", "缺少原始 PDF 文件 ID");
         if (pageFileIDs.some((id) => storageOrigin(id) !== origin)) fail("OMR_UNSAFE_FILE_ID", "扫描页存储桶不匹配");
+        await trackInput(input);
         const bytes = await downloadPdf(cloud, input);
         const inputSha256 = inputHash(bytes);
         if (manifest && inputSha256 !== manifest.inputSha256) fail("PDF_INPUT_MISMATCH", "原始 PDF 已改变");
@@ -264,10 +324,11 @@ function createHandler(deps = {}) {
         const deleteIDs = [...pageFileIDs];
         if (keepInput !== true) deleteIDs.push(input);
         if (manifest) deleteIDs.push(manifestFileID);
-        return ok(await finish(cloud, jobPath, result, deleteIDs));
+        return ok(await finish(result, deleteIDs, input));
       }
 
       tempFilePath(fileID, jobPrefix, env);
+      await trackInput(fileID);
       const bytes = await downloadPdf(cloud, fileID);
       const deleteInput = keepInput === true ? [] : [fileID];
       const manifestPath = jobPrefix + "manifest.json";
@@ -280,17 +341,18 @@ function createHandler(deps = {}) {
       if (action === "inspect") {
         const route = await core.inspectAndRoutePdf(bytes, { ...options, runVectorImmediately: event.runVectorImmediately === true });
         if (route.result) {
-          return ok(await finish(cloud, jobPath, route.result, manifest ? [...deleteInput, manifestFileID] : deleteInput));
+          return ok(await finish(route.result, manifest ? [...deleteInput, manifestFileID] : deleteInput, fileID));
         }
         const { mode, pageCount } = route;
-        const id = await upload(cloud, manifestPath, Buffer.from(JSON.stringify({ jobId, mode, pageCount, inputFileID: fileID, inputSha256 })));
+        const id = await uploadActive(manifestPath, Buffer.from(JSON.stringify({ jobId, mode, pageCount, inputFileID: fileID, inputSha256 })));
+        await saveProgress({ mode, pageCount, inputFileID: fileID, manifestFileID: id }, [fileID, id], id);
         return ok({ ...route, manifestFileID: id });
       }
       if (action === "recognizeVector") {
         const { mode } = event;
         if (mode !== undefined && mode !== "vector" && mode !== "outlined") fail("OMR_BAD_REQUEST", "矢量 PDF 模式无效");
         const result = await core.recognizeVectorPdf(bytes, { ...options, mode });
-        return ok(await finish(cloud, jobPath, result, manifest ? [...deleteInput, manifestFileID] : deleteInput));
+        return ok(await finish(result, manifest ? [...deleteInput, manifestFileID] : deleteInput, fileID));
       }
 
       if (manifest && manifest.mode !== "scanned") fail("PDF_INPUT_MISMATCH", "PDF 任务不是扫描模式");
@@ -298,11 +360,15 @@ function createHandler(deps = {}) {
         fail("PDF_PAGE_OUT_OF_RANGE", "扫描页索引超出原件范围");
       }
       const page = await core.recognizeScannedPage(bytes, event.pageIndex, { carryHint: event.carryHint, deps: omrDeps });
-      const pageFileID = await upload(cloud, `${jobPrefix}page-${page.pageIndex}-${inputSha256}.bin.gz`, page.pageBuffer);
-      return ok({
-        pageIndex: page.pageIndex, pageFileID, bytes: page.pageBuffer.length, stats: page.stats,
+      const pageFileID = await uploadActive(`${jobPrefix}page-${page.pageIndex}-${inputSha256}.bin.gz`, page.pageBuffer);
+      const progress = {
+        pageIndex: page.pageIndex, pageFileID, bytes: page.pageBuffer.length,
         carryOut: { ...page.carryOut, wantHeader: page.wantHeaderNext }, carryChanged: page.carryChanged,
-      });
+      };
+      await saveProgress({
+        [`completedPages.${page.pageIndex}`]: { ...progress, updatedAt: new Date((deps.now ?? Date.now)()) },
+      }, [fileID, pageFileID], pageFileID);
+      return ok({ ...progress, stats: page.stats });
     } catch (error) {
       const code = error?.code;
       if (typeof code === "string" && /^(PDF|OMR)_[A-Z_]+$/.test(code)) {

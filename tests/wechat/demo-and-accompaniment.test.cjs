@@ -1,5 +1,6 @@
 'use strict';
 
+const { ACCOMPANIMENT_GAIN } = require('../../miniprogram/utils/piano-schedule.js');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -10,11 +11,11 @@ const { loadScoreDoc } = require('../../miniprogram/vendor/score.js');
 const { buildImportedPlan, buildAccompanimentPlan } = require('../../miniprogram/utils/songplan.js');
 const { putSong, getSong } = require('../../miniprogram/utils/songstore.js');
 const { songFromMusicXml } = require('../../miniprogram/utils/songmodel.js');
-const { buildScoreData, buildFullScoreSource } = require('../../miniprogram/utils/scoredata.js');
-const { layoutFullScore } = require('../../miniprogram/utils/scorelayout.js');
-const { exportScorePdf } = require('../../miniprogram/utils/scorepdf.js');
-const { createAudioEngine } = require('../../miniprogram/utils/audio.js');
-const { createPianoPlayer, SAMPLE_KEYS } = require('../../miniprogram/utils/piano.js');
+const { buildScoreData, buildFullScoreSource } = require('../../miniprogram/subpackages/score/utils/scoredata.js');
+const { layoutFullScore } = require('../../miniprogram/subpackages/score/utils/scorelayout.js');
+const { exportScorePdf } = require('../../miniprogram/subpackages/score/utils/scorepdf.js');
+const { createAudioEngine } = require('../../miniprogram/subpackages/practice/utils/audio.js');
+const { createPianoPlayer, SAMPLE_KEYS } = require('../../miniprogram/subpackages/practice/utils/piano.js');
 const { createWxHost } = require('./e2e/helpers/wx-runtime.cjs');
 
 const DEMOS = [
@@ -236,13 +237,13 @@ test('saved draft is previewable in select and all three scoreview PDF actions a
     assert.equal(select.data.importedSongs[0].isDraft, true);
     select.handleScore();
     assert.equal(host.queryOf().get('draft'), '1');
-    select.handleStart();
-    assert.equal(host.queryOf().get('draft'), '1');
-    select.handleReviewParts({ currentTarget: { dataset: { id: draft.id } } });
-    assert.match(host.lastNav().url, /^\/pages\/mapping\/mapping\?id=/);
-    const page = host.loadPage('pages/scoreview/scoreview.js', { query: { songId: draft.id } });
+    assert.equal(host.queryOf().get('mode'), 'view');
+    assert.equal(host.queryOf().get('songId'), draft.id);
+
+    const page = host.loadPage('subpackages/score/workbench/workbench.js', { query: { songId: draft.id } });
     assert.equal(page.data.isDraft, true);
-    assert.equal(page.data.draftCount, 1);
+    assert.equal(page.fullSource.isDraft, true);
+    assert.ok(page.fullLayout);
     const opened = [];
     host.stub.openDocument = (arg) => opened.push(arg);
     host.stub.shareFileMessage = (arg) => opened.push(arg);
@@ -256,11 +257,9 @@ test('saved draft is previewable in select and all three scoreview PDF actions a
     assert.equal(page.fullSource.partScope, 'source');
     assert.equal(page.fullSource.isDraft, true);
     page.handlePractice();
-    assert.equal(host.queryOf().get('draft'), '1');
-    const practice = host.loadPage('pages/practice/practice.js', { query: { songId: draft.id, role: 'S', draft: '1' } });
-    assert.equal(practice.data.isDraft, true);
-    assert.ok(practice.plan.notes.length > 0);
-    practice.unload();
+    assert.equal(page.data.mode, 'practice');
+    assert.equal(page.data.isDraft, true);
+    assert.ok(page.plan.notes.length > 0);
     page.unload();
   } finally {
     host.cleanup();
@@ -278,7 +277,7 @@ test('a single-lane cloud draft previews one source staff and redirects practice
       meta: { ...model.meta, reviewStatus: 'draft' } };
     putSong(draft);
 
-    const page = host.loadPage('pages/scoreview/scoreview.js', { query: { songId: draft.id } });
+    const page = host.loadPage('subpackages/score/workbench/workbench.js', { query: { songId: draft.id } });
     assert.equal(page.data.partScope, 'source');
     assert.equal(page.data.choirReady, false);
     assert.deepEqual(page.data.practiceParts, []);
@@ -291,16 +290,16 @@ test('a single-lane cloud draft previews one source staff and redirects practice
     assert.equal(host.lastNav(), null);
     assert.equal(await page.handleExportPdf(), null);
     page.handleReviewDraft();
-    assert.match(host.lastNav().url, /^\/pages\/mapping\/mapping\?/);
+    assert.match(host.lastNav().url, /^\/subpackages\/omr\/mapping\/mapping\?/);
     assert.equal(host.queryOf().get('id'), draft.id);
     page.unload();
 
     for (const params of [{}, { draft: '1' }]) {
       const priorNavCount = host.nav.length;
-      const practice = host.loadPage('pages/practice/practice.js', { query: { songId: draft.id, role: 'S', ...params } });
+      const practice = host.loadPage('subpackages/score/workbench/workbench.js', { query: { mode: 'practice', songId: draft.id, role: 'S', ...params } });
       assert.equal(host.nav.length, priorNavCount + 1);
       assert.equal(host.lastNav().type, 'redirect');
-      assert.match(host.lastNav().url, /^\/pages\/mapping\/mapping\?/);
+      assert.match(host.lastNav().url, /^\/subpackages\/omr\/mapping\/mapping\?/);
       assert.equal(host.queryOf().get('id'), draft.id);
       assert.equal(practice.plan, undefined);
       practice.unload();
@@ -333,7 +332,7 @@ test('a piano-only draft opens the original score and plays both staves without 
       await assert.rejects(exportScorePdf(arg), { code: 'SCORE_DRAFT_EXPORT_BLOCKED' });
     }
 
-    const page = host.loadPage('pages/scoreview/scoreview.js', { query: { songId: draft.id } });
+    const page = host.loadPage('subpackages/score/workbench/workbench.js', { query: { songId: draft.id } });
     assert.equal(page.data.partScope, 'source');
     assert.equal(page.data.choirReady, false);
     assert.deepEqual(page.data.practiceParts, []);
@@ -362,7 +361,7 @@ test('opening and sharing a cached PDF fails closed if songstore cannot reread t
     const demo = getDemoSongById('demo-jasmine-flower');
     const confirmed = { ...demo, id: 'imp-confirmed' };
     putSong(confirmed);
-    const page = host.loadPage('pages/scoreview/scoreview.js', { query: { songId: confirmed.id } });
+    const page = host.loadPage('subpackages/score/workbench/workbench.js', { query: { songId: confirmed.id } });
     assert.equal(page.data.isDraft, false);
     const calls = [];
     host.stub.openDocument = () => calls.push('open');
@@ -387,16 +386,20 @@ test('mapping requires proofing for clean cloud drafts and refuses outstanding r
   try {
     host.bootApp();
     const draft = saveDraft();
-    const flagged = host.loadPage('pages/mapping/mapping.js', { query: { id: draft.id } });
+    const flagged = host.loadPage('subpackages/omr/mapping/mapping.js', { query: { id: draft.id } });
     assert.equal(flagged.data.omrBlocked, true);
     flagged.handleCloudProofed({ detail: { value: true } });
     flagged.handleConfirm();
     assert.equal(getSong(draft.id).meta.reviewStatus, 'draft');
     flagged.handleCloudReimport();
-    assert.equal(host.queryOf().get('offline'), '1');
+    assert.deepEqual(host.lastNav(), { type: 'switchTab', url: '/pages/import/import' });
+    assert.deepEqual(getApp().globalData.pendingImportOptions, { offline: '1' });
+    const importer = host.loadPage('pages/import/import', { query: {} });
+    assert.equal(importer.data.offline, true);
+    assert.equal(getApp().globalData.pendingImportOptions, undefined);
 
     saveDraft({ hasAmbiguity: false, meta: { ...draft.meta, reviewItems: [], lowConfidenceCount: 0 } });
-    const ready = host.loadPage('pages/mapping/mapping.js', { query: { id: draft.id } });
+    const ready = host.loadPage('subpackages/omr/mapping/mapping.js', { query: { id: draft.id } });
     assert.equal(ready.data.omrBlocked, false);
     assert.equal(ready.data.canConfirm, false);
     ready.handleCloudProofed({ detail: { value: true } });
@@ -414,7 +417,7 @@ test('reference audio renders SATB and piano and stops all voices on hide', asyn
   try {
     host.bootApp();
     const id = 'demo-jasmine-flower';
-    const page = host.loadPage('pages/scoreview/scoreview.js', { query: { songId: id } });
+    const page = host.loadPage('subpackages/score/workbench/workbench.js', { query: { songId: id } });
     await page.handleReference();
     assert.equal(page.data.previewing, true);
     const voiceCount = page.scoreData.roles.reduce((count, role) => count + role.notes.length, 0);
@@ -439,8 +442,8 @@ test('piano guide feeds the accompaniment at plan zero during the vocal rest int
   const host = createWxHost();
   try {
     host.bootApp();
-    const practice = host.loadPage('pages/practice/practice.js', {
-      query: { songId: 'demo-jasmine-flower', bpm: '126', mixMode: 'solo' },
+    const practice = host.loadPage('subpackages/score/workbench/workbench.js', {
+      query: { mode: 'practice', songId: 'demo-jasmine-flower', bpm: '126', mixMode: 'solo' },
     });
     try {
       practice.togglePiano();
@@ -463,8 +466,8 @@ test('changing BPM from 84 to 168 during sample preparation invalidates the audi
   const host = createWxHost();
   try {
     host.bootApp();
-    const page = host.loadPage('pages/practice/practice.js', {
-      query: { songId: 'demo-jasmine-flower', bpm: '84', mixMode: 'solo' },
+    const page = host.loadPage('subpackages/score/workbench/workbench.js', {
+      query: { mode: 'practice', songId: 'demo-jasmine-flower', bpm: '84', mixMode: 'solo' },
     });
     page.togglePiano();
     const vocals = [], accompaniment = [];
@@ -473,7 +476,7 @@ test('changing BPM from 84 to 168 during sample preparation invalidates the audi
       supported: () => true,
       prepare: () => new Promise((resolve) => { finishDecode = resolve; }),
       scheduleNote(note, _base, gain) {
-        (gain === 0.25 ? accompaniment : vocals).push(note);
+        (gain === ACCOMPANIMENT_GAIN ? accompaniment : vocals).push(note);
       },
       stopAll() {},
     };

@@ -8,7 +8,7 @@ const zlib = require('node:zlib');
 const path = require('node:path');
 
 const MP = path.join(__dirname, '..', '..', 'miniprogram');
-const { extractImages } = require(path.join(MP, 'utils', 'pdfimage.js'));
+const { extractImages } = require(path.join(MP, 'subpackages', 'omr', 'utils', 'pdfimage.js'));
 
 /* ---------------- 最小 PDF 构造工具 ---------------- */
 
@@ -255,7 +255,7 @@ test('流内伪 obj 匹配不破坏真实图片提取', () => {
 /* ---------------- 增量更新、页树顺序与按需单页解码 ---------------- */
 
 const fs = require('node:fs');
-const { inspectPdfPages, decodePagePixels, extractPageImage } = require(path.join(MP, 'utils', 'pdfimage.js'));
+const { inspectPdfPages, decodePagePixels, extractPageImage } = require(path.join(MP, 'subpackages', 'omr', 'utils', 'pdfimage.js'));
 
 test('增量更新与 /Catalog -> /Pages -> /Kids 真实页序继承', () => {
   const raw1 = new Uint8Array(zlib.deflateSync(latin1('\x11\x22\x33\x44')));

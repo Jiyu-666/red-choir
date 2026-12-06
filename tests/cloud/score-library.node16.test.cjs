@@ -329,12 +329,15 @@ async function run() {
   const rules = require('../../docs/wechat/cloudbase-security-rules.json');
   assert.equal(rules.database.user_scores.read, 'doc._openid == auth.openid');
   assert.equal(rules.database.user_scores.write, false);
+  assert.equal(rules.database.omr_jobs.read, false);
+  assert.equal(rules.database.omr_jobs.write, false);
   assert.match(rules.storage.write, /resource\.openid == auth\.openid/);
   assert.match(rules.storage.write, /user-scores/);
   assert.doesNotMatch(rules.storage.write, /user-scores-verified/);
   const canRead = new Function('auth', 'resource', 'return ' + rules.storage.read);
   const alice = { openid: 'alice' };
-  assert.equal(canRead(alice, { path: 'omr-results/alice/job/result.json' }), true);
+  assert.equal(canRead(alice, { path: 'omr-results/alice/job/result.json', openid: 'alice' }), false);
+  assert.equal(canRead(alice, { path: 'omr-results/alice/job/result.json' }), false);
   assert.equal(canRead(null, { path: 'omr-results/alice/job/result.json' }), false);
   for (const prefix of ['omr-tmp', 'user-scores']) {
     const path = prefix + '/alice/job/input';

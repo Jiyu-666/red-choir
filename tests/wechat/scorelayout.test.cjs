@@ -11,8 +11,8 @@ const ROOT = path.join(__dirname, '..', '..');
 const MP = path.join(ROOT, 'miniprogram');
 const FIXTURE = readFileSync(path.join(ROOT, 'tests', 'choir', 'fixtures', 'satb.musicxml'), 'utf8');
 
-const L = require(path.join(MP, 'utils', 'scorelayout.js'));
-const { buildScoreData, buildFallbackSystems } = require(path.join(MP, 'utils', 'scoredata.js'));
+const L = require(path.join(MP, 'subpackages', 'score', 'utils', 'scorelayout.js'));
+const { buildScoreData, buildFallbackSystems } = require(path.join(MP, 'subpackages', 'score', 'utils', 'scoredata.js'));
 const { songFromMusicXml, confirmMapping } = require(path.join(MP, 'utils', 'songmodel.js'));
 
 function note(pitch, startSeconds, extra) {

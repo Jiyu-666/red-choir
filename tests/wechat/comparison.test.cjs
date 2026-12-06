@@ -9,7 +9,7 @@ const { getDemoSongById } = require('../../miniprogram/data/songs.js');
 const { buildImportedPlan } = require('../../miniprogram/utils/songplan.js');
 const {
   frequencyOfMidi, pitchCents, centsStatus, liveComparison, PracticeComparison,
-} = require('../../miniprogram/utils/comparison.js');
+} = require('../../miniprogram/subpackages/practice/utils/comparison.js');
 
 const SR = 16000;
 const FRAME = 1024 / SR; // 帧名义时长 64ms
@@ -175,4 +175,226 @@ test('节奏容差：变速倍率 speed=0.5 与 speed=1.5 下不重复乘以 pla
   const fastDemoRes = new PracticeComparison(planFastDemo, 'demo-fast', 1, SR, { seconds: 0, calibrated: false }).result();
   assert.equal(fastDemoRes.notes[0].onsetToleranceSeconds, 0.12);
   assert.equal(fastDemoRes.notes[8].onsetToleranceSeconds, 0.12);
+});
+
+test('PitchAnalyzer.detectedMidiSummary 准确累计人声 MIDI 统计且不随 gap 重置丢失', () => {
+  const { PITCH_WINDOW, PITCH_HOP, WindowedPitchAnalyzer } = require('../../miniprogram/subpackages/practice/utils/pitch.js');
+  const analyzer = new WindowedPitchAnalyzer(SR);
+  const blockOf = (freq) => {
+    const out = new Float32Array(PITCH_HOP);
+    for (let i = 0; i < PITCH_HOP; i++) out[i] = 0.5 * Math.sin((2 * Math.PI * freq * i) / SR);
+    return out;
+  };
+  // 推送 5 个连续块 (A4 = 440Hz = MIDI 69) -> 产出 2 个窗口帧
+  const buf440 = new Float32Array(PITCH_WINDOW);
+  for (let i = 0; i < PITCH_WINDOW; i++) buf440[i] = 0.5 * Math.sin((2 * Math.PI * 440 * i) / SR);
+  for (let k = 0; k < 5; k++) {
+    analyzer.push(buf440.subarray((k * PITCH_HOP) % PITCH_WINDOW, ((k * PITCH_HOP) % PITCH_WINDOW) + PITCH_HOP), k * PITCH_HOP);
+  }
+  // 插入 1 个 0 帧静音缺口后继续推送
+  analyzer.push(new Float32Array(PITCH_HOP), 10 * PITCH_HOP);
+  const summary = analyzer.detectedMidiSummary();
+  assert.equal(summary.pitchedCount, 2);
+  assert.ok(Math.abs(summary.meanMidi - 69) < 0.2, `meanMidi ${summary.meanMidi}`);
+  assert.equal(summary.medianMidi, 69);
+});
+
+test('Wave 1 诊断: coverage < 0.5 输出 unratableReason 且整段与整体降八度触发 octaveHint', () => {
+  const plan = buildImportedPlan(getDemoSongById('demo-satb-warmup'), 'S');
+
+  // 1) 覆盖率不足 50%: pitchConclusion === null, unratableReason === COVERAGE_TOO_LOW
+  const cmpLowCov = new PracticeComparison(plan, 'low-cov', 1, SR, { seconds: 0, calibrated: false });
+  const firstEnd = plan.measures[0].endSeconds;
+  for (let t = 0; t < plan.durationSeconds; t += FRAME) {
+    const note = plan.notes.find((n) => n.startSeconds <= t && n.endSeconds > t);
+    cmpLowCov.add(note && t < firstEnd ? pitchedFrame(frequencyOfMidi(note.pitch), t) : silentFrame(t), t, true);
+  }
+  const lowCovRes = cmpLowCov.result();
+  assert.ok(lowCovRes.coverage < 0.5);
+  assert.equal(lowCovRes.pitchConclusion, null);
+  assert.equal(lowCovRes.unratableReason, 'COVERAGE_TOO_LOW');
+  assert.equal(lowCovRes.octaveHint, null);
+
+  // 2) 覆盖率 >= 40%, 正确率 < 25%, 且 >=60% 为低八度 -> octaveHint === 'octave-low'
+  const cmpOctLow = new PracticeComparison(plan, 'oct-low', 1, SR, { seconds: 0, calibrated: false });
+  for (let t = 0; t < plan.durationSeconds; t += FRAME) {
+    const note = plan.notes.find((n) => n.startSeconds <= t && n.endSeconds > t);
+    cmpOctLow.add(note ? pitchedFrame(0.5 * frequencyOfMidi(note.pitch), t) : silentFrame(t), t, true);
+  }
+  const octLowRes = cmpOctLow.result();
+  assert.ok(octLowRes.coverage >= 0.4);
+  assert.ok(octLowRes.pitchAccuracy < 0.25);
+  assert.equal(octLowRes.octaveHint, 'octave-low');
+  assert.equal(octLowRes.octaveHintText, '检测到整体偏低一个八度，可切到男声或降八度模式');
+  assert.equal(octLowRes.centsBias, 'flat');
+  assert.ok(Math.abs(octLowRes.meanCents + 1200) < 5);
+
+  // 3) 整体高八度 -> octaveHint === 'octave-high'
+  const cmpOctHigh = new PracticeComparison(plan, 'oct-high', 1, SR, { seconds: 0, calibrated: false });
+  for (let t = 0; t < plan.durationSeconds; t += FRAME) {
+    const note = plan.notes.find((n) => n.startSeconds <= t && n.endSeconds > t);
+    cmpOctHigh.add(note ? pitchedFrame(2 * frequencyOfMidi(note.pitch), t) : silentFrame(t), t, true);
+  }
+  const octHighRes = cmpOctHigh.result();
+  assert.equal(octHighRes.octaveHint, 'octave-high');
+  assert.equal(octHighRes.centsBias, 'sharp');
+
+  // 4) 大多数音唱准 -> octaveHint === null, unratableReason === null
+  const cmpOk = new PracticeComparison(plan, 'ok', 1, SR, { seconds: 0, calibrated: false });
+  for (let t = 0; t < plan.durationSeconds; t += FRAME) {
+    const note = plan.notes.find((n) => n.startSeconds <= t && n.endSeconds > t);
+    cmpOk.add(note ? pitchedFrame(frequencyOfMidi(note.pitch), t) : silentFrame(t), t, true);
+  }
+  const okRes = cmpOk.result();
+  assert.equal(okRes.octaveHint, null);
+  assert.equal(okRes.unratableReason, null);
+  assert.equal(okRes.centsBias, 'balanced');
+});
+
+test('Wave 1 反复/跨小节延音: problemOccurrences 精确区分第 1 遍与第 2 遍及跨小节延音范围', () => {
+  const { songFromMusicXml, confirmMapping } = require('../../miniprogram/utils/songmodel.js');
+  const xmlRepeatTie = `<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="4.0">
+  <part-list><score-part id="P1"><part-name>S</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>1</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>
+      <direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>120</per-minute></metronome></direction-type><sound tempo="120"/></direction>
+      <barline location="left"><repeat direction="forward"/></barline>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type></note>
+    </measure>
+    <measure number="2">
+      <note><pitch><step>D</step><octave>5</octave></pitch><duration>2</duration><voice>1</voice><type>half</type></note>
+      <note><pitch><step>E</step><octave>5</octave></pitch><duration>2</duration><voice>1</voice><type>half</type><tie type="start"/></note>
+    </measure>
+    <measure number="3">
+      <note><pitch><step>E</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><tie type="stop"/></note>
+      <barline location="right"><repeat direction="backward"/></barline>
+    </measure>
+  </part>
+</score-partwise>`;
+  const raw = songFromMusicXml(xmlRepeatTie, { source: 'musicxml', fallbackTitle: 'repeat-tie' });
+  const lane = raw.lanes[0];
+  const model = confirmMapping(raw, [
+    { role: 'S', partId: lane.partId, staff: lane.staff, voice: lane.voice, name: 'S', confirmed: true, allowUnison: true },
+    { role: 'A', partId: lane.partId, staff: lane.staff, voice: lane.voice, name: 'A', confirmed: true, allowUnison: true },
+    { role: 'T', partId: lane.partId, staff: lane.staff, voice: lane.voice, name: 'T', confirmed: true, allowUnison: true },
+    { role: 'B', partId: lane.partId, staff: lane.staff, voice: lane.voice, name: 'B', confirmed: true, allowUnison: true },
+  ]);
+  const plan = buildImportedPlan(model, 'S', 1);
+  assert.equal(plan.measures.length, 6, '3 小节反复 2 遍应展开为 6 个 occurrence');
+
+  const cmp = new PracticeComparison(plan, 'repeat-tie', 1, SR, { seconds: 0, calibrated: false });
+  // 第 1 遍 (occurrenceIndex 0..2) 全唱准；第 2 遍 occurrenceIndex 4->5 (第 2-3 小节跨小节延音) 唱错半音 (+200 cents)
+  const secondPassTiedNote = plan.notes.find((n) => n.occurrenceIndex === 4 && Array.isArray(n.tiedSpans) && n.tiedSpans.length >= 2);
+  assert.ok(secondPassTiedNote, '第 2 遍应存在跨小节延音 note');
+
+  for (let t = 0; t < plan.durationSeconds; t += FRAME) {
+    const note = plan.notes.find((n) => n.startSeconds <= t && n.endSeconds > t);
+    if (!note) {
+      cmp.add(silentFrame(t), t, true);
+      continue;
+    }
+    const isFailNote = note === secondPassTiedNote;
+    const freq = isFailNote ? frequencyOfMidi(note.pitch + 2) : frequencyOfMidi(note.pitch);
+    cmp.add(pitchedFrame(freq, t), t, true);
+  }
+
+  const res = cmp.result();
+  // 验证 notes[] 携带完整 provenance 字段
+  for (const nr of res.notes) {
+    assert.equal(Number.isInteger(nr.occurrenceIndex), true);
+    assert.equal(typeof nr.sourceMeasureId, 'string');
+    assert.equal(Number.isInteger(nr.measureIndex0), true);
+    assert.equal(typeof nr.measureNumber, 'string');
+    assert.equal(typeof nr.noteId, 'string');
+  }
+
+  assert.equal(res.problemOccurrences.length, 1);
+  const prob = res.problemOccurrences[0];
+  assert.equal(prob.occurrenceIndex, 4);
+  assert.equal(prob.fromOccurrence, 4);
+  assert.equal(prob.toOccurrence, 5);
+  assert.equal(prob.pass, 2);
+  assert.equal(prob.label, '第 2–3 小节 · 第 2 遍');
+  assert.equal(prob.reason, 'pitch');
+  assert.ok(Math.abs(prob.meanCents - 200) < 5);
+});
+
+test('Wave 1 切片子计划 (measures[0].occurrenceIndex > 0): problemOccurrences 按 occurrenceIndex 匹配而非数组下标', () => {
+  const { songFromMusicXml, confirmMapping } = require('../../miniprogram/utils/songmodel.js');
+  const xmlRepeatTie = `<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="4.0">
+  <part-list><score-part id="P1"><part-name>S</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>1</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>
+      <direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>120</per-minute></metronome></direction-type><sound tempo="120"/></direction>
+      <barline location="left"><repeat direction="forward"/></barline>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type></note>
+    </measure>
+    <measure number="2">
+      <note><pitch><step>D</step><octave>5</octave></pitch><duration>2</duration><voice>1</voice><type>half</type></note>
+      <note><pitch><step>E</step><octave>5</octave></pitch><duration>2</duration><voice>1</voice><type>half</type><tie type="start"/></note>
+    </measure>
+    <measure number="3">
+      <note><pitch><step>E</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><tie type="stop"/></note>
+      <barline location="right"><repeat direction="backward"/></barline>
+    </measure>
+  </part>
+</score-partwise>`;
+  const raw = songFromMusicXml(xmlRepeatTie, { source: 'musicxml', fallbackTitle: 'sliced-subplan' });
+  const lane = raw.lanes[0];
+  const model = confirmMapping(raw, [
+    { role: 'S', partId: lane.partId, staff: lane.staff, voice: lane.voice, name: 'S', confirmed: true, allowUnison: true },
+    { role: 'A', partId: lane.partId, staff: lane.staff, voice: lane.voice, name: 'A', confirmed: true, allowUnison: true },
+    { role: 'T', partId: lane.partId, staff: lane.staff, voice: lane.voice, name: 'T', confirmed: true, allowUnison: true },
+    { role: 'B', partId: lane.partId, staff: lane.staff, voice: lane.voice, name: 'B', confirmed: true, allowUnison: true },
+  ]);
+  const fullPlan = buildImportedPlan(model, 'S', 1);
+  // 构造仅包含第 2 遍 (occurrenceIndex 3..5) 的切片子计划，其中 measures[0].occurrenceIndex === 3 (> 0)
+  const slicedMeasures = fullPlan.measures.slice(3, 6).map((m) => ({
+    ...m,
+    startSeconds: m.startSeconds - fullPlan.measures[3].startSeconds,
+    endSeconds: m.endSeconds - fullPlan.measures[3].startSeconds,
+  }));
+  const offset = fullPlan.measures[3].startSeconds;
+  const slicedNotes = fullPlan.notes
+    .filter((n) => n.occurrenceIndex >= 3)
+    .map((n) => ({
+      ...n,
+      startSeconds: n.startSeconds - offset,
+      endSeconds: n.endSeconds - offset,
+    }));
+  const slicedPlan = {
+    ...fullPlan,
+    measures: slicedMeasures,
+    notes: slicedNotes,
+    rests: [],
+    durationSeconds: slicedMeasures[slicedMeasures.length - 1].endSeconds,
+  };
+  assert.equal(slicedPlan.measures.length, 3);
+  assert.equal(slicedPlan.measures[0].occurrenceIndex, 3);
+
+  const cmp = new PracticeComparison(slicedPlan, 'sliced-subplan', 1, SR, { seconds: 0, calibrated: false });
+  const failTiedNote = slicedPlan.notes.find((n) => n.occurrenceIndex === 4 && Array.isArray(n.tiedSpans) && n.tiedSpans.length >= 2);
+  assert.ok(failTiedNote);
+
+  for (let t = 0; t < slicedPlan.durationSeconds; t += FRAME) {
+    const note = slicedPlan.notes.find((n) => n.startSeconds <= t && n.endSeconds > t);
+    if (!note) { cmp.add(silentFrame(t), t, true); continue; }
+    const freq = note === failTiedNote ? frequencyOfMidi(note.pitch + 2) : frequencyOfMidi(note.pitch);
+    cmp.add(pitchedFrame(freq, t), t, true);
+  }
+
+  const res = cmp.result();
+  assert.equal(res.problemOccurrences.length, 1);
+  const prob = res.problemOccurrences[0];
+  assert.equal(prob.occurrenceIndex, 4);
+  assert.equal(prob.fromOccurrence, 4);
+  assert.equal(prob.toOccurrence, 5);
+  assert.equal(prob.measureNumber, '2');
+  assert.equal(prob.endMeasureNumber, '3');
+  assert.equal(prob.pass, 2);
+  assert.equal(prob.label, '第 2–3 小节 · 第 2 遍');
 });

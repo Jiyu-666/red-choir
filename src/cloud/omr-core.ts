@@ -18,7 +18,7 @@ import { isStaffPdf, recognizeStaffDoc, type StaffPdfResult } from "../staffomr/
 import { StaffGlyphLookup, type StaffGlyphDict } from "../staffomr/staffglyphs";
 import { TextGlyphLookup, type TextGlyphDict } from "../staffomr/textglyphs";
 import mappingSuggest from "../../miniprogram/utils/mapping-suggest.js";
-import pdfImage, { type PdfPageGeometry } from "../../miniprogram/utils/pdfimage.js";
+import pdfImage, { type PdfPageGeometry } from "../../miniprogram/subpackages/omr/utils/pdfimage.js";
 import { decodePageForMerge, encodePageForMerge } from "./page-codec";
 
 export type VectorMode = "vector" | "outlined";

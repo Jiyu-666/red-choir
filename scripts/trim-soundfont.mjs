@@ -3,8 +3,8 @@
  *
  * 输入：public/redist/soundfont/acoustic_grand_piano-mp3.js（MIT 项目随包再分发，
  *       FluidR3 GM by Frank Wen，CC BY 3.0，署名见同目录 LICENSE.txt）
- * 输出：miniprogram/piano/samples.js（CommonJS，键为音名，值为纯 base64）
- *       miniprogram/piano/LICENSE.txt（署名原文副本，随包交付）
+ * 输出：miniprogram/subpackages/practice/piano/samples.js（CommonJS，键为音名，值为纯 base64）
+ *       miniprogram/subpackages/practice/piano/LICENSE.txt（署名原文副本，随包交付）
  *
  * 采样策略：覆盖 E2(40) ~ C6(84)，每 STEP 个半音取一个键；中间音高由
  * AudioBufferSourceNode.playbackRate = 2^((midi-key)/12) 补足，
@@ -20,7 +20,7 @@ import { createHash } from 'node:crypto';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SRC = join(ROOT, 'public/redist/soundfont/acoustic_grand_piano-mp3.js');
 const LICENSE_SRC = join(ROOT, 'public/redist/soundfont/LICENSE.txt');
-const OUT_DIR = join(ROOT, 'miniprogram/piano');
+const OUT_DIR = join(ROOT, 'miniprogram/subpackages/practice/piano');
 const OUT = join(OUT_DIR, 'samples.js');
 const MARKER = 'MIDI.Soundfont.acoustic_grand_piano = ';
 const NAMES = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];

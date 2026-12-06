@@ -1,6 +1,6 @@
 {
-  "builtAt": "2026-12-05T07:32:55.960Z",
-  "commit": "51a0080f",
+  "builtAt": "2026-12-06T07:17:02.133Z",
+  "commit": "221f101e",
   "entry": "src/wechat/entries/rasteromr.ts",
   "bundle": "miniprogram/subpackages/omr/rasteromr.js",
   "bytes": 796424,

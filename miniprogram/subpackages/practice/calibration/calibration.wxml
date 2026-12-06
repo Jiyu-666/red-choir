@@ -1,0 +1,54 @@
+<view class="container">
+  <text class="page-title">{{text.title}}</text>
+
+  <view class="card notice-warn" wx:if="{{recalibrationNotice}}">
+    <text class="warn-text">{{recalibrationNotice}}</text>
+  </view>
+
+  <view class="card">
+    <view class="status-row">
+      <text class="status-badge {{calibrated ? 'badge-ok' : 'badge-idle'}}">
+        {{calibrated ? text.statusCalibrated : text.statusUncalibrated}}
+      </text>
+      <text class="latency-value" wx:if="{{calibrated}}">{{calibratedMs}} ms</text>
+    </view>
+    <text class="instruction-text">{{text.instruction}}</text>
+    <text class="text-muted">{{text.privacyHint}}</text>
+
+    <view class="notice-info" wx:if="{{statusNotice}}">
+      <text class="info-text">{{statusNotice}}</text>
+    </view>
+
+    <button
+      wx:if="{{phase !== 'calibrating'}}"
+      class="btn-primary action-btn"
+      bindtap="handleStartCalibration"
+    >{{text.startButton}}</button>
+    <button
+      wx:else
+      class="btn-secondary action-btn"
+      bindtap="handleCancelCalibration"
+    >{{text.cancelButton}}</button>
+  </view>
+
+  <view class="card" wx:if="{{showManualFallback}}">
+    <text class="section-title">{{text.manualTitle}}</text>
+    <text class="text-muted">{{text.manualHint}}</text>
+    <view class="slider-row">
+      <text class="slider-label">当前设定：{{manualMs}} ms</text>
+      <slider
+        min="0"
+        max="{{manualMaxMs}}"
+        step="1"
+        value="{{manualMs}}"
+        activeColor="#c0392b"
+        block-size="22"
+        bindchange="handleManualSliderChange"
+      ></slider>
+    </view>
+    <button class="btn-secondary action-btn" bindtap="handleSaveManual">{{text.saveManualButton}}</button>
+  </view>
+
+  <button wx:if="{{calibrated}}" class="btn-secondary action-btn" bindtap="handleResetCalibration">{{text.resetButton}}</button>
+  <button class="btn-secondary action-btn" bindtap="handleBack">{{text.backButton}}</button>
+</view>

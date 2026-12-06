@@ -308,6 +308,8 @@ function timelinePartOf(
     const t = time;
     measures.push({
       entries,
+      number: m.number,
+      implicit: m.implicit,
       time: t,
       get duration(): Fraction {
         if (entries.length === 0) throw new Error("measure has no chord");

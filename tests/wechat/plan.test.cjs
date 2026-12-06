@@ -15,7 +15,7 @@ const {
   effectiveBpmAt,
   tempoEventsInMeasure,
 } = require('../../miniprogram/utils/songplan.js');
-const { midiToJianpu } = require('../../miniprogram/utils/notedisplay.js');
+const { midiToJianpu } = require('../../miniprogram/subpackages/score/utils/notedisplay.js');
 const { midiPitch, TempoClock } = require('../../miniprogram/vendor/performance.js');
 const {
   RELEASE,

@@ -1,0 +1,267 @@
+<view class="container" wx:if="{{branding}}">
+    <view class="title">{{mode === 'staff' ? i18n.staffModeTitle : branding.omrPage.title}}</view>
+    <view class="hint">{{mode === 'staff' ? i18n.staffModeHint : branding.omrPage.hint}}</view>
+
+    <!-- 隐藏的解码画布：canvas 2d 节点必须真实存在于页面 -->
+    <canvas type="2d" id="omr-canvas" class="hidden-canvas"></canvas>
+
+    <view class="actions" wx:if="{{mode === 'jianpu'}}">
+        <button class="btn-primary" bindtap="handleChoose" disabled="{{busy}}">
+            {{busy ? stage : branding.omrPage.chooseButton}}
+        </button>
+        <button class="btn-secondary" bindtap="handleSwitchMode" disabled="{{busy}}">
+            {{i18n.staffModeTitle}}
+        </button>
+    </view>
+
+    <view class="actions" wx:if="{{mode === 'staff'}}">
+        <button class="btn-primary" bindtap="handleChoose" disabled="{{busy}}" wx:if="{{!staffReady}}">
+            {{busy ? stage : branding.omrPage.chooseButton}}
+        </button>
+        <button class="btn-secondary" bindtap="handleCancelStaff" wx:if="{{busy}}">
+            {{i18n.cancelButton}}
+        </button>
+        <button class="btn-secondary" bindtap="handleSwitchMode" wx:if="{{!busy && !staffReady}}">
+            {{branding.omrPage.title}}
+        </button>
+    </view>
+
+    <view class="progress-bar" wx:if="{{mode === 'staff' && busy}}">
+        <text>{{i18n.progressPrefix}}{{staffProgress.done}}{{i18n.progressMiddle}}{{staffProgress.total}}{{i18n.progressSuffix}}</text>
+    </view>
+
+    <view class="error" wx:if="{{error}}">{{error}}</view>
+    <view class="warning" wx:if="{{warning}}">{{warning}}</view>
+
+    <!-- 简谱模式原图与编辑区（保持既有功能完全兼容） -->
+    <block wx:if="{{mode === 'jianpu'}}">
+        <image wx:if="{{imagePath}}" class="source" src="{{imagePath}}" mode="widthFix"></image>
+
+        <block wx:if="{{cells.length}}">
+            <view class="section-title">{{branding.omrPage.reviewTitle}}</view>
+            <view class="review-hint">{{branding.omrPage.reviewHint}}</view>
+            <view class="low-info" wx:if="{{lowCount}}">{{branding.omrPage.lowPrefix}}{{lowCount}}{{branding.omrPage.lowSuffix}}</view>
+
+            <scroll-view class="cells" scroll-x="true">
+                <view
+                    wx:for="{{cells}}"
+                    wx:key="index"
+                    wx:for-item="cell"
+                    class="cell {{cell.lowConfidence ? 'cell-low' : ''}}"
+                >
+                    <view class="cell-confidence">{{cell.confidence}}%</view>
+                    <button class="cell-digit" data-index="{{cell.index}}" bindtap="handleCycleDigit">{{cell.digit}}</button>
+                    <view class="cell-meta">
+                        <text>上点 {{cell.dotsAbove}}</text>
+                        <text>下点 {{cell.dotsBelow}}</text>
+                        <text>减时线 {{cell.beams}}</text>
+                    </view>
+                    <view class="cell-buttons">
+                        <button size="mini" data-index="{{cell.index}}" data-field="dotsAbove" data-delta="1" bindtap="handleAdjust">上+</button>
+                        <button size="mini" data-index="{{cell.index}}" data-field="dotsAbove" data-delta="-1" bindtap="handleAdjust">上−</button>
+                        <button size="mini" data-index="{{cell.index}}" data-field="dotsBelow" data-delta="1" bindtap="handleAdjust">下+</button>
+                        <button size="mini" data-index="{{cell.index}}" data-field="dotsBelow" data-delta="-1" bindtap="handleAdjust">下−</button>
+                        <button size="mini" data-index="{{cell.index}}" data-field="beams" data-delta="1" bindtap="handleAdjust">线+</button>
+                        <button size="mini" data-index="{{cell.index}}" data-field="beams" data-delta="-1" bindtap="handleAdjust">线−</button>
+                        <button size="mini" data-index="{{cell.index}}" bindtap="handleDelete">删</button>
+                    </view>
+                </view>
+            </scroll-view>
+
+            <view class="section-title">{{branding.omrPage.exportTitle}}</view>
+            <input class="title-input" value="{{title}}" bindblur="handleTitle" placeholder="曲名" />
+            <view class="role-row">
+                <text class="role-label">{{branding.omrPage.roleLabel}}</text>
+                <view
+                    wx:for="{{roles}}"
+                    wx:key="*this"
+                    wx:for-item="r"
+                    class="role-chip {{role === r ? 'role-active' : ''}}"
+                    data-role="{{r}}"
+                    bindtap="handleRole"
+                >{{r}}</view>
+            </view>
+            <view class="rest-hint">{{branding.omrPage.restHint}}</view>
+            <button class="btn-primary confirm" bindtap="handleConfirm" disabled="{{!canConfirm}}">
+                {{branding.omrPage.confirmButton}}
+            </button>
+        </block>
+    </block>
+
+    <!-- 五线谱模式：源页图 + 音符框对照 + 分页/分栏校对 -->
+    <block wx:if="{{mode === 'staff' && staffReady}}">
+        <view class="page-bar">
+            <button size="mini" bindtap="handlePrevPage" disabled="{{activePageIndex <= 0}}">‹</button>
+            <text class="page-indicator">{{i18n.pageLabel}}{{activePageIndex + 1}} / {{staffPages.length}}{{i18n.pageUnit}}</text>
+            <button size="mini" bindtap="handleNextPage" disabled="{{activePageIndex + 1 >= staffPages.length}}">›</button>
+        </view>
+
+        <view class="proof-stage">
+            <image wx:if="{{sourcePageImage}}" class="source" src="{{sourcePageImage}}" mode="widthFix"></image>
+            <canvas type="2d" id="staff-proof-canvas" class="proof-canvas"></canvas>
+            <view
+                wx:for="{{pageNoteBoxes}}"
+                wx:key="id"
+                class="box-overlay {{item.selected ? 'box-selected' : ''}}"
+                style="left: {{item.leftPct}}%; top: {{item.topPct}}%; width: {{item.widthPct}}%; height: {{item.heightPct}}%;"
+                data-id="{{item.id}}"
+                bindtap="handleBoxTap"
+            ></view>
+        </view>
+
+        <view class="tabs">
+            <view class="tab {{activeTab === 'ambiguities' ? 'tab-active' : ''}}" data-tab="ambiguities" bindtap="handleTabChange">
+                {{i18n.tabAmbiguities}} ({{unresolvedCount}})
+            </view>
+            <view class="tab {{activeTab === 'notes' ? 'tab-active' : ''}}" data-tab="notes" bindtap="handleTabChange">{{i18n.tabNotes}}</view>
+            <view class="tab {{activeTab === 'meta' ? 'tab-active' : ''}}" data-tab="meta" bindtap="handleTabChange">{{i18n.tabMeta}}</view>
+            <view class="tab {{activeTab === 'lyrics' ? 'tab-active' : ''}}" data-tab="lyrics" bindtap="handleTabChange">{{i18n.tabLyrics}}</view>
+            <view class="tab {{activeTab === 'systems' ? 'tab-active' : ''}}" data-tab="systems" bindtap="handleTabChange">{{i18n.tabSystems}}</view>
+        </view>
+
+        <!-- Tab 1: 歧义清单 -->
+        <view wx:if="{{activeTab === 'ambiguities'}}" class="card">
+            <view class="warning" wx:if="{{hasAmbiguity}}">{{i18n.ambiguityBlocked}}</view>
+            <view class="empty-tip" wx:if="{{!ambiguities.length}}">未发现结构歧义，可确认导出。</view>
+            <view wx:for="{{ambiguities}}" wx:key="id" class="amb-item {{item.resolved ? 'amb-ok' : 'amb-pending'}}">
+                <view class="amb-msg">{{item.message}}</view>
+                <view class="amb-actions">
+                    <button size="mini" data-page="{{item.page}}" data-part-id="{{item.partId}}" data-measure="{{item.measure}}" bindtap="handleJumpAmbiguity">定位</button>
+                    <button size="mini" wx:if="{{!item.resolved && item.kind === 'mark-conflict'}}" data-mark-index="{{item.markIndex}}" bindtap="handleFixMarkConflict">移除冲突连线</button>
+                    <button size="mini" wx:if="{{!item.resolved && item.kind !== 'tempo-conflict' && item.kind !== 'mark-conflict'}}" data-id="{{item.id}}" bindtap="handleResolveAmbiguity">{{i18n.markResolvedButton}}</button>
+                </view>
+            </view>
+        </view>
+
+        <!-- Tab 2: 小节与音符 -->
+        <view wx:if="{{activeTab === 'notes'}}" class="card">
+            <view class="part-chips">
+                <view
+                    wx:for="{{staffParts}}"
+                    wx:key="partId"
+                    class="role-chip {{activePartId === item.partId ? 'role-active' : ''}}"
+                    data-part-id="{{item.partId}}"
+                    bindtap="handleSelectPart"
+                >{{item.name}}</view>
+            </view>
+            <view class="page-bar">
+                <button size="mini" data-delta="-1" bindtap="handleSelectMeasure">‹</button>
+                <text>{{i18n.measureLabel}}{{activeMeasureIndex + 1}} / {{measureCount}}{{i18n.measureUnit}}</text>
+                <button size="mini" data-delta="1" bindtap="handleSelectMeasure">›</button>
+            </view>
+            <view class="actions">
+                <button size="mini" bindtap="handleAddNote">+ 音符</button>
+                <button size="mini" data-rest="1" bindtap="handleAddNote">+ 休止</button>
+            </view>
+            <block wx:if="{{measureDetail}}">
+                <view wx:for="{{measureDetail.entries}}" wx:key="entryIndex" class="note-row">
+                    <view class="note-title">
+                        #{{item.entryIndex + 1}} · v{{item.voice}} · {{item.duration.type || 'quarter'}}{{item.duration.dots ? '·附点' + item.duration.dots : ''}}
+                        <block wx:for="{{item.notes}}" wx:for-item="n" wx:key="noteIndex"> {{n.label}}</block>
+                        <text wx:if="{{item.rest}}"> 休止</text>
+                    </view>
+                    <view class="note-btns">
+                        <button size="mini" data-entry="{{item.entryIndex}}" data-note="0" data-delta="1" bindtap="handleStepPitch">音+</button>
+                        <button size="mini" data-entry="{{item.entryIndex}}" data-note="0" data-delta="-1" bindtap="handleStepPitch">音−</button>
+                        <button size="mini" data-entry="{{item.entryIndex}}" data-note="0" data-delta="1" bindtap="handleAlterPitch">#/b+</button>
+                        <button size="mini" data-entry="{{item.entryIndex}}" data-note="0" data-delta="1" bindtap="handleOctavePitch">八+</button>
+                        <button size="mini" data-entry="{{item.entryIndex}}" data-note="0" data-delta="-1" bindtap="handleOctavePitch">八−</button>
+                        <button size="mini" data-entry="{{item.entryIndex}}" bindtap="handleToggleRest">休止</button>
+                        <button size="mini" data-entry="{{item.entryIndex}}" data-delta="1" bindtap="handleDurationType">时值</button>
+                        <button size="mini" data-entry="{{item.entryIndex}}" bindtap="handleDurationDots">附点</button>
+                        <button size="mini" wx:if="{{item.notes.length > 1}}" data-entry="{{item.entryIndex}}" data-note="0" bindtap="handleSplitDivisi">{{i18n.splitDivisiButton}}</button>
+                        <button size="mini" data-entry="{{item.entryIndex}}" bindtap="handleDeleteNote">删</button>
+                    </view>
+                </view>
+            </block>
+        </view>
+
+        <!-- Tab 3: 谱号 / 调拍 / 速度 -->
+        <view wx:if="{{activeTab === 'meta'}}" class="card">
+            <view class="meta-row">
+                <text>谱号：</text>
+                <button size="mini" data-sign="G" bindtap="handleSetClef">G</button>
+                <button size="mini" data-sign="G" data-oct="-1" bindtap="handleSetClef">G8vb</button>
+                <button size="mini" data-sign="F" bindtap="handleSetClef">F</button>
+                <button size="mini" data-sign="C" bindtap="handleSetClef">C</button>
+            </view>
+            <view class="meta-row">
+                <text>调号升降 ({{measureDetail ? measureDetail.fifths : 0}})：</text>
+                <button size="mini" data-delta="-1" bindtap="handleSetKey">−1</button>
+                <button size="mini" data-delta="1" bindtap="handleSetKey">+1</button>
+            </view>
+            <view class="meta-row">
+                <text>拍号 ({{measureDetail ? measureDetail.time.beats + '/' + measureDetail.time.beatType : '4/4'}})：</text>
+                <button size="mini" data-beats="4" data-beat-type="4" bindtap="handleSetTime">4/4</button>
+                <button size="mini" data-beats="3" data-beat-type="4" bindtap="handleSetTime">3/4</button>
+                <button size="mini" data-beats="2" data-beat-type="4" bindtap="handleSetTime">2/4</button>
+                <button size="mini" data-beats="6" data-beat-type="8" bindtap="handleSetTime">6/8</button>
+            </view>
+            <view class="section-title">速度标记（{{i18n.tempoTip}}）</view>
+            <view class="tempo-form">
+                <input class="mini-input" type="number" value="{{tempoMeasureInput}}" bindinput="handleTempoMeasureInput" placeholder="小节(1起)" />
+                <input class="mini-input" type="number" value="{{tempoBeatInput}}" bindinput="handleTempoBeatInput" placeholder="拍(0起)" />
+                <input class="mini-input" type="number" value="{{tempoBpmInput}}" bindinput="handleTempoBpmInput" placeholder="BPM" />
+                <button size="mini" bindtap="handleUpsertTempo">{{i18n.addTempoButton}}</button>
+            </view>
+            <view wx:for="{{tempos}}" wx:key="key" class="tempo-item">
+                <text>第 {{item.measure + 1}} 小节 · 第 {{item.beat}} 拍：{{item.bpm}} BPM</text>
+                <button size="mini" data-measure="{{item.measure}}" data-beat="{{item.beat}}" bindtap="handleDeleteTempo">删</button>
+            </view>
+        </view>
+
+        <!-- Tab 4: 歌词 -->
+        <view wx:if="{{activeTab === 'lyrics'}}" class="card">
+            <block wx:if="{{measureDetail}}">
+                <view wx:for="{{measureDetail.entries}}" wx:key="entryIndex" class="lyric-row">
+                    <text>#{{item.entryIndex + 1}}</text>
+                    <input
+                        class="mini-input"
+                        value="{{item.lyrics[0] ? item.lyrics[0].text : ''}}"
+                        data-entry="{{item.entryIndex}}"
+                        bindinput="handleLyricInput"
+                        placeholder="歌词"
+                    />
+                    <button size="mini" data-entry="{{item.entryIndex}}" bindtap="handleUpdateLyric">保存</button>
+                </view>
+            </block>
+        </view>
+
+        <!-- Tab 5: 系统与谱表 -->
+        <view wx:if="{{activeTab === 'systems'}}" class="card">
+            <view class="tempo-form">
+                <input class="mini-input" value="{{partNameInput}}" bindinput="handlePartNameInput" placeholder="声部名称" />
+                <button size="mini" data-part-id="{{activePartId}}" bindtap="handleRenamePart">改名</button>
+            </view>
+            <view wx:for="{{staffParts}}" wx:key="partId" class="part-row">
+                <text>{{item.partId}}: {{item.name}} ({{item.isPiano ? i18n.pianoHintLabel : i18n.vocalHintLabel}})</text>
+                <button size="mini" data-part-id="{{item.partId}}" bindtap="handleTogglePartHint">切换钢琴/人声</button>
+            </view>
+            <view wx:for="{{staffSystems}}" wx:key="systemIndex" class="sys-row">
+                <view class="sys-head">
+                    <text>系统 {{item.systemIndex + 1}} (第 {{item.pageIndex + 1}} 页)</text>
+                    <button size="mini" data-system="{{item.systemIndex}}" bindtap="handleMergeSystem">与下合并</button>
+                    <button size="mini" wx:if="{{item.staves.length > 1}}" data-system="{{item.systemIndex}}" data-row="1" bindtap="handleSplitSystem">拆开</button>
+                </view>
+                <view class="sys-slots">
+                    <view
+                        wx:for="{{item.staves}}"
+                        wx:for-item="st"
+                        wx:key="rowIndex"
+                        class="slot-chip"
+                        data-system="{{item.systemIndex}}"
+                        data-row="{{st.rowIndex}}"
+                        data-delta="1"
+                        bindtap="handleSlotChange"
+                    >行{{st.rowIndex + 1}}→槽{{st.slot}}</view>
+                </view>
+            </view>
+        </view>
+
+        <view class="section-title">{{branding.omrPage.exportTitle}}</view>
+        <input class="title-input" value="{{title}}" bindblur="handleTitle" placeholder="曲名" />
+        <button class="btn-primary confirm" bindtap="handleConfirm" disabled="{{!canConfirm}}">
+            {{i18n.confirmStaffButton}}
+        </button>
+    </block>
+</view>

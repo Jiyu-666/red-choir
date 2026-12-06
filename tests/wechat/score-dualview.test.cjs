@@ -11,12 +11,12 @@ const path = require('node:path');
 
 const ROOT = path.join(__dirname, '..', '..');
 const MP = path.join(ROOT, 'miniprogram');
-const PAGE = path.join(MP, 'pages', 'scoreview', 'scoreview.js');
+const PAGE = path.join(MP, 'subpackages', 'score', 'workbench', 'workbench.js');
 const branding = require(path.join(MP, 'config', 'branding.js'));
 
-const { buildFullScoreSource } = require(path.join(MP, 'utils', 'scoredata.js'));
-const { layoutFullScore, checkPageOverlaps, getScoreCoreSync } = require(path.join(MP, 'utils', 'scorelayout.js'));
-const { renderPageToCanvas, renderVisibleFull } = require(path.join(MP, 'utils', 'scorerender.js'));
+const { buildFullScoreSource } = require(path.join(MP, 'subpackages', 'score', 'utils', 'scoredata.js'));
+const { layoutFullScore, checkPageOverlaps, getScoreCoreSync } = require(path.join(MP, 'subpackages', 'score', 'utils', 'scorelayout.js'));
+const { renderPageToCanvas, renderVisibleFull } = require(path.join(MP, 'subpackages', 'score', 'utils', 'scorerender.js'));
 const { songFromMusicXml, confirmMapping } = require(path.join(MP, 'utils', 'songmodel.js'));
 
 const RICH_SATB_PIANO_XML = `<?xml version="1.0" encoding="UTF-8"?>
@@ -181,7 +181,7 @@ function loadScoreviewPage(wxStub, customBranding) {
   require(PAGE);
   const page = Object.create(captured);
   page.data = JSON.parse(JSON.stringify(captured.data));
-  page.setData = function setData(patch) { Object.assign(this.data, patch); };
+  page.setData = function setData(patch, callback) { Object.assign(this.data, patch); callback?.(); };
   return page;
 }
 
@@ -335,11 +335,12 @@ test('窄屏 (360px/280px) 重排、分页浏览、view 切换与 bpm 交接', (
   assert.equal(page.data.pageMode, 'paged');
   assert.ok(page.data.pageCount >= 1);
 
-  // 传了 bpm 时进入练唱应携带 bpm
   page.handlePractice();
-  assert.ok(navCalls[0].url.includes('songId=demo-satb-warmup'));
-  assert.ok(navCalls[0].url.includes('role=A'));
-  assert.ok(navCalls[0].url.includes('bpm=104'));
+  assert.equal(page.data.mode, 'practice');
+  assert.equal(page.data.songId, 'demo-satb-warmup');
+  assert.equal(page.role, 'A');
+  assert.equal(page.data.bpm, 104);
+  assert.deepEqual(navCalls, []);
 
   // 280px 超窄屏下重排系统数 >= 360px 且零重叠
   const narrowSrc = buildFullScoreSource('demo-satb-warmup');
@@ -354,7 +355,6 @@ test('窄屏 (360px/280px) 重排、分页浏览、view 切换与 bpm 交接', (
 test('英文语言环境下 scoreview 控件使用英文标签，无硬编码中文', () => {
   const enBranding = {
     ...branding,
-    home: branding.en.home,
     scorePage: { ...branding.scorePage, ...branding.en.scorePage },
   };
   const page = loadScoreviewPage({
@@ -405,7 +405,7 @@ function collectHeaderBounds(core, result) {
 }
 
 test('存在未解决歧义 hasAmbiguity 时必须 fail-closed 拦截谱面与布局', () => {
-  const { buildScoreData } = require(path.join(MP, 'utils', 'scoredata.js'));
+  const { buildScoreData } = require(path.join(MP, 'subpackages', 'score', 'utils', 'scoredata.js'));
   const model = songFromMusicXml(NO_CLEF_XML, { source: 'musicxml' });
   const bindings = ['S', 'A', 'T', 'B'].map((role, idx) => ({
     role,

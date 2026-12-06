@@ -12,13 +12,13 @@ const path = require('node:path');
 const ROOT = path.join(__dirname, '..', '..');
 const MP = path.join(ROOT, 'miniprogram');
 const SUBPKG_DIR = path.join(MP, 'subpackages', 'score');
-const PAGE = path.join(MP, 'pages', 'scoreview', 'scoreview.js');
+const PAGE = path.join(MP, 'subpackages', 'score', 'workbench', 'workbench.js');
 const branding = require(path.join(MP, 'config', 'branding.js'));
 
 const pdflib = require(path.join(SUBPKG_DIR, 'pdflib.js'));
-const { exportScorePdf } = require(path.join(MP, 'utils', 'scorepdf.js'));
-const { buildFullScoreSource } = require(path.join(MP, 'utils', 'scoredata.js'));
-const { layoutFullScore } = require(path.join(MP, 'utils', 'scorelayout.js'));
+const { exportScorePdf } = require(path.join(MP, 'subpackages', 'score', 'utils', 'scorepdf.js'));
+const { buildFullScoreSource } = require(path.join(MP, 'subpackages', 'score', 'utils', 'scoredata.js'));
+const { layoutFullScore } = require(path.join(MP, 'subpackages', 'score', 'utils', 'scorelayout.js'));
 const { songFromMusicXml, confirmMapping } = require(path.join(MP, 'utils', 'songmodel.js'));
 
 const MULTI_PAGE_CJK_XML = (() => {
@@ -280,8 +280,8 @@ test('离屏 Canvas ctx.getImageData 抛异常或返回空缓冲区时安全回�
 });
 
 test('非 WinAnsi 文本含 charXs 时按字符横坐标独立绘制并复用单字 PNG 缓存', async () => {
-  const { getScoreCoreSync } = require(path.join(MP, 'utils', 'scorelayout.js'));
-  const { encodeRgbaPng } = require(path.join(MP, 'utils', 'scorepdf.js'));
+  const { getScoreCoreSync } = require(path.join(MP, 'subpackages', 'score', 'utils', 'scorelayout.js'));
+  const { encodeRgbaPng } = require(path.join(MP, 'subpackages', 'score', 'utils', 'scorepdf.js'));
   const baseCore = getScoreCoreSync();
   const src = buildFullScoreSource('demo-satb-warmup');
   const rasterCalls = [];
@@ -348,3 +348,75 @@ if (fs.existsSync(LOCAL_YUHOU)) {
     }
   });
 }
+
+
+test('矢量 PDF 导出权利门禁回归：旧版未确认 imp-* 拒绝，确认后放行多页中文标题导出，private_rehearsal 永久阻断', async () => {
+  const {
+    getSong,
+    putSong,
+    confirmSongRights,
+    checkSongExportRights,
+    canExportVectorPdf,
+  } = require(path.join(MP, 'utils', 'songstore.js'));
+
+  const storage = new Map();
+  const prevWx = global.wx;
+  global.wx = {
+    getStorageSync: (key) => (storage.has(key) ? JSON.parse(JSON.stringify(storage.get(key))) : ''),
+    setStorageSync: (key, val) => storage.set(key, JSON.parse(JSON.stringify(val))),
+    removeStorageSync: (key) => storage.delete(key),
+  };
+
+  try {
+    const model = songFromMusicXml(MULTI_PAGE_CJK_XML, { source: 'musicxml' });
+    const bindings = ['S', 'A', 'T', 'B'].map((role) => ({
+      role,
+      partId: role,
+      staff: 1,
+      voice: 1,
+      name: role,
+      confirmed: true,
+    }));
+    const confirmed = confirmMapping(model, bindings);
+
+    // Pre-v1.0 legacy record written without rights
+    storage.set('song:' + confirmed.id, { fileBacked: false, model: confirmed });
+    storage.set('songs:index', [confirmed.id]);
+
+    const legacy = getSong(confirmed.id);
+    const blocked = checkSongExportRights(legacy);
+    assert.equal(blocked.allowed, false);
+    assert.equal(blocked.reason, 'EXPORT_RIGHTS_UNCONFIRMED');
+    assert.equal(canExportVectorPdf(legacy), false);
+
+    // Owner confirms vector PDF export only (forward/backup remains false)
+    const afterConfirm = confirmSongRights(confirmed.id, {
+      allowVectorPdfExport: true,
+      allowForwardAndBackup: false,
+    });
+    assert.equal(canExportVectorPdf(afterConfirm), true);
+    assert.equal(afterConfirm.rights.allowForwardAndBackup, false);
+
+    const src = buildFullScoreSource(confirmed.id);
+    const out = await exportScorePdf(src, { view: 'mixed' });
+    assert.ok(out.pageCount >= 2, '确认后的多页中文标题总谱应导出 >= 2 页');
+    assert.equal(out.title, '离线导出多页测试');
+    await verifyPdfBytes(out.bytes, out.pageCount);
+
+    // private_rehearsal stays hard-blocked even if caller tries to enable export
+    putSong({
+      ...confirmed,
+      rights: {
+        licenseSource: 'private_rehearsal',
+        allowVectorPdfExport: true,
+        allowForwardAndBackup: true,
+        rightsConfirmedByUser: true,
+      },
+    });
+    const rehearsalCheck = checkSongExportRights(getSong(confirmed.id));
+    assert.equal(rehearsalCheck.allowed, false);
+    assert.equal(rehearsalCheck.reason, 'PRIVATE_REHEARSAL_BLOCKED');
+  } finally {
+    global.wx = prevWx;
+  }
+});

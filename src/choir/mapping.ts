@@ -123,6 +123,7 @@ export function projectChoir(
       m.elements.forEach((e, ei) => {
         if (e.staff !== binding.staff || e.voice !== binding.voice) return;
         if (e.kind !== "chord") { issues.push({ code: "unsupported", role, measure: mi, entry: ei }); return; }
+        if (!e.rest && e.notes.length === 0) { issues.push({ code: "unsupported", role, measure: mi, entry: ei }); return; }
         if (e.sustains?.length) issues.push({ code: "unsupported", role, measure: mi, entry: ei });
         let ni = 0;
         if (!e.rest && e.notes.length !== 1) {

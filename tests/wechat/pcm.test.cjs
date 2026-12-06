@@ -4,7 +4,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { HOP, int16ToFloat32, createPcmBlocker } = require('../../miniprogram/utils/pcm.js');
+const { HOP, int16ToFloat32, createPcmBlocker } = require('../../miniprogram/subpackages/practice/utils/pcm.js');
 
 function int16Buffer(values) {
   const buf = new ArrayBuffer(values.length * 2);

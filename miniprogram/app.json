@@ -1,29 +1,52 @@
 {
   "pages": [
-    "pages/index/index",
     "pages/select/select",
-    "pages/practice/practice",
-    "pages/result/result",
-    "pages/about/about",
     "pages/import/import",
-    "pages/mapping/mapping",
-    "pages/omr/omr",
-    "pages/spike/spike",
-    "pages/scoreview/scoreview"
+    "pages/about/about",
+    "pages/share-landing/index"
   ],
+  "tabBar": {
+    "color": "#5f5653",
+    "selectedColor": "#982d3d",
+    "backgroundColor": "#ffffff",
+    "borderStyle": "white",
+    "list": [
+      {
+        "pagePath": "pages/select/select",
+        "text": "曲库"
+      },
+      {
+        "pagePath": "pages/import/import",
+        "text": "导入"
+      },
+      {
+        "pagePath": "pages/about/about",
+        "text": "我的"
+      }
+    ]
+  },
   "subpackages": [
-    {
-      "root": "subpackages/omr",
-      "name": "omr",
-      "pages": [
-        "index/index"
-      ]
-    },
     {
       "root": "subpackages/score",
       "name": "score",
       "pages": [
-        "index/index"
+        "workbench/workbench"
+      ]
+    },
+    {
+      "root": "subpackages/practice",
+      "name": "practice",
+      "pages": [
+        "result/result",
+        "calibration/calibration"
+      ]
+    },
+    {
+      "root": "subpackages/omr",
+      "name": "omr",
+      "pages": [
+        "omr/omr",
+        "mapping/mapping"
       ]
     }
   ],
@@ -32,7 +55,8 @@
     "navigationBarBackgroundColor": "#ffffff",
     "navigationBarTextStyle": "black",
     "backgroundColor": "#faf6f2",
-    "backgroundTextStyle": "light"
+    "backgroundTextStyle": "light",
+    "pageOrientation": "portrait"
   },
   "style": "v2",
   "sitemapLocation": "sitemap.json",

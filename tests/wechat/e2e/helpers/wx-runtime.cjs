@@ -146,7 +146,6 @@ function buildBrandingForLanguage(language) {
   if (/^en\b/i.test(language || '')) {
     return {
       ...defaults,
-      home: defaults.en.home,
       practice: { ...defaults.practice, ...defaults.en.practice },
       scorePage: { ...defaults.scorePage, ...defaults.en.scorePage },
     };
@@ -192,13 +191,12 @@ function createWxHost(options) {
   const files = new Map();
   const dirs = new Set(['/', USER_DATA_PATH]);
   const nav = [];
-  const navStack = ['/pages/index/index'];
+  const navStack = ['/pages/select/select'];
   const titles = [];
   const toasts = [];
   const modals = [];
   const actionSheets = [];
   const openedDocuments = [];
-  const subpackagesLoaded = [];
   const networkCalls = [];
   const canvasCalls = [];
   const canvasesBySelector = new Map();
@@ -753,7 +751,7 @@ function createWxHost(options) {
     },
     navigateBack(o) {
       const delta = (o && o.delta) || 1;
-      recordNav('back', navStack[Math.max(0, navStack.length - 1 - delta)] || '/pages/index/index', delta);
+      recordNav('back', navStack[Math.max(0, navStack.length - 1 - delta)] || '/pages/select/select', delta);
       if (o && o.success) o.success({ errMsg: 'navigateBack:ok' });
       if (o && o.complete) o.complete({ errMsg: 'navigateBack:ok' });
     },
@@ -862,14 +860,6 @@ function createWxHost(options) {
     stub.openDocument = (o) => {
       openedDocuments.push(o);
       if (o && typeof o.success === 'function') o.success({ errMsg: 'openDocument:ok' });
-      if (o && typeof o.complete === 'function') o.complete();
-    };
-  }
-
-  if (opts.hasLoadSubpackage !== false) {
-    stub.loadSubpackage = (o) => {
-      subpackagesLoaded.push(o && (o.name || o.root));
-      if (o && typeof o.success === 'function') o.success({ errMsg: 'loadSubpackage:ok' });
       if (o && typeof o.complete === 'function') o.complete();
     };
   }
@@ -1057,7 +1047,6 @@ function createWxHost(options) {
     modals,
     actionSheets,
     openedDocuments,
-    subpackagesLoaded,
     networkCalls,
     canvasCalls,
     audio,

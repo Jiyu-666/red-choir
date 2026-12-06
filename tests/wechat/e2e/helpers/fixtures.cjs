@@ -3,7 +3,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
-const { loadPdfLib } = require('./ts-bridge.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..', '..', '..');
 
@@ -245,6 +244,7 @@ function makeConflictingTempoXml() {
  * Create a genuine multi-object vector PDF (0 embedded raster images) via pdf-lib.
  */
 async function makeSyntheticVectorPdfBytes() {
+  const { loadPdfLib } = require('./ts-bridge.cjs');
   const { PDFDocument, StandardFonts, rgb } = loadPdfLib();
   const pdfDoc = await PDFDocument.create();
   const page = pdfDoc.addPage([595, 842]);
@@ -561,7 +561,7 @@ async function makeSyntheticMultiPagePdf(pageCount, options) {
   if (opts.corrupt) {
     return Buffer.from('%NOT-A-PDF-CORRUPT-BYTES%', 'utf8');
   }
-  const { PDFDocument } = loadPdfLib();
+  const { PDFDocument } = require('./ts-bridge.cjs').loadPdfLib();
   const pdfDoc = await PDFDocument.create();
   let embeddedPng = null;
   if (opts.withImages) {

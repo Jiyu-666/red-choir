@@ -11,7 +11,7 @@ const ROOT = path.join(__dirname, '..', '..');
 const MP = path.join(ROOT, 'miniprogram');
 const {
   DIGIT_W, DIGIT_H, TEMPLATES, NORMALIZED_TEMPLATES, otsu, binarize, classify, recognize, buildMusicXml,
-} = require(path.join(MP, 'utils', 'omr.js'));
+} = require(path.join(MP, 'subpackages', 'omr', 'utils', 'omr.js'));
 const { loadScoreDoc } = require(path.join(MP, 'vendor', 'score.js'));
 const { songFromMusicXml } = require(path.join(MP, 'utils', 'songmodel.js'));
 

@@ -6,6 +6,19 @@
         <text class="body-text">{{branding.about.intro}}</text>
     </view>
 
+    <view class="card practice-status-card">
+        <text class="section-title">耳机校准与本地记录</text>
+        <view class="status-row">
+            <text class="status-label">耳机延迟状态</text>
+            <text class="status-value {{calibrated ? 'status-ok' : 'status-pending'}}">{{calibrationStatusText}}</text>
+        </view>
+        <view class="status-row">
+            <text class="status-label">本地有效练唱次数</text>
+            <text class="status-value">{{validSessionCount}} 次</text>
+        </view>
+        <button class="btn-secondary calibration-btn" bindtap="handleOpenCalibration">耳机延迟校准</button>
+    </view>
+
     <view class="card">
         <text class="section-title">{{branding.about.upstreamTitle}}</text>
         <text class="body-text" wx:for="{{branding.about.upstream}}" wx:key="index">{{item}}</text>

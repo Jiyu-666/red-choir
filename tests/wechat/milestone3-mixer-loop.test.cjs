@@ -1,5 +1,6 @@
 'use strict';
 
+const { ACCOMPANIMENT_GAIN } = require('../../miniprogram/utils/piano-schedule.js');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
@@ -13,12 +14,12 @@ const { buildImportedPlan, buildAccompanimentPlan } = require('../../miniprogram
 const {
   MIX_MODES, MIX_GAINS, buildMixSchedule, normalizeMixMode, normalizeLoopRange,
   resolvePlaybackWindow, findMeasureIndexAtSeconds,
-} = require('../../miniprogram/utils/mixer.js');
+} = require('../../miniprogram/subpackages/score/utils/mixer.js');
 const { RELEASE, LEVEL, gainPoints, noteWindow } = require('../../miniprogram/utils/piano-schedule.js');
-const { createPianoPlayer, createPreviewFeed } = require('../../miniprogram/utils/piano.js');
-const { buildFullScoreSource, buildSourcePlayback } = require('../../miniprogram/utils/scoredata.js');
-const { layoutFullScore } = require('../../miniprogram/utils/scorelayout.js');
-const { findHitMeasureTarget, findHitNoteTarget, renderVisibleFull } = require('../../miniprogram/utils/scorerender.js');
+const { createPianoPlayer, createPreviewFeed } = require('../../miniprogram/subpackages/practice/utils/piano.js');
+const { buildFullScoreSource, buildSourcePlayback } = require('../../miniprogram/subpackages/score/utils/scoredata.js');
+const { layoutFullScore } = require('../../miniprogram/subpackages/score/utils/scorelayout.js');
+const { findHitMeasureTarget, findHitNoteTarget, renderVisibleFull } = require('../../miniprogram/subpackages/score/utils/scorerender.js');
 
 const roles = ['S', 'A', 'T', 'B'];
 const jasmine = 'demo-jasmine-flower';
@@ -205,6 +206,7 @@ test('held notes are offset at A and end exactly at B across a tempo change', as
   const mix = buildMixSchedule({ ...inputs, rolePlans, mixMode: 'solo', loop: { enabled: true, startIndex: 1, endIndex: 2 } });
   assert.deepEqual(mix.window, {
     startIndex: 1, endIndex: 2, startMeasure: 2, endMeasure: 3,
+    fromOccurrence: 1, toOccurrence: 2, startMeasureNumber: '2', endMeasureNumber: '3',
     windowStartSeconds: 2, windowEndSeconds: 8, windowDurationSeconds: 6, looping: true,
   });
   assert.equal(mix.events.length, 1);
@@ -281,7 +283,7 @@ test('scoreview rest and note popups control playback, loop across a page break 
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   const host = createWxHost();
   host.bootApp();
-  const page = host.loadPage('pages/scoreview/scoreview.js', { query: { songId: jasmine, role: 'A', pageMode: 'paged' } });
+  const page = host.loadPage('subpackages/score/workbench/workbench.js', { query: { songId: jasmine, role: 'A', pageMode: 'paged' } });
   try {
     assert.equal(page.data.mixMode, 'lead');
     const first = page.fullLayout.measureHitTargets[0][0];
@@ -320,12 +322,10 @@ test('scoreview rest and note popups control playback, loop across a page break 
     assert.equal(page.data.playingMeasureNumber, first.measureNumber);
 
     page.handlePractice();
-    const query = Object.fromEntries(host.queryOf(host.lastNav().url));
-    assert.equal(query.mixMode, 'lead');
-    assert.equal(query.startMeasure, String(note.measureIndex + 1));
-    assert.equal(query.loopA, '1');
-    assert.equal(query.loopB, String(note.measureIndex + 1));
-    const practice = host.loadPage('pages/practice/practice.js', { query });
+    const practice = page;
+    assert.equal(practice.data.mode, 'practice');
+    assert.equal(practice.data.loopStartIndex, 0);
+    assert.equal(practice.data.loopEndIndex, note.measureIndex);
     try {
       assert.equal(practice.data.mixMode, 'lead');
       assert.equal(practice.data.pianoOn, false);
@@ -351,7 +351,7 @@ test('scoreview rest and note popups control playback, loop across a page break 
 test('scoreview switches all four mixes and active roles without leaving old nodes scheduled', async () => {
   const host = createWxHost({ language: 'en_US' });
   host.bootApp();
-  const page = host.loadPage('pages/scoreview/scoreview.js', { query: { songId: jasmine, role: 'A' } });
+  const page = host.loadPage('subpackages/score/workbench/workbench.js', { query: { songId: jasmine, role: 'A' } });
   try {
     const inputs = mixInputs(getDemoSongById(jasmine));
     assert.equal(page.data.ui.playFromMeasure, 'Play from here');
@@ -402,7 +402,7 @@ test('scoreview measure actions use source indices on a pickup with duplicated p
     ...draft.lanes.find((lane) => lane.partId === role), role, name: role, confirmed: true,
   })));
   putSong(model);
-  const page = host.loadPage('pages/scoreview/scoreview.js', { query: { songId: model.id } });
+  const page = host.loadPage('subpackages/score/workbench/workbench.js', { query: { songId: model.id } });
   try {
     assert.deepEqual(page.scoreData.measureNumbers.slice(0, 3), ['0', '2', '2']);
     await page.handleMixChange(modeEvent('piano'));
@@ -417,12 +417,14 @@ test('scoreview measure actions use source indices on a pickup with duplicated p
     assert.equal(page.data.playingMeasureNumber, '2');
     assert.equal(page.referenceRange(page.scoreData.measures).startMeasureIndex, 4);
     page.handlePractice();
-    assert.equal(host.queryOf().get('startMeasure'), '3');
-    assert.equal(host.queryOf().get('mixMode'), 'lead');
+    assert.equal(page.data.mode, 'practice');
+    assert.equal(page.data.startMeasureIndex, 4);
+    assert.equal(page.data.mixMode, 'lead');
+    page.handleScore();
     page.handleResetStartMeasure();
     page.handleMixChange(modeEvent('lead'));
     page.handlePractice();
-    assert.equal(host.queryOf().get('mixMode'), 'lead', 'explicit default mode is still a mixer choice');
+    assert.equal(page.data.mixMode, 'lead', 'explicit default mode is still a mixer choice');
   } finally {
     page.unload();
     host.cleanup();
@@ -438,7 +440,7 @@ test('source-only draft previews the written polyphony without projecting four c
     bindings: roles.map((role) => ({ role, ...draft.lanes[0], name: role, confirmed: false, allowUnison: true })),
   } };
   putSong(model);
-  const page = host.loadPage('pages/scoreview/scoreview.js', { query: { songId: model.id } });
+  const page = host.loadPage('subpackages/score/workbench/workbench.js', { query: { songId: model.id } });
   try {
     assert.equal(page.data.choirReady, false);
     assert.equal(page.data.mixMode, 'full');
@@ -456,7 +458,7 @@ test('source-only draft previews the written polyphony without projecting four c
 test('practice previews and rehearses each mixer mode with its own gains and legacy solo routing', async () => {
   const host = createWxHost({ hasRecorder: false });
   host.bootApp();
-  const page = host.loadPage('pages/practice/practice.js', { query: { songId: jasmine, role: 'A' } });
+  const page = host.loadPage('subpackages/score/workbench/workbench.js', { query: { mode: 'practice', songId: jasmine, role: 'A' } });
   try {
     assert.equal(page.data.pianoOn, false);
     assert.equal(page.data.metronomeOn, false);
@@ -515,8 +517,8 @@ test('practice query loop wraps the running attempt, requeues audio and clicks, 
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   const host = createWxHost();
   host.bootApp();
-  const page = host.loadPage('pages/practice/practice.js', {
-    query: { songId: jasmine, role: 'S', mixMode: 'lead', loopA: '6', loopB: '7', startMeasure: '3' },
+  const page = host.loadPage('subpackages/score/workbench/workbench.js', {
+    query: { mode: 'practice', songId: jasmine, role: 'S', mixMode: 'lead', loopA: '6', loopB: '7', startMeasure: '3' },
   });
   try {
     assert.equal(page.data.startMeasureIndex, 5);
@@ -526,7 +528,10 @@ test('practice query loop wraps the running attempt, requeues audio and clicks, 
     assert.equal(page.data.mixMode, 'lead');
     page.togglePiano();
     page.toggleMetronome();
-    await page.handleStart();
+    const startP = page.handleStart();
+    while (!host.recorder.startOptions.length) await new Promise((r) => setImmediate(r));
+    t.mock.timers.tick(800);
+    await startP;
     assert.equal(host.recorder.startOptions.length, 1);
     assert.equal(page.data.settingsLocked, true);
     const finish = page.finishAttempt;
@@ -607,7 +612,7 @@ test('practice query loop wraps the running attempt, requeues audio and clicks, 
 test('practice supports one-bar solo loops and cancels an active attempt on hide', async () => {
   const host = createWxHost();
   host.bootApp();
-  const page = host.loadPage('pages/practice/practice.js', { query: { songId: jasmine, role: 'S', mixMode: 'solo' } });
+  const page = host.loadPage('subpackages/score/workbench/workbench.js', { query: { mode: 'practice', songId: jasmine, role: 'S', mixMode: 'solo' } });
   try {
     page.handleMeasureTap(measureEvent(3));
     page.handleSetLoopA();
@@ -691,8 +696,8 @@ function singBlock(page, firstFrame, frequency) {
 test('practice queues both audio channels before three seams and stays on the original clock after late ticks and jumps', async () => {
   const host = createWxHost();
   host.bootApp();
-  const page = host.loadPage('pages/practice/practice.js', {
-    query: { songId: jasmine, role: 'S', mixMode: 'full', loopA: '3', loopB: '3' },
+  const page = host.loadPage('subpackages/score/workbench/workbench.js', {
+    query: { mode: 'practice', songId: jasmine, role: 'S', mixMode: 'full', loopA: '3', loopB: '3' },
   });
   try {
     page.togglePiano();
@@ -732,7 +737,7 @@ test('practice queues both audio channels before three seams and stays on the or
 test('Stop 12 ms after B reports the completed pass with over 95% coverage', async () => {
   const host = createWxHost();
   const app = host.bootApp();
-  const page = host.loadPage('pages/practice/practice.js', { query: { songId: saveHeldNoteFixture(), role: 'S', loopA: '1', loopB: '4' } });
+  const page = host.loadPage('subpackages/score/workbench/workbench.js', { query: { mode: 'practice', songId: saveHeldNoteFixture(), role: 'S', loopA: '1', loopB: '4' } });
   try {
     await page.handleStart();
     const start = page.planStartClock;
@@ -748,7 +753,7 @@ test('Stop 12 ms after B reports the completed pass with over 95% coverage', asy
     page.tick();
     assert.equal(page.data.loopCount, 1);
     page.handleStop();
-    assert.equal(host.lastNav().url, '/pages/result/result');
+    assert.equal(host.lastNav().url, '/subpackages/practice/result/result');
     const { coverage, pitchAccuracy } = app.globalData.lastPractice.result;
     assert.ok(coverage >= 0.95, String(coverage));
     closeTo(pitchAccuracy, 1);
@@ -758,7 +763,7 @@ test('Stop 12 ms after B reports the completed pass with over 95% coverage', asy
 test('delayed PCM uses its original pass, rejects full-window seam crossings and clears the median', async () => {
   const host = createWxHost();
   const app = host.bootApp();
-  const page = host.loadPage('pages/practice/practice.js', { query: { songId: saveHeldNoteFixture(), role: 'S', loopA: '1', loopB: '1' } });
+  const page = host.loadPage('subpackages/score/workbench/workbench.js', { query: { mode: 'practice', songId: saveHeldNoteFixture(), role: 'S', loopA: '1', loopB: '1' } });
   try {
     await page.handleStart();
     const seam = page.planStartClock + page.loopEndSeconds;
@@ -812,7 +817,7 @@ test('source-only draft rejects a three-pass repeat and keeps the written score 
     bindings: roles.map((role) => ({ role, ...draft.lanes[0], name: role, confirmed: false, allowUnison: true })),
   } };
   putSong(model);
-  const page = host.loadPage('pages/scoreview/scoreview.js', { query: { songId: model.id } });
+  const page = host.loadPage('subpackages/score/workbench/workbench.js', { query: { songId: model.id } });
   try {
     assert.equal(page.data.choirReady, false);
     assert.ok(page.fullLayout);
@@ -826,7 +831,7 @@ test('source-only draft rejects a three-pass repeat and keeps the written score 
 test('non-looping Solo starts a tied note from bar 2 at its elapsed sample offset', async () => {
   const host = createWxHost();
   host.bootApp();
-  const page = host.loadPage('pages/practice/practice.js', { query: { songId: saveHeldNoteFixture(), role: 'S', startMeasure: '2' } });
+  const page = host.loadPage('subpackages/score/workbench/workbench.js', { query: { mode: 'practice', songId: saveHeldNoteFixture(), role: 'S', startMeasure: '2' } });
   try {
     assert.equal(page.data.mixMode, 'solo');
     assert.equal(page.data.loopEnabled, false);
@@ -853,7 +858,7 @@ test('repeat AB shading follows 2–1–2–3 and keeps its markers on printed b
   const host = createWxHost();
   host.bootApp();
   const songId = saveMappedFixture(makeMultiTempoXml({ repeats: { forwardMeasure: 0, backwardMeasure: 1 } }));
-  const page = host.loadPage('pages/scoreview/scoreview.js', { query: { songId } });
+  const page = host.loadPage('subpackages/score/workbench/workbench.js', { query: { songId } });
   try {
     const fills = [];
     page.ctx = new Proxy({ fillRect(...rect) { fills.push([this.fillStyle, ...rect]); } },
@@ -874,7 +879,7 @@ test('repeat AB shading follows 2–1–2–3 and keeps its markers on printed b
 });
 
 test('Jasmine Flower measure hitboxes contain lower ink in scroll, paged, single-part and piano-hidden layouts', () => {
-  const { getScoreCoreSync } = require('../../miniprogram/utils/scorelayout.js');
+  const { getScoreCoreSync } = require('../../miniprogram/subpackages/score/utils/scorelayout.js');
   const { inkBounds } = getScoreCoreSync();
   const source = buildFullScoreSource(jasmine);
   for (const [name, options] of Object.entries({
@@ -912,8 +917,8 @@ test('Jasmine Flower measure hitboxes contain lower ink in scroll, paged, single
 test('piano-only practice skips the cue in an all-rest bar and prepares and falls back for an in-window vocal cue', async () => {
   const host = createWxHost();
   host.bootApp();
-  const page = host.loadPage('pages/practice/practice.js', {
-    query: { songId: jasmine, role: 'S', mixMode: 'piano', loopA: '1', loopB: '1' },
+  const page = host.loadPage('subpackages/score/workbench/workbench.js', {
+    query: { mode: 'practice', songId: jasmine, role: 'S', mixMode: 'piano', loopA: '1', loopB: '1' },
   });
   try {
     page.togglePiano();
@@ -934,13 +939,13 @@ test('piano-only practice skips the cue in an all-rest bar and prepares and fall
     await page.handleStart();
     assert.equal(cues.length, 0);
     assert.equal(tones.length, 0);
-    closeTo(page.countStartClock, 0.05);
+    closeTo(page.countStartClock, 0.12);
     page.handleStop();
     const vocal = page.plan.notes[0];
     page.updateLoop(vocal.measureIndex, vocal.measureIndex, true);
     watchCue(false);
     const before = host.audio.buffers.length;
-    const cueAt = page.engine.now() + 0.05;
+    const cueAt = page.engine.now() + 0.12;
     await page.handleStart();
     assert.deepEqual(prepared.at(-1), { pitch: vocal.pitch });
     assert.deepEqual(cues, [[vocal.pitch, cueAt]]);
@@ -953,17 +958,17 @@ test('piano-only practice skips the cue in an all-rest bar and prepares and fall
     watchCue(true);
     const now = page.engine.now();
     await page.handleStart();
-    assert.deepEqual(cues[1], [vocal.pitch, now + 0.05]);
-    assert.deepEqual(tones, [[vocal.pitch, 0.6, now + 0.05]]);
-    closeTo(page.countStartClock - now, 1.13);
+    assert.deepEqual(cues[1], [vocal.pitch, now + 0.12]);
+    assert.deepEqual(tones, [[vocal.pitch, 0.6, now + 0.12]]);
+    closeTo(page.countStartClock - now, 1.2);
   } finally { page.unload(); host.cleanup(); }
 });
 
-test('Solo preview includes enabled 0.25 accompaniment from bar 3 and in AB windows', async () => {
+test('Solo preview includes enabled accompaniment from bar 3 and in AB windows', async () => {
   const host = createWxHost();
   host.bootApp();
-  const page = host.loadPage('pages/practice/practice.js', {
-    query: { songId: jasmine, role: 'S', startMeasure: '3', mixMode: 'solo' },
+  const page = host.loadPage('subpackages/score/workbench/workbench.js', {
+    query: { mode: 'practice', songId: jasmine, role: 'S', startMeasure: '3', mixMode: 'solo' },
   });
   try {
     assert.equal(page.data.mixMode, 'solo');
@@ -990,7 +995,7 @@ test('Solo preview includes enabled 0.25 accompaniment from bar 3 and in AB wind
       feedThrough(host, page.previewFeed, at + planned.window.windowDurationSeconds);
       const preview = host.audio.buffers.slice(before).filter((node) => node.at < seam - 1e-7);
       assert.equal(preview.length, vocalCount + pianoNotes.length);
-      const pianoPitches = scheduled.filter(([, baseAt, gain]) => baseAt === at - start && gain === 0.25)
+      const pianoPitches = scheduled.filter(([, baseAt, gain]) => baseAt === at - start && gain === ACCOMPANIMENT_GAIN)
         .map(([note]) => note.pitch);
       assert.deepEqual(pianoPitches.sort(), pianoNotes.map((note) => note.pitch).sort());
       if (looping) assert.ok(preview.every((node) => node.at + node.duration / node.rate <= seam + 1e-7));
@@ -1012,7 +1017,7 @@ test('Solo preview includes enabled 0.25 accompaniment from bar 3 and in AB wind
 test('host recorder stop finalizes AB evidence and announces the end of recording', async () => {
   const host = createWxHost({ language: 'en_US' });
   const app = host.bootApp();
-  const page = host.loadPage('pages/practice/practice.js', { query: { songId: saveHeldNoteFixture(), role: 'S', loopA: '1', loopB: '4' } });
+  const page = host.loadPage('subpackages/score/workbench/workbench.js', { query: { mode: 'practice', songId: saveHeldNoteFixture(), role: 'S', loopA: '1', loopB: '4' } });
   try {
     await page.handleStart();
     const start = page.planStartClock;
@@ -1026,7 +1031,7 @@ test('host recorder stop finalizes AB evidence and announces the end of recordin
     assert.equal(page.data.phase, 'ready');
     assert.equal(page.data.settingsLocked, false);
     assert.deepEqual([page.timer, page.feedTimer, page.loopTimer], [null, null, null]);
-    assert.equal(host.lastNav().url, '/pages/result/result');
+    assert.equal(host.lastNav().url, '/subpackages/practice/result/result');
     assert.ok(app.globalData.lastPractice.result.judgedSeconds > 0.5);
     assert.match(host.toasts.at(-1).title, /recording ended/i);
     assert.equal(host.toasts.length, 1);
@@ -1036,7 +1041,7 @@ test('host recorder stop finalizes AB evidence and announces the end of recordin
 test('switching to paged mode mid-playback immediately displays the active measure before drawing', async () => {
   const host = createWxHost();
   host.bootApp();
-  const page = host.loadPage('pages/scoreview/scoreview.js', { query: { songId: jasmine } });
+  const page = host.loadPage('subpackages/score/workbench/workbench.js', { query: { songId: jasmine } });
   try {
     assert.equal(page.data.pageMode, 'scroll');
     await page.handlePreviewToggle();
@@ -1072,8 +1077,8 @@ test('an 8 ms hard clip ramps continuously to the attack level at fade start and
 test('B1: clicks within 60 ms of B decay and stop at B without truncating the next downbeat', async () => {
   const host = createWxHost();
   host.bootApp();
-  const page = host.loadPage('pages/practice/practice.js', {
-    query: { songId: jasmine, role: 'S', loopA: '3', loopB: '3' },
+  const page = host.loadPage('subpackages/score/workbench/workbench.js', {
+    query: { mode: 'practice', songId: jasmine, role: 'S', loopA: '3', loopB: '3' },
   });
   try {
     const bar = page.plan.measures[2];
@@ -1112,8 +1117,8 @@ test('B2: Stop scores the final PCM hop completed inside manager.stop before the
   const manager = wx.getRecorderManager();
   wx.getRecorderManager = () => manager;
   const app = host.bootApp();
-  const page = host.loadPage('pages/practice/practice.js', {
-    query: { songId: saveHeldNoteFixture(), role: 'S', loopA: '1', loopB: '4' },
+  const page = host.loadPage('subpackages/score/workbench/workbench.js', {
+    query: { mode: 'practice', songId: saveHeldNoteFixture(), role: 'S', loopA: '1', loopB: '4' },
   });
   try {
     await page.handleStart();
@@ -1139,18 +1144,18 @@ test('B2: Stop scores the final PCM hop completed inside manager.stop before the
     page.handleStop();
     assert.equal(host.recorder.stopped, 1);
     assert.equal(page.recorder.running, false);
-    assert.equal(host.lastNav().url, '/pages/result/result');
+    assert.equal(host.lastNav().url, '/subpackages/practice/result/result');
     closeTo(app.globalData.lastPractice.result.judgedSeconds, before + 0.064);
     closeTo(app.globalData.lastPractice.result.pitchAccuracy, 1);
     assert.equal(host.toasts.length, 0);
   } finally { page.unload(); host.cleanup(); }
 });
 
-test('B3: a dropped recorder callback advances sample 27648 to 28672 and records a 64 ms AB gap', async () => {
+test('B3: a genuine (>350 ms) recorder gap advances sample 27648 to 33792 and records a 384 ms AB gap', async () => {
   const host = createWxHost();
   host.bootApp();
-  const page = host.loadPage('pages/practice/practice.js', {
-    query: { songId: jasmine, role: 'S', bpm: '208', loopA: '1', loopB: '1' },
+  const page = host.loadPage('subpackages/score/workbench/workbench.js', {
+    query: { mode: 'practice', songId: jasmine, role: 'S', bpm: '208', loopA: '1', loopB: '1' },
   });
   try {
     await page.handleStart();
@@ -1166,16 +1171,21 @@ test('B3: a dropped recorder callback advances sample 27648 to 28672 and records
       host.audio.currentTime = (frame + 1) * 0.064;
       host.recorder.emitFrame(pcm);
     }
-    host.advanceAudioClock(0.128);
+    // 0.448 s = 0.064 s frame + 0.384 s genuine gap (> 350 ms DRIFT_GAP_THRESHOLD_SECONDS)
+    host.advanceAudioClock(0.448);
     host.recorder.emitFrame(pcm);
-    assert.deepEqual(pushed.at(-1), { firstFrame: 28672, gap: { from: 27648 / 16000, to: 28672 / 16000 } });
-    const [gap] = page.loopPasses.get(0).comparison.result().gaps;
+    assert.deepEqual(pushed.at(-1), { firstFrame: 33792, gap: { from: 27648 / 16000, to: 33792 / 16000 } });
+    const gaps = page.loopPasses.get(0).comparison.result().gaps;
+    assert.equal(gaps.length, 1);
+    const [gap] = gaps;
     closeTo(gap.from, page.recordAnchor + 27648 / 16000 - page.planStartClock);
-    closeTo(gap.to, gap.from + 0.064);
+    closeTo(gap.to, gap.from + 0.384);
+    host.audio.currentTime += 0.064;
     host.recorder.emitFrame(pcm);
+    host.audio.currentTime += 0.064;
     host.recorder.emitFrame(pcm);
     assert.deepEqual(pushed.slice(-2), [
-      { firstFrame: 29696, gap: undefined }, { firstFrame: 30720, gap: undefined },
+      { firstFrame: 34816, gap: undefined }, { firstFrame: 35840, gap: undefined },
     ]);
   } finally { page.unload(); host.cleanup(); }
 });
@@ -1183,8 +1193,8 @@ test('B3: a dropped recorder callback advances sample 27648 to 28672 and records
 test('M3: manual Cue skips Jasmine Flower’s rest-only first bar and falls back within the selected window', async () => {
   const host = createWxHost();
   host.bootApp();
-  const page = host.loadPage('pages/practice/practice.js', {
-    query: { songId: jasmine, role: 'S', loopA: '1', loopB: '1' },
+  const page = host.loadPage('subpackages/score/workbench/workbench.js', {
+    query: { mode: 'practice', songId: jasmine, role: 'S', loopA: '1', loopB: '1' },
   });
   try {
     const vocal = page.plan.notes[0];
@@ -1220,8 +1230,8 @@ test('M4: Solo preview from bar 1 plays enabled accompaniment for an entirely re
     /(<part id="S">)([\s\S]*?)(<\/part>)/,
     (_, start, part, end) => start + part.replace(/<pitch>[\s\S]*?<\/pitch>/g, '<rest/>') + end,
   );
-  const page = host.loadPage('pages/practice/practice.js', {
-    query: { songId: saveMappedFixture(xml), role: 'S', mixMode: 'solo' },
+  const page = host.loadPage('subpackages/score/workbench/workbench.js', {
+    query: { mode: 'practice', songId: saveMappedFixture(xml), role: 'S', mixMode: 'solo' },
   });
   try {
     assert.equal(page.data.mixMode, 'solo');
@@ -1238,7 +1248,7 @@ test('M4: Solo preview from bar 1 plays enabled accompaniment for an entirely re
     assert.equal(page.data.notice, '');
     const planned = page.mixSchedule(page.plan, accompaniment, page.playbackRange());
     assert.equal(planned.events.length, accompaniment.notes.length);
-    assert.ok(planned.events.every((event) => event.gain === 0.25));
+    assert.ok(planned.events.every((event) => event.gain === ACCOMPANIMENT_GAIN));
     feedThrough(host, page.previewFeed, 0.1 + planned.window.windowDurationSeconds);
     assertPreviewBuffers(host.audio.buffers, planned, 0.1);
   } finally { page.unload(); host.cleanup(); }
@@ -1251,8 +1261,8 @@ test('M5: a delayed Stop ack from a hidden page leaves the next AB attempt on th
   wx.getRecorderManager = () => manager;
   const stop = manager.stop;
   manager.stop = () => { host.recorder.stopped += 1; };
-  const pagePath = 'pages/practice/practice.js';
-  const query = { songId: jasmine, role: 'S', loopA: '3', loopB: '3' };
+  const pagePath = 'subpackages/score/workbench/workbench.js';
+  const query = { mode: 'practice', songId: jasmine, role: 'S', loopA: '3', loopB: '3' };
   const first = host.loadPage(pagePath, { query });
   let second;
   try {
@@ -1280,7 +1290,7 @@ test('M5: a delayed Stop ack from a hidden page leaves the next AB attempt on th
 test('M6: switching from paged playback to scroll positions both viewport and canvas on the active bar', async () => {
   const host = createWxHost();
   host.bootApp();
-  const page = host.loadPage('pages/scoreview/scoreview.js', { query: { songId: jasmine, pageMode: 'paged' } });
+  const page = host.loadPage('subpackages/score/workbench/workbench.js', { query: { songId: jasmine, pageMode: 'paged' } });
   try {
     await page.handlePreviewToggle();
     page.showPlayingMeasure(12);
@@ -1295,7 +1305,7 @@ test('M6: switching from paged playback to scroll positions both viewport and ca
     assert.equal(page.data.scrollTopPx, expected);
     assert.equal(page.scrollTop, expected);
     assert.ok(targetTop >= expected && targetTop < expected + page.data.viewportHeight);
-    const wxml = readFileSync(path.join(__dirname, '../../miniprogram/pages/scoreview/scoreview.wxml'), 'utf8');
+    const wxml = readFileSync(path.join(__dirname, '../../miniprogram/subpackages/score/workbench/workbench.wxml'), 'utf8');
     assert.match(wxml, /<scroll-view\b[^>]*class="score-scroll"[^>]*scroll-top="\{\{scrollTopPx\}\}"/);
   } finally { page.unload(); host.cleanup(); }
 });

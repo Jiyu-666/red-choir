@@ -1,5 +1,5 @@
 /**
- * 声部映射页（pages/mapping/mapping.js）增强行为测试：
+ * 声部映射页（subpackages/omr/mapping/mapping.js）增强行为测试：
  * - >6 条轨道（13 轨）打开页内滚动选择器而非截断或报错；
  * - 同拍多音和弦阻塞确认，支持逐音 NoteChoice 选择或拆分为声部 2（并使旧 OMR revision 失效）；
  * - unassigned / stale OMR 均严格阻塞确认。
@@ -33,6 +33,7 @@ function createHost() {
       unlinkSync: (p) => files.delete(p),
     }),
     redirectTo: ({ url }) => nav.push({ type: 'redirect', url }),
+    switchTab: ({ url }) => nav.push({ type: 'switchTab', url }),
     navigateTo: ({ url }) => nav.push({ type: 'navigate', url }),
     setNavigationBarTitle: () => {},
   };
@@ -44,7 +45,7 @@ function createHost() {
 function loadMappingPage() {
   let captured = null;
   global.Page = (cfg) => { captured = cfg; };
-  const file = path.join(MP, 'pages', 'mapping', 'mapping.js');
+  const file = path.join(MP, 'subpackages', 'omr', 'mapping', 'mapping.js');
   delete require.cache[require.resolve(file)];
   require(file);
   const page = Object.create(captured);
@@ -54,7 +55,7 @@ function loadMappingPage() {
 }
 
 test('unison consent uses a switch and refreshes confirmation for both boolean values', () => {
-  const wxml = readFileSync(path.join(MP, 'pages', 'mapping', 'mapping.wxml'), 'utf8');
+  const wxml = readFileSync(path.join(MP, 'subpackages', 'omr', 'mapping', 'mapping.wxml'), 'utf8');
   assert.match(wxml, /<switch\b[^>]*checked="{{unisonAllowed}}"[^>]*bindchange="handleUnisonChange"/);
   assert.doesNotMatch(wxml, /<checkbox\b[^>]*bindchange=/);
 
@@ -143,7 +144,7 @@ test('13 轨声部打开页内选择器（非 6 项上限），且未处理多�
 
   mp.handleConfirm();
   assert.equal(host.nav.length, 1);
-  assert.ok(host.nav[0].url.startsWith('/pages/select/select?songId=' + mp.model.id));
+  assert.deepEqual(host.nav[0], { type: 'switchTab', url: '/pages/select/select' });
 });
 
 test('未确认或 revision 过期的五线谱 OMR 记录禁止在映射页确认', () => {
