@@ -61,7 +61,16 @@
   "preloadRule": {
     "pages/select/select": {
       "network": "all",
-      "packages": ["subpackages/score", "subpackages/practice"]
+      "packages": [
+        "subpackages/score",
+        "subpackages/choir"
+      ]
+    },
+    "subpackages/score/workbench/workbench": {
+      "network": "all",
+      "packages": [
+        "subpackages/practice"
+      ]
     }
   },
   "window": {
