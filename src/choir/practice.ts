@@ -3,9 +3,9 @@ import { ScorePainter, type PaintResources } from "../layout/painter";
 import { openModal } from "../common/modal";
 import { t } from "../i18n";
 import { ROLES, type ChoirRole } from "./mapping";
-import { choirPaintRequest } from "./layout";
+import { choirPaintRequest, type ChoirNotationView } from "./layout";
 import {DEFAULT_PRACTICE,type ChoirLayout,type PracticeDefaults} from "./project";
-import { compilePerformance, selectPerformance, type PerformancePlan } from "./performance";
+import { compilePerformance, partHasDivisi, selectPerformance, type PerformancePlan } from "./performance";
 import { MicrophoneInput } from "./microphone";
 import { PracticeTransport, type PracticeState } from "./transport";
 import { PracticeComparison, liveComparison, type PracticeResult } from "./comparison";
@@ -15,7 +15,7 @@ import { scoreDocToMusicXml } from "../model/toxml";
 import "./practice.css";
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, text = ""): HTMLElementTagNameMap[K] { const node = document.createElement(tag); node.textContent = text; return node; }
-interface PracticeViewOptions {plans?:Readonly<Record<ChoirRole,PerformancePlan>>;defaults?:PracticeDefaults;onDefaultsChange?:(value:PracticeDefaults)=>void}
+interface PracticeViewOptions {plans?:Readonly<Record<ChoirRole,PerformancePlan>>;view?:ChoirNotationView;defaults?:PracticeDefaults;onDefaultsChange?:(value:PracticeDefaults)=>void}
 export function showPractice(doc: ScoreDoc, revision: string, layout: ChoirLayout, resources: PaintResources, options:PracticeViewOptions={}): () => void {
   const defaults={...DEFAULT_PRACTICE,...options.defaults};
   const bases=options.plans??Object.fromEntries(ROLES.map(role=>[role,compilePerformance(doc,revision,{role})])) as Record<ChoirRole,PerformancePlan>;
@@ -101,6 +101,13 @@ export function showPractice(doc: ScoreDoc, revision: string, layout: ChoirLayou
   const octave = el("select"); for (const n of [-1,0,1]) octave.append(new Option(t("practice.octave", { n }), String(n))); octave.value = String(defaults.octave);
   const piano = el("input"), metronome = el("input"), loop = el("input");
   const full=el("input"),zoom=el("input");full.type="checkbox";full.dataset.testid="practice-full-score";
+  const viewSel=el("select");viewSel.dataset.testid="practice-notation-view";
+  viewSel.append(new Option(t("choir.view.mixed"),"mixed"),new Option(t("choir.view.jianpu"),"jianpu"));
+  viewSel.value=options.view??"mixed";
+  const subVoiceSel=el("select");subVoiceSel.dataset.testid="practice-subvoice";
+  subVoiceSel.append(new Option(t("practice.subVoice.1"),"1"),new Option(t("practice.subVoice.2"),"2"));
+  const subVoiceLabel=el("label",t("practice.subVoice"));subVoiceLabel.append(subVoiceSel);
+  const subVoiceBases=new Map<string,PerformancePlan>();
   zoom.type="range";zoom.min="75";zoom.max="175";zoom.step="25";zoom.value="100";zoom.dataset.testid="practice-zoom";
   for (const input of [piano,metronome,loop]) input.type = "checkbox";
   piano.checked=defaults.piano;metronome.checked=defaults.metronome;loop.checked=defaults.loop;
@@ -115,7 +122,11 @@ export function showPractice(doc: ScoreDoc, revision: string, layout: ChoirLayou
   }
   setting(t("practice.from"), from); setting(t("practice.to"), to); setting(t("practice.speed"), speed); setting(t("practice.octaveLabel"), octave);
   setting(t("practice.microphone"), mic); setting(t("practice.piano"), piano); setting(t("practice.metronome"), metronome); setting(t("practice.loop"), loop);
+  setting(t("choir.view"),viewSel);
+  controls.append(subVoiceLabel);
   setting(t("practice.fullScore"),full);setting(t("practice.zoom"),zoom);
+  viewSel.addEventListener("change",requestPaint);
+  subVoiceSel.addEventListener("change",configure);
   full.addEventListener("change",requestPaint);zoom.addEventListener("change",requestPaint);
   setting(t("practice.delayMs"),delay);controls.append(calibrate);
   calibrate.addEventListener("click",()=>void(async()=>{
@@ -135,7 +146,20 @@ export function showPractice(doc: ScoreDoc, revision: string, layout: ChoirLayou
   function configure(): void {
     comparison=null;summary.replaceChildren();
     if (!speed.checkValidity() || !delay.checkValidity() || Number(to.value) < Number(from.value)) { transport.stop(); status.textContent = t("practice.invalidRange"); start.disabled = true; return; }
-    plan = selectPerformance(bases[role], { role, speed: speed.valueAsNumber, octave: Number(octave.value) as -1|0|1, fromOccurrence: Number(from.value), toOccurrence: Number(to.value) });
+    const hasDivisi = partHasDivisi(doc, role);
+    subVoiceLabel.hidden = !hasDivisi;
+    let basePlan = bases[role];
+    if (hasDivisi) {
+      const sv = Number(subVoiceSel.value) === 2 ? 2 : 1;
+      const cacheKey = `${role}:${sv}`;
+      let cached = subVoiceBases.get(cacheKey);
+      if (!cached) {
+        cached = compilePerformance(doc, revision, { role, subVoice: sv });
+        subVoiceBases.set(cacheKey, cached);
+      }
+      basePlan = cached;
+    }
+    plan = selectPerformance(basePlan, { role, speed: speed.valueAsNumber, octave: Number(octave.value) as -1|0|1, fromOccurrence: Number(from.value), toOccurrence: Number(to.value) });
     warning.textContent = mic.checked ? t("practice.micTrial") : t("practice.transportOnly");
     tempoText.textContent=t(plan.assumedInitialTempo?"practice.defaultTempo":"practice.initialTempo",{bpm:plan.tempos[0].bpm,speed:plan.speed});
     if (!MicrophoneInput.supported()) micText.textContent = t("practice.micUnsupported");
@@ -167,7 +191,7 @@ export function showPractice(doc: ScoreDoc, revision: string, layout: ChoirLayou
   async function paint(): Promise<void> {
     const gen = ++paintGeneration, selected = ROLES.indexOf(role), next = new ScorePainter(resources);
     const scale=zoom.valueAsNumber/100;
-    const request = choirPaintRequest(doc, {...layout,staffMm:layout.staffMm*scale,jianpuPt:layout.jianpuPt*scale}, full.checked?new Set():new Set(ROLES.flatMap((_, i) => i === selected ? [] : [i])));
+    const request = choirPaintRequest(doc, {...layout,staffMm:layout.staffMm*scale,jianpuPt:layout.jianpuPt*scale}, full.checked?new Set():new Set(ROLES.flatMap((_, i) => i === selected ? [] : [i])), viewSel.value as ChoirNotationView);
     await next.load({ ...request, snippet: true, page: { widthPt: Math.min(600,Math.max(280,score.clientWidth)) * .75, heightPt: null, override: true, marginsPt: [12,12,12,12] } });
     if (gen !== paintGeneration) return;
     painter = next; activeId = undefined; activeSystem = null; score.replaceChildren();

@@ -36,7 +36,7 @@ const PLAYHEAD_W = 24;
 
 /** 五线谱 / 混排的请求（`doc` 须是 MusicXML 形状，见 `mixed/layout.ts`）。 */
 export interface StaffPaintRequest {
-  readonly view: "staff" | "mixed";
+  readonly view: "staff" | "mixed" | "jianpu";
   readonly doc: ScoreDoc;
   /** computed 样式表（主题 `staff`）；缺省取内置那份。 */
   readonly style?: StyleSheet;
@@ -297,6 +297,7 @@ export class ScorePainter {
     options.hideBarNumber = req.hideBarNumber;
     options.page = req.page;
     options.sourceBreaks = req.sourceBreaks ?? false;
+    options.pureJianpu = req.view === "jianpu";
     if (req.choirLayout) {
       const c = req.choirLayout;
       const scale = c.staffMm * 72 / 25.4 / 40;
@@ -306,7 +307,8 @@ export class ScorePainter {
     }
     const score = layoutStaff(req.doc, options);
     if (req.snippet) score.credits = [];
-    const { pages, placed } = layoutStaffPages(score, req.view === "mixed", req.jianpuParts ?? req.jianpuPart ?? 0, req.choirLayout ? req.choirLayout.groupGapMm * 40 / req.choirLayout.staffMm : 12, req.snippet);
+    const pureJianpu = req.view === "jianpu";
+    const { pages, placed } = layoutStaffPages(score, req.view === "mixed" || pureJianpu, req.jianpuParts ?? req.jianpuPart ?? 0, req.choirLayout ? req.choirLayout.groupGapMm * 40 / req.choirLayout.staffMm : 12, req.snippet, pureJianpu);
     const d = score.defaults;
     const wT = d.pageWidth ?? 1200;
     const hT = d.pageHeight ?? PAGE_HEIGHT_FALLBACK;

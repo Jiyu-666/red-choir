@@ -10,6 +10,8 @@ export interface PerformanceOptions {
   speed?: number;
   octave?: -1 | 0 | 1;
   semitoneTranspose?: number;
+  /** Optional divisi voice selection for practice scoring (1 = Voice 1, 2 = Voice 2 with unison fallback). */
+  subVoice?: 1 | 2;
   /** Inclusive indices in the expanded measure-occurrence list; omitted means whole song. */
   fromOccurrence?: number;
   toOccurrence?: number;
@@ -153,6 +155,22 @@ export function compileAccompanimentPlan(
   return { revision, speed, durationSeconds: sec(to), notes };
 }
 
+
+/** Return true if the normalized SATB role part contains explicit Voice 2 divisi or multi-note chords. */
+export function partHasDivisi(doc: ScoreDoc, role: ChoirRole): boolean {
+  const idx = ROLES.indexOf(role);
+  const part = idx >= 0 ? doc.songs[0]?.parts[idx] : undefined;
+  if (!part) return false;
+  for (const m of part.measures) {
+    for (const el of m.elements) {
+      if (el.kind === "chord") {
+        if ((el.voice ?? 1) > 1 || el.notes.length > 1) return true;
+      }
+    }
+  }
+  return false;
+}
+
 /** Shared timeline is the sole source of repeats, ties, positions and numeric tempi. */
 export function compilePerformance(doc: ScoreDoc, revision: string, options: PerformanceOptions, timingDoc?: ScoreDoc): PerformancePlan {
   const part = ROLES.indexOf(options.role), song = doc.songs[0];
@@ -171,8 +189,57 @@ export function compilePerformance(doc: ScoreDoc, revision: string, options: Per
   let initial = playTempo(timing);
   for (const t of tl.tempos) if (t.t <= from) initial = t.bpm;
   const tempos = [{t:0,bpm:initial},...tl.tempos.filter(t=>t.t>from && t.t<to).map(t=>({t:t.t-from,bpm:t.bpm}))];
-  const notes = tl.notes.flatMap((n, i) => {
-    if (n.part !== part || n.t0 < from - 1e-6 || n.t0 >= to - 1e-6 || n.t1 <= n.t0) return [];
+  const rawNotes = tl.notes.filter((n) => n.part === part && n.t0 >= from - 1e-6 && n.t0 < to - 1e-6 && n.t1 > n.t0);
+  const filteredNotes = (() => {
+    const sv = options.subVoice;
+    if (sv !== 1 && sv !== 2) return rawNotes;
+    const byOcc = new Map<number, typeof rawNotes>();
+    for (const n of rawNotes) {
+      const occ = n.occurrenceIndex ?? first;
+      const arr = byOcc.get(occ) ?? [];
+      arr.push(n);
+      byOcc.set(occ, arr);
+    }
+    const out: typeof rawNotes = [];
+    for (const [, list] of byOcc) {
+      const hasV2 = list.some((n) => (n.chord.voice ?? 1) > 1);
+      const hasChordSplit = list.some((n) => n.chord.notes.length > 1);
+      if (sv === 1) {
+        const v1 = hasV2 ? list.filter((n) => (n.chord.voice ?? 1) === 1) : list;
+        if (!hasChordSplit) { out.push(...v1); continue; }
+        const byChord = new Map<number | string, typeof rawNotes[number]>();
+        for (const n of v1) {
+          const k = n.chord.id ?? `${n.t0}`;
+          const prev = byChord.get(k);
+          if (!prev || n.pitch > prev.pitch) byChord.set(k, n);
+        }
+        out.push(...byChord.values());
+      } else {
+        if (hasV2) {
+          const v2 = list.filter((n) => (n.chord.voice ?? 1) > 1);
+          const v1 = list.filter((n) => (n.chord.voice ?? 1) === 1);
+          const merged = [...v2];
+          for (const n1 of v1) {
+            const covered = v2.some((n2) => n2.t0 < n1.t1 - 1e-4 && n2.t1 > n1.t0 + 1e-4);
+            if (!covered) merged.push(n1);
+          }
+          out.push(...merged);
+        } else if (hasChordSplit) {
+          const byChord = new Map<number | string, typeof rawNotes[number]>();
+          for (const n of list) {
+            const k = n.chord.id ?? `${n.t0}`;
+            const prev = byChord.get(k);
+            if (!prev || n.pitch < prev.pitch) byChord.set(k, n);
+          }
+          out.push(...byChord.values());
+        } else {
+          out.push(...list);
+        }
+      }
+    }
+    return out;
+  })();
+  const notes = filteredNotes.flatMap((n, i) => {
     const occurrenceIndex = n.occurrenceIndex ?? first;
     const measureIndex0 = n.measureIndex0 ?? tl.occurrences[occurrenceIndex]?.measure ?? 0;
     const sourceMeasureId = n.sourceMeasureId ?? `m-${measureIndex0}`;

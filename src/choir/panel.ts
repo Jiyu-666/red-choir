@@ -5,7 +5,7 @@ import { openModal } from "../editor/dialogs";
 import { saveBytes } from "../editor/fileio";
 import { packProject } from "../editor/omrproject";
 import { ScorePainter } from "../layout/painter";
-import { choirPaintRequest, exportChoirPdf, exportChoirPng } from "./layout";
+import { choirPaintRequest, exportChoirPdf, exportChoirPng, type ChoirNotationView } from "./layout";
 import { ScorePlayer } from "../editor/player";
 import { loadScoreDoc } from "../model/fromxml";
 import { scoreDocToMusicXml } from "../model/toxml";
@@ -53,6 +53,7 @@ class ChoirPanel {
   private practiceClose: (() => void) | null = null;
   private previewGeneration = 0;
   private preview: ScorePainter | null = null;
+  private notationView: ChoirNotationView = "mixed";
   private hidden = new Set<number>();
   private readonly player = new ScorePlayer(() => {}, () => {});
   constructor(private readonly app: App) {
@@ -250,7 +251,7 @@ class ChoirPanel {
       const p = this.snapshot(), result = this.session.projection;
       if (!result?.doc) throw new Error("Unconfirmed mapping");
       const { showPractice } = await import("./practice");
-      this.practiceClose?.(); this.practiceClose = showPractice(result.doc, p.mapping.revision, p.layout, this.app.painter.resources,{defaults:p.practiceDefaults,onDefaultsChange:value=>{this.session.edit(project=>{project.practiceDefaults=value;});this.draft();}}); this.close?.();
+      this.practiceClose?.(); this.practiceClose = showPractice(result.doc, p.mapping.revision, p.layout, this.app.painter.resources,{view:this.notationView,defaults:p.practiceDefaults,onDefaultsChange:value=>{this.session.edit(project=>{project.practiceDefaults=value;});this.draft();}}); this.close?.();
     }));
     practice.disabled = blocked; practice.dataset.testid = "choir-practice";
     const packageButton=button(t("choir.practicePackage"),()=>void this.run(async()=>{
@@ -260,6 +261,12 @@ class ChoirPanel {
     const sharing=button(t("share.title"),()=>void this.run(async()=>{const {showSharePanel}=await import("./share-ui");await showSharePanel(this.snapshot());}));sharing.disabled=blocked;sharing.dataset.testid="choir-sharing";
     body.append(tracks, cancel, progress, practice,packageButton,sharing);
     const layout = element("fieldset"); layout.append(element("legend", t("choir.layout")));
+    const viewSel = element("select");
+    viewSel.dataset.testid = "choir-view";
+    viewSel.append(new Option(t("choir.view.mixed"), "mixed"), new Option(t("choir.view.jianpu"), "jianpu"));
+    viewSel.value = this.notationView;
+    viewSel.addEventListener("change", () => { this.notationView = viewSel.value as ChoirNotationView; this.previewGeneration++; this.preview = null; this.render(); });
+    const viewLabel = element("label", t("choir.view")); viewLabel.append(viewSel); layout.append(viewLabel);
     const ranges = { staffMm: [3, 15, .5], jianpuPt: [6, 40, 1], layerGapMm: [0, 30, .5], groupGapMm: [0, 50, .5] } as const;
     for (const key of ["staffMm", "jianpuPt", "layerGapMm", "groupGapMm"] as const) {
       const input = element("input"); input.type = "number"; input.value = String(project.layout[key]);
@@ -278,7 +285,7 @@ class ChoirPanel {
       const p = this.snapshot(), result = this.session.projection;
       if (!result?.doc) throw new Error("Unconfirmed mapping");
       const painter = new ScorePainter(this.app.painter.resources);
-      await painter.load(choirPaintRequest(result.doc, p.layout, this.hidden));
+      await painter.load(choirPaintRequest(result.doc, p.layout, this.hidden, this.notationView));
       if (generation !== this.previewGeneration || this.session.project?.mapping.revision !== p.mapping.revision) return;
       this.preview = painter;
     }));

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Red Choir</string>
+    <string name="title_activity_main">Red Choir</string>
+    <string name="package_name">io.github.jiyu666.redchoir</string>
+    <string name="custom_url_scheme">io.github.jiyu666.redchoir</string>
+</resources>

@@ -2,13 +2,13 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 
     <!-- 跨源隔离垫片：GitHub Pages 无法设响应头，用 SW 客户端补 COOP/COEP 以启用 SharedArrayBuffer
          （onnxruntime-web wasm 多线程，OMR 识别 ~2x）。按 BASE_URL 取绝对路径（子路径部署与 /en/ 页共用一份，SW 作用域覆盖整站）；Tauri/dev 已原生发头
          → 页面已隔离 → 脚本自动跳过。首次访问会自动多刷新一次。 -->
     <!-- 独立练习无需 OMR 隔离，不为首次练习注册会自动刷新页面的辅助 SW。 -->
-    <script>window.coi = { shouldRegister: () => !location.hash.startsWith("#/practice") };</script>
+    <script>window.coi = { shouldRegister: () => !window.Capacitor && !location.hash.startsWith("#/practice") };</script>
     <script src="%BASE_URL%coi-serviceworker.js"></script>
 
     <link rel="icon" type="image/svg+xml" href="%BASE_URL%favicon.svg" />
@@ -20,7 +20,7 @@
     <title>Red Choir — 合唱团四声部混排制谱 · 分声部钢琴伴奏与练唱工具</title>
     <meta
       name="description"
-      content="Red Choir：面向合唱团日常排练的四声部（SATB）乐谱整理、简谱+五线谱混排、分声部钢琴 MP3/MIDI 导出与手机跟唱练习工具（网页端 + 微信小程序）。本地离线运行，基于开源项目 Dolce 二次开发。"
+      content="Red Choir：面向合唱团日常排练的四声部（SATB）专业纯简谱、五线谱+简谱混排、一二声部叠写与分部实时跟唱判分工具。本地离线运行，录音不上传。"
     />
     <meta
       name="keywords"

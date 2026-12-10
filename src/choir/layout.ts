@@ -6,10 +6,11 @@ import { saveBytes } from "../editor/fileio";
 import type { ChoirLayout } from "./project";
 
 /** All choir display/export consumers use this same request; the source remains untouched. */
-export function choirPaintRequest(doc: ScoreDoc, layout: ChoirLayout, hidden: ReadonlySet<number> = new Set()): StaffPaintRequest {
+export type ChoirNotationView = "mixed" | "jianpu";
+export function choirPaintRequest(doc: ScoreDoc, layout: ChoirLayout, hidden: ReadonlySet<number> = new Set(), view: ChoirNotationView = "mixed"): StaffPaintRequest {
   const visible = withVisibleParts(doc, hidden);
   if (!visible.songs[0]?.parts.length) throw new Error("No visible choir part");
-  return { view: "mixed", doc: visible, page: { widthPt: 595.276, heightPt: 841.89 }, hideBarNumber: false,
+  return { view, doc: visible, page: { widthPt: 595.276, heightPt: 841.89 }, hideBarNumber: false,
     jianpuParts: visible.songs[0].parts.map((_, i) => i), choirLayout: { ...layout } };
 }
 export async function exportChoirPng(painter: ScorePainter, name: string): Promise<void> {
