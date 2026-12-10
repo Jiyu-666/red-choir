@@ -13,6 +13,11 @@
         </button>
         <button class="bar-button bar-drawer {{drawerOpen ? 'bar-drawer-active' : ''}}" bindtap="handleDrawerToggle">{{drawerOpen ? workbench.closeDrawer : workbench.openDrawer}}</button>
     </view>
+    <view class="practice-subvoice-bar" wx:if="{{mode === 'practice' && currentRoleHasDivisi && !drawerOpen}}">
+        <text class="practice-subvoice-label">{{ui.subVoiceScoringLabel}}</text>
+        <button class="seg-btn {{subVoice !== 2 ? 'seg-active' : ''}}" data-voice="1" bindtap="handleSubVoiceChange" disabled="{{settingsLocked}}">{{ui.subVoice1}}</button>
+        <button class="seg-btn {{subVoice === 2 ? 'seg-active' : ''}}" data-voice="2" bindtap="handleSubVoiceChange" disabled="{{settingsLocked}}">{{ui.subVoice2}}</button>
+    </view>
     <view class="canvas-layer" wx:if="{{mode === 'view' && !fallback}}" style="height: {{viewportHeight}}px;">
         <scroll-view
             class="score-scroll"
@@ -333,6 +338,12 @@
                         disabled="{{settingsLocked}}">{{branding.practice.resetStartMeasure}}</button>
                 </view>
                 <view class="drawer-section" wx:if="{{mode === 'practice'}}">
+                    <view class="view-switch" wx:if="{{currentRoleHasDivisi}}">
+                        <text class="settings-label">{{ui.subVoiceScoringLabel}}</text>
+                        <button class="seg-btn {{subVoice !== 2 ? 'seg-active' : ''}}" data-voice="1" bindtap="handleSubVoiceChange" disabled="{{settingsLocked}}">{{ui.subVoice1}}</button>
+                        <button class="seg-btn {{subVoice === 2 ? 'seg-active' : ''}}" data-voice="2" bindtap="handleSubVoiceChange" disabled="{{settingsLocked}}">{{ui.subVoice2}}</button>
+                    </view>
+                    <view class="section-divider" wx:if="{{currentRoleHasDivisi}}"></view>
                     <view class="settings-row settings-row-first">
                         <text class="settings-label">{{branding.practice.bpmLabel}}</text>
                         <view class="bpm-stepper">

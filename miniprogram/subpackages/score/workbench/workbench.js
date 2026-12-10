@@ -686,9 +686,12 @@ const practice = {
         this.role = role;
         this.highlightRole = role;
         const divisiRoles = this.fullSource?.divisiRoles || this.data.divisiRoles || {};
-        const reqSubVoice = Number(options?.subVoice) === 2 && divisiRoles[role] ? 2 : 1;
+        const hasDiv = Boolean(divisiRoles[role]);
+        const reqSubVoice = Number(options?.subVoice) === 2 && hasDiv ? 2 : 1;
         this.subVoice = reqSubVoice;
-        const resolvedRoleName = formatSubVoiceRoleName(branding, role, reqSubVoice, Boolean(divisiRoles[role]));
+        const baseRoleName = formatRoleName(branding, role);
+        const voiceTag = reqSubVoice === 2 ? (this.data.ui?.subVoice2 || '二声部') : (this.data.ui?.subVoice1 || '一声部');
+        const resolvedRoleName = hasDiv ? `${baseRoleName} · ${voiceTag}` : baseRoleName;
 
         let basePlan;
         try {
@@ -2540,6 +2543,7 @@ const ZH_UI = {
   sharePdf: '转发 PDF',
   partScopeChoir: '合唱四部',
   partScopeSource: '原谱全声部',
+  subVoiceScoringLabel: '跟唱判分',
   subVoice1: '一声部',
   subVoice2: '二声部',
   unisonDraftNotice: '当前显示原谱。请前往声部确认页设置齐唱或手动选择声部，再开始练唱或导出 PDF。',
@@ -2633,6 +2637,7 @@ const EN_UI = {
   sharePdf: 'Share PDF',
   partScopeChoir: 'SATB',
   partScopeSource: 'Full Score',
+  subVoiceScoringLabel: 'Scoring Voice',
   subVoice1: 'Voice 1',
   subVoice2: 'Voice 2',
   unisonDraftNotice: 'Showing the original score. Set unison or assign parts manually on the Confirm Parts page before practicing or exporting a PDF.',
@@ -3498,10 +3503,19 @@ Page({
 
   handleSubVoiceChange(event) {
     const voice = Number(event?.currentTarget?.dataset?.voice) === 2 ? 2 : 1;
-    if (this.data.settingsLocked || voice === this.subVoice) return;
     const role = this.data.mode === 'practice' ? this.role : this.highlightRole;
-    const idx = (this.data.practiceParts || []).findIndex((p) => p.role === role && (p.subVoice || 1) === voice);
-    if (idx >= 0) return this.handleRoleChange({ detail: { value: idx } });
+    const divisiRoles = this.data.divisiRoles || this.fullSource?.divisiRoles || {};
+    if (this.data.settingsLocked || !divisiRoles[role] || voice === (this.subVoice || 1)) return;
+    this.subVoice = voice;
+    this.setData({ subVoice: voice });
+    if (this.data.mode === 'practice' && this.plan) {
+      this.stopPreview();
+      this.plan = null;
+      const baseName = formatRoleName(this.data.branding, role);
+      const voiceTag = voice === 2 ? (this.data.ui?.subVoice2 || '二声部') : (this.data.ui?.subVoice1 || '一声部');
+      this.setData({ roleName: `${baseName} · ${voiceTag}` });
+      this.rebuildPlan();
+    }
   },
 
   handleRoleChange(event) {
@@ -3509,42 +3523,32 @@ Page({
     if (this.data.settingsLocked) return;
     const part = this.data.practiceParts[index];
     if (!part || index === this.data.practicePartIndex) return;
-    const prevSubVoice = this.subVoice || 1;
-    const prevRole = this.highlightRole;
-    const nextSubVoice = part.subVoice === 2 ? 2 : 1;
     const divisiRoles = this.data.divisiRoles || this.fullSource?.divisiRoles || {};
-    const subVoiceChanged = prevSubVoice !== nextSubVoice || Boolean(divisiRoles[prevRole]) || Boolean(divisiRoles[part.role]);
+    const hasDiv = Boolean(divisiRoles[part.role]);
+    const nextSubVoice = 1;
     this.highlightRole = part.role;
     this.subVoice = nextSubVoice;
     this.setData({
       practicePartIndex: index,
       subVoice: nextSubVoice,
-      currentRoleHasDivisi: Boolean(divisiRoles[part.role]),
+      currentRoleHasDivisi: hasDiv,
     });
     if (!this.data.customMixActive) this.setData({ mixChannels: this.presetMixChannels() });
     if (this.data.mode === 'practice' && this.plan) {
       this.stopPreview();
       this.role = part.role;
       this.plan = null;
-      this.setData({ roleName: formatSubVoiceRoleName(this.data.branding, part.role, nextSubVoice, Boolean(divisiRoles[part.role])) });
+      const baseName = formatRoleName(this.data.branding, part.role);
+      const voiceTag = this.data.ui?.subVoice1 || '一声部';
+      this.setData({ roleName: hasDiv ? `${baseName} · ${voiceTag}` : baseName });
       this.rebuildPlan();
-      if (!subVoiceChanged && this.data.displayScope === 'all' && this.fullLayout && !this.data.mixedFallback) {
+      if (this.data.displayScope === 'all' && this.fullLayout && !this.data.mixedFallback) {
         this._lastCanvasKey = '';
         return this.drawMixedScore();
       }
       return this.relayoutMixedScore();
     }
-    if (subVoiceChanged && this.scoreData) {
-      try {
-        this.scoreData = buildScoreData(this.data.songId, {
-          allowDraft: this.data.isDraft,
-          allowUnmappedDraft: true,
-          solfegeMode: this.data.solfegeMode,
-          subVoices: this.activeSubVoices(part.role, nextSubVoice),
-        }, this.model || this._loadedModel);
-      } catch (_) { /* keep existing scoreData */ }
-    }
-    if (this.data.displayScope === 'single' || subVoiceChanged) this.relayout();
+    if (this.data.displayScope === 'single') this.relayout();
     else this.draw();
     if (this.data.previewing) return this.startReference();
   },

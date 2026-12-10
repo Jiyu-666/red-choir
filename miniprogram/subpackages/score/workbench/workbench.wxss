@@ -1070,3 +1070,28 @@ button.font-btn {
     border: 1px solid #ebded8;
     font-size: 12px;
 }
+
+.practice-subvoice-bar {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0 8px 6px;
+    padding: 5px 10px;
+    background: #ffffff;
+    border: 1px solid #eadfd8;
+    border-radius: 12px;
+    box-shadow: 0 2px 8px rgba(113, 54, 43, 0.06);
+}
+.practice-subvoice-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: #5d4a3f;
+    margin-right: auto;
+}
+.practice-subvoice-bar .seg-btn {
+    padding: 2px 12px;
+    min-height: 26px;
+    line-height: 22px;
+    font-size: 12px;
+}
