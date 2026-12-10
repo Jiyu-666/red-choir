@@ -1,87 +1,93 @@
+<div align="center">
+
 # Red Choir
 
 [中文](README.md) | **English**
 
-> An open-source SATB choral rehearsal workbench and WeChat mini program for mixed jianpu + staff score preparation, isolated piano part tracks, and on-device voice-part practice. Scores and vocal audio stay strictly local; no recordings are uploaded.
+[![Version](https://img.shields.io/badge/version-v1.1.3-982d3d?style=flat-square)](README.en.md)
+[![License: MIT](https://img.shields.io/badge/license-MIT-2b2420?style=flat-square)](LICENSE)
+[![Notation](https://img.shields.io/badge/notation-Pure%20Jianpu%20%2B%20SATB%20Mixed-c0392b?style=flat-square)](#1-publication-grade-dual-view-engraving--export)
+[![Privacy](https://img.shields.io/badge/audio-Local--First%20Pitch%20Engine-216e4e?style=flat-square)](#privacy--local-first-architecture)
 
-![Red Choir SATB mixed jianpu + staff score preview: Farewell](docs/screenshot-choir.png)
+**An all-in-one SATB choral engraving, dual-view notation, real-time pitch scoring, and choir rehearsal platform**
 
-<sub>Live-rendered by Red Choir from a single `ScoreDoc` (*Farewell / 送别*, public-domain words & tune, CC0 SATB arrangement): four SATB groups with synchronized jianpu, staff notation, and aligned lyrics.</sub>
+One unified score model drives **publication-grade Chinese Choral Jianpu** and **synchronized Staff + Jianpu mixed scores**—complete with **stacked divisi rendering**, **independent Voice 1 / Voice 2 pitch grading**, **multi-track SATB + Piano mixing**, and **vector PDF printing**.
 
-## Built for Choir Rehearsal
+</div>
 
-**1. Score Preparation & Explicit SATB Mapping (Desktop / Web)**
-- **Multi-format import & offline OMR**: Open MusicXML, 123 jianpu, ABC, JP-Word (`.jpwabc`), Fanqie / Shigeben text scores, Muse (`.jcx`), or run local offline recognition on staff PDFs/scans and jianpu images with side-by-side proofing.
-- **Explicit voice binding**: Enumerates source `part / staff / voice` lanes and binds Soprano (S), Alto (A), Tenor (T), and Bass (B) explicitly. Conflicting tempos, unsupported repeat jumps, or ambiguous chord splits fail closed for maintainer resolution rather than silently guessing melodies.
-- **Shared `PerformancePlan`**: Playback, solo audio export, and singing practice all consume one repeat-expanded timeline and piecewise `TempoClock`.
+<br/>
 
-**2. Mixed Notation & Isolated Part Tracks**
-- **Four-group SATB jianpu + staff layout**: Independently adjust staff height (mm), jianpu font size (pt), and layer/group gaps with measured ink clearances, exporting print-ready **PDF / PNG**.
-- **Isolated piano MP3 + MIDI bundle**: Renders four single-role piano **MP3 + MIDI** tracks locally from bundled piano samples into a ZIP archive with full license attribution.
-- **Projects & shareable practice packages**: Save editable `.dolcechoir` rehearsal projects or immutable `.dolcepractice` packages, with an optional Supabase backend for revocable anonymous practice links.
+![Red Choir v1.1.3 Dual-View Engraving: Pure Choral Jianpu vs Mixed Staff + Jianpu](docs/images/hero-dual-engraving.png)
 
-**3. Mobile Web & WeChat Mini Program Practice**
-- **Focused part practice**: Choose a voice part for starting pitch → count-in transport, independent piano guide and metronome toggles, tempo scaling, and measure loops. Singing along without pitch scoring is always supported.
-- **On-device pitch feedback (experimental)**: Microphone audio is analyzed locally with MPM pitch detection; coverage and pitch accuracy are reported separately, and no audio or results are uploaded.
-- **WeChat mini program**: Lives in `miniprogram/` and shares the TypeScript score and performance core; see the [WeChat mini program guide](docs/wechat/README.md).
+<sub>Rendered live by the Red Choir v1.1.3 engraving engine using a public-domain CC0 SATB arrangement of *Jasmine Flower*. Left: Pure Choral Jianpu with Chinese bass octave convention and pure-black stacked divisi. Right: Beat-synchronized Bravura staff + jianpu mixed score.</sub>
 
-## Four-Part SATB Example (123 Format)
+---
 
-123 is a plain-text jianpu dialect of ABC notation supported natively by Red Choir. Paste this public-domain SATB excerpt of *Farewell (送别)* into the editor to preview jianpu, staff, or four-part mixed layout and hear all four voices:
+## Core Capabilities at a Glance
 
-```text
-X:1
-T:送别（四声部合唱节选）
-T:Farewell (SATB Excerpt)
-C:词：李叔同 · 曲：J. P. Ordway（公有领域）
-C:四声部编配：Red Choir（CC0）
-K:1=D
-M:4/4
-Q:1/4=76
-%%score [1 2 3 4]
-V:1 name="女高" subname="S" clef=treble
-5 (3_ 5_) 1' - | 6 1' 5 - | 5 (1_ 2_) 3 (2_ 1_) | 2 - - - | $
-w:长亭_外，古道边，芳草_碧连_天。
-V:2 name="女低" subname="A" clef=treble
-3 1 3 - | 4 4 3 - | 3 1 1 6, | 7, - - - | $
-w:长亭外，古道边，芳草碧连天。
-V:3 name="男高" subname="T" clef=treble-8
-1' 5 1' - | 1' 6 1' - | 1' 5 5 4 | 5 - - - | $
-w:长亭外，古道边，芳草碧连天。
-V:4 name="男低" subname="B" clef=bass
-1, 1, 1, - | 4,, 4,, 1, - | 1, 3, 1, 2, | 5,, - - - | $
-w:长亭外，古道边，芳草碧连天。
-V:1
-5 (3_ 5_) 1'. 7_ | 6 1' 5 - | 5 (2_ 3_) 4. 7,_ | 1 - - - |]
-w:晚风_拂柳笛声残，夕阳_山外山。
-V:2
-3 1 3. 3_ | 4 4 3 - | 3 6, 2. 5,_ | 5, - - - |]
-w:晚风拂柳笛声残，夕阳山外山。
-V:3
-1' 5 1'. 5_ | 1' 6 1' - | 1' 4 5. 4_ | 3 - - - |]
-w:晚风拂柳笛声残，夕阳山外山。
-V:4
-1, 1, 1,. 3,_ | 4,, 4,, 1, - | 1, 2, 5,,. 5,,_ | 1, - - - |]
-w:晚风拂柳笛声残，夕阳山外山。
-```
+![Red Choir End-to-End Choral Rehearsal Suite](docs/images/workflow-overview.png)
 
-See the full 123 specification (Chinese) in [docs/格式/123格式.md](docs/格式/123格式.md).
+---
 
-## Core Functional Modules
+## Feature Highlights
 
-| Module | Paths | Responsibility |
-| --- | --- | --- |
-| Web choir & practice | `src/choir/`, `public/choir/` | SATB role mapping, shared `PerformancePlan`, solo piano MP3/MIDI export, mobile practice and pitch/rhythm comparison |
-| WeChat mini program | `miniprogram/`, `src/wechat/` | Native mini-program pages and runtime adapters sharing TS core via `scripts/build-wechat-vendor.mjs` |
-| Score model & timing | `src/model/`, `src/score/` | Authoritative `ScoreDoc`, MusicXML read/write, repeat expansion and piecewise `TempoClock` |
-| OMR recognition engines | `src/staffomr/`, `src/outlineomr/`, `src/rasteromr/`, `src/omr/`, `src/omrkit/` | Vector/outlined/raster staff PDF recognition and numbered-notation image OMR |
-| Engraving & mixed layout | `src/mixed/`, `src/layout/`, `src/pdflayout/`, `src/jianpu/`, `src/engrave/` | Staff, jianpu and SATB mixed layout, SVG rendering and PDF/PNG/PPTX export |
-| Editor & notation formats | `src/editor/`, `src/abcfamily/`, `src/fanqie/`, `src/jpword/`, `src/jly/`, `src/convert/` | 123 / ABC / JP-Word / text-score / jianpu-ly editing and conversion |
-| Sharing backend | `supabase/` | Practice-package anonymous link resolution, auth checks and revocation (Edge Function + migrations) |
-| Desktop shell & native tools | `src-tauri/`, `native/`, `tools/` | Tauri 2 desktop wrapper and local text-measurement/OCR utilities |
-| Tests & verification | `tests/choir/`, `tests/wechat/`, `tests/browser/`, `tests/integration/`, `scripts/` | Music-semantics unit tests, mini-program host tests and static verifier, browser and sharing integration checks |
+### 1. Publication-Grade Dual-View Engraving & Export
 
-## Quick Start
+| Capability | Details |
+| --- | --- |
+| **Pure Choral Jianpu View** | Matches formal Chinese choral jianpu engraving: top-left key/time header, choral `[` bracket with `S. / A. / T. / B.` labels, boxed measure numbers, numeral-height barlines, uniform lyric baselines, and automatic piano hiding. |
+| **Chinese Bass Octave Convention** | Single-staff F-clef vocal parts (Bass) automatically display using standard Chinese choral octave notation to avoid cluttered double under-dots, while playback synthesis and pitch grading keep true sounding MIDI pitches. |
+| **Pure-Black Stacked Divisi** | Split voices (Voice 1 / Voice 2) render cleanly stacked in pure black on a single view with automatic tie/slur, beam, and dot clearance—zero page switching required. |
+| **Mixed Staff + Jianpu Engraving** | Vector Bravura/SMuFL five-line staff vertically aligned beat-for-beat with jianpu numerals and lyrics, featuring true-ink bounding-box collision avoidance and clean pagination. |
+| **Vector PDF & Part Audio Export** | Export print-ready **PDF / PNG** scores in either Pure Jianpu or Mixed view, plus offline-rendered per-part **MP3 + MIDI** piano practice tracks. |
+
+---
+
+### 2. Per-Part Practice & Real-Time Divisi Pitch Scoring
+
+![Real-Time Choral Practice and Divisi Scoring Workbench](docs/images/practice-workbench.png)
+
+- **Independent Divisi Voice Scoring**: Scores always display both Voice 1 and Voice 2 stacked together; in Practice mode, divisi parts unlock an explicit **Voice 1 / Voice 2** toggle so real-time pitch feedback, cents-level grading, bar accuracy, and guide vocals track your chosen voice (automatically falling back to Voice 1 on unison bars).
+- **SATB + Piano Mixer**: Independent **Mute (M) / Solo (S) / Volume** faders for Soprano, Alto, Tenor, Bass, and Piano accompaniment, paired with starting pitch cue, count-in, tempo scaling, and semitone transposition.
+- **Unified Performance Clock & Focused Drilling**: Playback, audio export, and pitch comparison share one repeat-expanded `TempoClock`, supporting measure bookmarks, **AB-looping**, **headphone latency calibration**, and one-tap drilling of weak measures.
+
+---
+
+### 3. Multi-Format Ingestion, Offline OMR & Visual Proofing
+
+- **Broad Format Support**: Import **MusicXML**, 123 jianpu, ABC, JP-Word (`.jpwabc`), plain-text jianpu, Muse (`.jcx`), and project bundles (`.dolcechoir` / `.dolcepractice`).
+- **Offline Sheet Music Recognition (OMR)**: Recognizes vector/scanned five-line PDFs and jianpu images with resumable multi-page ingestion.
+- **Explicit SATB Part Mapping**: Automatically distinguishes SATB vocal lines from grand-staff piano accompaniment and explicitly flags tempo conflicts, unknown repeats, or ambiguous voices instead of silently guessing melodies.
+- **Measure-Level Image Proofing**: Low-confidence measures are highlighted so editors can inspect the original scan side by side and fine-tune pitch, rhythm, or lyrics.
+
+---
+
+### 4. Choir Collaborative Workspace
+
+- **Role-Based Rehearsal Management**: Supports **Conductor / Leader**, **Section Leader**, and **Choir Member** roles organized by vocal section.
+- **Auto-Syncing Choir Score Library**: Publish, pin, and distribute scores across the choir; whenever a score revision is published, outdated local caches are automatically flagged and refreshed so everyone rehearses from the latest edition.
+- **Rehearsal Workflow Tools**: Includes rehearsal check-in, vocal-part homework submissions, and section progress tracking.
+
+---
+
+## Privacy & Local-First Architecture
+
+- **100% Local Real-Time Pitch Analysis**: Fundamental frequency tracking (MPM algorithm) and intonation scoring run entirely on-device—live microphone singing audio is never uploaded during practice.
+- **Rights-Aware Distribution**: Distinguishes private local scores, authorized choir editions, and revocable read-only share links to enforce forwarding and export boundaries automatically.
+
+---
+
+## Release Highlights (v1.1.3)
+
+| Release | Highlights |
+| --- | --- |
+| **v1.1.3** | Publication-grade **Pure Choral Jianpu** view; standard Chinese **Bass octave** notation; pure-black **stacked Voice 1 / Voice 2 divisi**; **independent divisi voice pitch scoring** in Practice mode; release announcement cards. |
+| **v1.1.2** | Automatic choir score revision overwrite sync, improved divisi voice extraction, and grand-staff piano filtering. |
+| **v1.0.0** | Full SATB mixed score view, 4-part mixer, transposition, headphone latency calibration, multi-page OMR proofing, and choir workspace. |
+
+---
+
+## Quick Start (Web / Desktop)
 
 Requires Node.js 22+:
 
@@ -89,44 +95,28 @@ Requires Node.js 22+:
 # Install dependencies
 npm ci
 
-# Start local web dev server (standalone mobile demo at #/practice/demo)
+# Start local web dev server (includes standalone practice view at #/practice/demo)
 npm run dev
 
-# Type-check, run web unit tests, and build
+# Typecheck, unit tests, and production build
 npm run typecheck
 npm test
 npm run build
-
-# Run WeChat mini-program tests & static checks (import miniprogram/ in WeChat DevTools)
-npm test --prefix miniprogram
-npm run verify --prefix miniprogram
 ```
 
-Rebuild the WeChat vendor bundles whenever shared TypeScript core modules or the built-in demo score change:
+For architecture and data contracts, see: [Architecture](docs/架构.md) · [Contracts](docs/choir/CONTRACTS.md) · [Running Guide](docs/choir/RUNNING.md)
 
-```bash
-node scripts/build-wechat-vendor.mjs
-```
+---
 
-Documentation pointers:
-- Choir web & desktop: [Setup & Deployment](docs/choir/RUNNING.md) · [Data Contracts](docs/choir/CONTRACTS.md) · [Status](docs/choir/STATUS.md) · [Device Acceptance](docs/choir/DEVICE-ACCEPTANCE.md)
-- WeChat mini program: [Overview](docs/wechat/README.md) · [Plan](docs/wechat/PLAN.md) · [Architecture](docs/wechat/ARCHITECTURE.md) · [Status](docs/wechat/STATUS.md) · [Running](docs/wechat/RUNNING.md)
-- Core engine architecture (Chinese): [docs/架构.md](docs/架构.md) · [docs/模块/](docs/模块/)
+## License & Acknowledgments
 
-## Current Status & Scope
+Licensed under the **MIT License** (see [LICENSE](LICENSE)). Built upon **[Dolce](https://github.com/lodebar2026/dolce)** (MIT License, Copyright (c) 2026 lodebar2026) and made possible by the following open-source projects and assets:
 
-- **Web choir workflow**: SATB mapping, mixed PDF/PNG export, isolated piano MP3/MIDI export, 360px mobile practice UI, and local Supabase sharing E2E pass automated checks. Production cloud setup and physical-phone / human singing validation remain pending ([STATUS.md](docs/choir/STATUS.md)).
-- **WeChat mini program**: Shared performance planning, MusicXML / `.dolcechoir` / scanned jianpu PDF import, SATB preview, and practice flow are connected; vector staff PDF recognition/proofing, high-fidelity PDF score export, and physical WeChat device checks are in progress ([docs/wechat/STATUS.md](docs/wechat/STATUS.md)).
+- **[Dolce](https://github.com/lodebar2026/dolce)** (MIT) — Unified score model, multi-format parsers, offline OMR, and engraving foundation
+- **[Bravura / SMuFL](https://github.com/steinbergmedia/bravura)** (Steinberg, SIL OFL 1.1) — Music font and glyph metadata (see [LICENSE](LICENSE))
+- **FluidR3 GM Piano Samples** (Frank Wen / midi-js-soundfonts, CC BY 3.0) — Offline piano accompaniment soundfont
+- **[Pitchy](https://github.com/ianprime0509/pitchy)** (0BSD) — MPM pitch detection algorithm
+- **[lamejs](https://github.com/zhuker/lamejs)** (LGPL-3.0) — Local MP3 encoder worker
+- **[fflate](https://github.com/101arrowz/fflate)** (MIT), **[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)** (Apache-2.0), **[onnxruntime-web](https://github.com/microsoft/onnxruntime)**, **[pdf.js](https://mozilla.github.io/pdf.js/)**, **[CodeMirror 6](https://codemirror.net/)**, **[Tauri 2](https://tauri.app/)**, **[Vite](https://vite.dev/)**, **[TypeScript](https://www.typescriptlang.org/)**
 
-## Acknowledgements & License
-
-Licensed under the **MIT License** (see [LICENSE](LICENSE)). Built upon the open-source project **[Dolce (悦谱)](https://github.com/lodebar2026/dolce)** (MIT License, Copyright (c) 2026 lodebar2026), with thanks to the upstream author and the following projects and assets:
-
-- **[Dolce](https://github.com/lodebar2026/dolce)** (MIT) — core score model, 123 / multi-format parsers, offline OMR, and engraving engines
-- **[Bravura / SMuFL](https://github.com/steinbergmedia/bravura)** (Steinberg, SIL OFL 1.1) — music font and glyph metadata (not covered by MIT; see [LICENSE](LICENSE))
-- **FluidR3 GM Piano Samples** (Frank Wen / midi-js-soundfonts, CC BY 3.0) — bundled offline piano samples
-- **[Pitchy](https://github.com/ianprime0509/pitchy)** (0BSD) — MPM fundamental-frequency detection
-- **[lamejs](https://github.com/zhuker/lamejs)** (LGPL-3.0) — local browser MP3 encoder worker
-- **[fflate](https://github.com/101arrowz/fflate)** (MIT), **[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)** (Apache-2.0), **[onnxruntime-web](https://github.com/microsoft/onnxruntime)**, **[pdf.js](https://mozilla.github.io/pdf.js/)**, **[CodeMirror 6](https://codemirror.net/)**, **[Tauri 2](https://tauri.app/)**, **[Vite](https://vite.dev/)**, and **[TypeScript](https://www.typescriptlang.org/)**
-
-Full dependency and WeChat package license inventories are maintained in [docs/choir/DEPENDENCIES.md](docs/choir/DEPENDENCIES.md) and [docs/wechat/LICENSES.md](docs/wechat/LICENSES.md).
+See [docs/choir/DEPENDENCIES.md](docs/choir/DEPENDENCIES.md) for the full third-party license inventory.
