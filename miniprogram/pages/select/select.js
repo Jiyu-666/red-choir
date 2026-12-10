@@ -8,6 +8,7 @@ const cloudConfig = require('../../utils/cloud-config.js');
 const cloudLibrary = require('../../utils/cloud-library.js');
 const { getUserProfile, formatPartLabel } = require('../../utils/user-profile.js');
 const defaultBranding = require('../../config/branding.js');
+const localChangelog = require('../../utils/changelog.js');
 
 const CHOIR_HOME_CACHE_KEY = 'dolce_choir_home_cache_v1';
 const DEMO_FOLD_PREF_KEY = 'dolce_demo_fold_pref_v1';
@@ -192,6 +193,9 @@ Page({
         searchQuery: '',
         showSearchBar: false,
         notice: '',
+        announcement: null,
+        announcementModalOpen: false,
+        announcementUnread: false,
         choirEnabled: false,
         shareEnabled: false,
         myChoirs: [],
@@ -505,13 +509,25 @@ Page({
             this.pendingChoirRefresh = this.refreshHomeChoir({ imported });
         }
 
-        if (!hasPendingDeepLinkOrSong && !this._wave4GuideChecked) {
-            this._wave4GuideChecked = true;
-            const onboarding = appInst?.onboarding || gd?.onboarding;
-            const changelog = appInst?.changelog || gd?.changelog;
-            const onboardRes = onboarding?.showOnboardingModal?.({ onlyIfUnseen: true });
-            if (!onboardRes?.shown) {
-                changelog?.showChangelogModal?.({ onlyIfUnseen: true });
+        const changelogMod = appInst?.changelog || gd?.changelog || localChangelog;
+        const latestAnnouncement = changelogMod?.getLatestChangelog?.({ en: isEnglishLocale() }) || null;
+        const announcementUnread = Boolean(latestAnnouncement && changelogMod?.shouldShowChangelog?.());
+        if (latestAnnouncement) {
+            this.setData({ announcement: latestAnnouncement, announcementUnread });
+        }
+
+        if (!hasPendingDeepLinkOrSong) {
+            if (!this._wave4GuideChecked) {
+                this._wave4GuideChecked = true;
+                const onboarding = appInst?.onboarding || gd?.onboarding;
+                const onboardRes = onboarding?.showOnboardingModal?.({ onlyIfUnseen: true });
+                if (!onboardRes?.shown && announcementUnread && !this._announcementAutoOpened) {
+                    this._announcementAutoOpened = true;
+                    this.openAnnouncementModal();
+                }
+            } else if (announcementUnread && !this._announcementAutoOpened && !this.data.announcementModalOpen) {
+                this._announcementAutoOpened = true;
+                this.openAnnouncementModal();
             }
         }
     },
@@ -1121,5 +1137,39 @@ Page({
                 });
         }
         this.openPracticeById(selectedSongId, selectedPartId);
+    },
+
+    noop() {},
+
+    _resolveChangelog() {
+        const appInst = (typeof getApp === 'function' && getApp()) || app;
+        const gd = appInst && appInst.globalData;
+        return appInst?.changelog || gd?.changelog || localChangelog;
+    },
+
+    openAnnouncementModal() {
+        const changelogMod = this._resolveChangelog();
+        const latest = this.data.announcement
+            || changelogMod?.getLatestChangelog?.({ en: isEnglishLocale() })
+            || null;
+        if (!latest) return false;
+        this.setData({
+            announcement: latest,
+            announcementModalOpen: true,
+        });
+        return true;
+    },
+
+    handleOpenAnnouncement() {
+        return this.openAnnouncementModal();
+    },
+
+    handleCloseAnnouncement() {
+        const changelogMod = this._resolveChangelog();
+        changelogMod?.markChangelogSeen?.();
+        this.setData({
+            announcementModalOpen: false,
+            announcementUnread: false,
+        });
     },
 });

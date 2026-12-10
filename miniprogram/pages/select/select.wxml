@@ -208,4 +208,37 @@
             </view>
         </view>
     </view>
+
+    <view wx:if="{{announcement}}" class="announcement-footer">
+        <view class="announcement-link" bindtap="handleOpenAnnouncement">
+            <text wx:if="{{announcementUnread}}" class="announcement-link-dot"></text>
+            <text class="announcement-link-text">v{{announcement.version}} 更新公告</text>
+            <text class="announcement-link-arrow">›</text>
+        </view>
+    </view>
+
+    <view wx:if="{{announcementModalOpen && announcement}}" class="announcement-mask" bindtap="handleCloseAnnouncement">
+        <view class="announcement-modal" catchtap="noop">
+            <view class="announcement-header">
+                <view class="announcement-meta">
+                    <text class="announcement-ver">v{{announcement.version}}</text>
+                    <text class="announcement-date">{{announcement.date}}</text>
+                </view>
+                <text class="announcement-close" bindtap="handleCloseAnnouncement">×</text>
+            </view>
+            <text class="announcement-title">{{announcement.title}}</text>
+            <scroll-view scroll-y="true" class="announcement-body">
+                <view wx:for="{{announcement.highlights}}" wx:key="title" class="announcement-item">
+                    <view class="announcement-dot"></view>
+                    <view class="announcement-item-content">
+                        <text class="announcement-item-title">{{item.title}}</text>
+                        <text class="announcement-item-detail">{{item.detail}}</text>
+                    </view>
+                </view>
+            </scroll-view>
+            <view class="announcement-actions">
+                <button class="btn-primary announcement-cta" bindtap="handleCloseAnnouncement">{{announcement.ctaText}}</button>
+            </view>
+        </view>
+    </view>
 </view>

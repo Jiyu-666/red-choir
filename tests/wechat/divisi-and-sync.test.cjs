@@ -221,3 +221,75 @@ test("bass F-clef vocal part shifts +1 octave in jianpu while piano left hand st
   assert.equal(jp.score.parts.length, 2, "pure jianpu hides grand-staff piano");
   assert.ok(jp.noteHitTargets.flat().length >= 4, "pure jianpu emits tappable targets for both voices");
 });
+
+test('versioned update announcement pops once per release on select page and can be reopened', () => {
+  const changelogPath = path.join(ROOT, 'miniprogram', 'utils', 'changelog.js');
+  const selectPath = path.join(ROOT, 'miniprogram', 'pages', 'select', 'select.js');
+  const storage = new Map();
+  // Simulate a user who already saw old v1.0.0
+  storage.set('dolce_changelog_seen_v1', { version: '1.0.0', seenAt: 1000 });
+
+  const prevWx = global.wx;
+  const prevPage = global.Page;
+  const prevGetApp = global.getApp;
+  let capturedDef = null;
+
+  global.wx = {
+    getStorageSync: (k) => storage.get(k),
+    setStorageSync: (k, v) => storage.set(k, v),
+    removeStorageSync: (k) => storage.delete(k),
+    getAppBaseInfo: () => ({ language: 'zh_CN' }),
+    showModal: () => {},
+    showToast: () => {},
+    navigateTo: () => {},
+  };
+  global.Page = (def) => { capturedDef = def; };
+  global.getApp = () => ({ globalData: { branding: {} } });
+
+  try {
+    delete require.cache[require.resolve(changelogPath)];
+    delete require.cache[require.resolve(selectPath)];
+    const changelog = require(changelogPath);
+    assert.equal(changelog.getLatestChangelog().version, '1.1.3');
+    assert.equal(changelog.shouldShowChangelog(), true);
+
+    require(selectPath);
+    const makePage = () => {
+      const page = {
+        ...capturedDef,
+        data: JSON.parse(JSON.stringify(capturedDef.data)),
+        setData(patch) { Object.assign(this.data, patch); },
+      };
+      return page;
+    };
+
+    const p1 = makePage();
+    p1.onLoad({});
+    p1.onShow();
+    assert.equal(p1.data.announcementModalOpen, true);
+    assert.equal(p1.data.announcementUnread, true);
+    assert.equal(p1.data.announcement.version, '1.1.3');
+    assert.ok(p1.data.announcement.highlights.length >= 4);
+
+    p1.handleCloseAnnouncement();
+    assert.equal(p1.data.announcementModalOpen, false);
+    assert.equal(p1.data.announcementUnread, false);
+    assert.equal(storage.get('dolce_changelog_seen_v1').version, '1.1.3');
+    assert.equal(changelog.shouldShowChangelog(), false);
+
+    // Fresh page mount after dismissal must NOT auto-open again
+    const p2 = makePage();
+    p2.onLoad({});
+    p2.onShow();
+    assert.equal(p2.data.announcementModalOpen, false);
+    assert.equal(p2.data.announcementUnread, false);
+
+    // Manual reopen from home footer still works
+    p2.handleOpenAnnouncement();
+    assert.equal(p2.data.announcementModalOpen, true);
+  } finally {
+    global.wx = prevWx;
+    global.Page = prevPage;
+    global.getApp = prevGetApp;
+  }
+});
