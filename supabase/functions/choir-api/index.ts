@@ -21658,10 +21658,16 @@ function applyAttrs(r, m, staff) {
 function* jianpuMeasures(part, initialKey) {
   let key = initialKey;
   let transpose;
+  const isSingleStaff = !part.measures.some(
+    (m) => (m.attrs?.staves ?? 1) > 1 || (m.attrs?.clefs?.length ?? 0) > 1 || m.elements.some((el) => el.kind === "chord" && el.staff > 1)
+  );
   const clefOctaves = /* @__PURE__ */ new Map();
   const apply = (attrs) => {
     if (attrs.key) key = attrs.key;
-    for (const clef of attrs.clefs ?? []) clefOctaves.set(clef.staff ?? 1, clef.octaveChange ?? 0);
+    for (const clef of attrs.clefs ?? []) {
+      const oct = clef.octaveChange !== void 0 ? clef.octaveChange : isSingleStaff && clef.sign === "F" ? -1 : 0;
+      clefOctaves.set(clef.staff ?? 1, oct);
+    }
   };
   for (const measure of part.measures) {
     if (measure.attrs) {
@@ -22035,15 +22041,15 @@ function parseXml(text) {
     const body = text.slice(i + 9, j);
     if (/<!\s*ENTITY\b/i.test(body)) fail("\u7981\u6B62 <!ENTITY \u58F0\u660E", i);
     const headerMatch = /^\s+([^\s<>/=!?"'&;]+)(?:\s+([\s\S]*?))?\s*$/.exec(body);
-    if (!headerMatch) fail("\u4E0D\u5408\u6CD5\u7684 DOCTYPE \u58F0\u660E", i);
+    if (!headerMatch) return fail("\u4E0D\u5408\u6CD5\u7684 DOCTYPE \u58F0\u660E", i);
     const rootName = headerMatch[1];
     const rest = headerMatch[2] ?? "";
     if (rest) {
       if (/^SYSTEM\b/i.test(rest)) fail("\u7981\u6B62\u5916\u90E8 DTD (SYSTEM)", i);
       const pubMatch = /^PUBLIC\s+(?:"([^"]*)"|'([^']*)')\s+(?:"([^"]*)"|'([^']*)')\s*$/i.exec(rest);
       if (!pubMatch) {
-        if (/^PUBLIC\b/i.test(rest)) fail("\u7981\u6B62\u5916\u90E8 DTD (PUBLIC)", i);
-        fail("\u4E0D\u5408\u6CD5\u7684 DOCTYPE \u58F0\u660E", i);
+        if (/^PUBLIC\b/i.test(rest)) return fail("\u7981\u6B62\u5916\u90E8 DTD (PUBLIC)", i);
+        return fail("\u4E0D\u5408\u6CD5\u7684 DOCTYPE \u58F0\u660E", i);
       }
       const pubId = pubMatch[1] ?? pubMatch[2] ?? "";
       const isSafeMusicXmlDtd = (rootName === "score-partwise" || rootName === "score-timewise") && /^-\/\/(?:Recordare|MakeMusic)\/\/DTD MusicXML\b/.test(pubId);
