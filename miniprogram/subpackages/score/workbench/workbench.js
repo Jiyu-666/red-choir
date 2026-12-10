@@ -494,25 +494,12 @@ function formatRoleName(branding, role) {
     return (found && found.name) || role;
 }
 
-function formatSubVoiceRoleName(branding, role, subVoice, hasDivisi) {
-    if (!hasDivisi) return formatRoleName(branding, role);
-    const vIdx = subVoice === 2 ? 1 : 0;
-    const isEn = isEnglishLocale();
-    if (!isEn && SUB_VOICE_ZH[role]) return SUB_VOICE_ZH[role][vIdx];
-    return `${formatRoleName(branding, role)} ${vIdx + 1}`;
+function formatSubVoiceRoleName(branding, role) {
+    return formatRoleName(branding, role);
 }
 
-function buildPracticePartsList(rolesList, divisiRoles, branding) {
-    const out = [];
-    for (const role of rolesList) {
-        if (divisiRoles && divisiRoles[role]) {
-            out.push({ role, subVoice: 1, label: formatSubVoiceRoleName(branding, role, 1, true) });
-            out.push({ role, subVoice: 2, label: formatSubVoiceRoleName(branding, role, 2, true) });
-        } else {
-            out.push({ role, subVoice: 1, label: formatRoleName(branding, role) });
-        }
-    }
-    return out;
+function buildPracticePartsList(rolesList, _divisiRoles, branding) {
+    return rolesList.map((role) => ({ role, subVoice: 1, label: formatRoleName(branding, role) }));
 }
 
 const practice = {
@@ -914,7 +901,7 @@ const practice = {
 
     relayoutMixedScore() {
         this._mixedPan?.cancel();
-        if (this.data.mode !== 'practice' || !this.plan || this.data.scoreViewMode === 'jianpu' || this._unloaded) return;
+        if (this.data.mode !== 'practice' || !this.plan || this._unloaded) return;
         const { solfegeMode, displayScope, includePiano, mixedViewportHeight } = this.data;
         try {
             if (!this.fullSource) {
@@ -965,7 +952,7 @@ const practice = {
     },
 
     initMixedCanvas() {
-        if (this.data.mode !== 'practice' || !this._mixedViewReady || this.data.scoreViewMode === 'jianpu' || this.data.mixedFallback
+        if (this.data.mode !== 'practice' || !this._mixedViewReady || this.data.mixedFallback
             || !this.fullLayout || this._pageHidden || this._unloaded || this.mixedCtx) return;
         const token = (this._mixedCanvasToken || 0) + 1;
         this._mixedCanvasToken = token;
@@ -1008,7 +995,7 @@ const practice = {
     },
 
     syncMixedScore(forceFollow = false) {
-        if (!this.fullLayout || this.data.scoreViewMode === 'jianpu') return;
+        if (!this.fullLayout) return;
         const { activeMeasureIndex, mixedViewportHeight, mixedAutoFollow } = this.data;
         if (forceFollow || (mixedAutoFollow !== false && this._mixedFollowMeasure !== activeMeasureIndex)) {
             // A repeated printed bar has its own index for each playback occurrence.
@@ -1050,7 +1037,7 @@ const practice = {
     },
 
     drawMixedScore() {
-        if (!this.mixedCtx || !this.fullLayout || this._pageHidden || this.data.scoreViewMode === 'jianpu') return;
+        if (!this.mixedCtx || !this.fullLayout || this._pageHidden) return;
         const { activeMeasureIndex, loopEnabled, loopStartIndex, loopEndIndex, mixedViewportHeight } = this.data;
         const key = [this._mixedLayoutRevision, activeMeasureIndex, loopEnabled,
             loopStartIndex, loopEndIndex, this.data.pageIndex, this.mixedScrollTop, this.panX, this.zoomScale].join(':');
@@ -1082,7 +1069,7 @@ const practice = {
     },
 
     handleMixedScroll(event) {
-        if (this.data.scoreViewMode === 'jianpu' || this.data.mixedFallback || this._pageHidden) return;
+        if (this.data.mixedFallback || this._pageHidden) return;
         const next = this.scoreModules.scorebrowse.clampScrollTop(event?.detail?.scrollTop, this.data.mixedMaxScrollTop);
         if (this._mixedScrollView.isEcho(next) || this._mixedPan.active || next === this.mixedScrollTop) return;
         this.pauseMixedAutoFollow();
@@ -1143,7 +1130,7 @@ const practice = {
 
     handleMixedScope(event) {
         const scope = event?.currentTarget?.dataset?.scope;
-        if (this.data.settingsLocked || this.data.scoreViewMode === 'jianpu'
+        if (this.data.settingsLocked
             || !['single', 'all'].includes(scope) || scope === this.data.displayScope) return;
         this.setData({ displayScope: scope });
         this.relayoutMixedScore();
@@ -1165,7 +1152,7 @@ const practice = {
     async handleMixedScoreTap(event) {
         if (Date.now() < (this._suppressMixedTapUntil || 0)) return;
         const layout = this.fullLayout;
-        if (!layout || this.data.scoreViewMode === 'jianpu' || this.data.settingsLocked || this._pageHidden) return;
+        if (!layout || this.data.settingsLocked || this._pageHidden) return;
         this.clearTappedNoteHint();
         const token = this._mixedTapToken;
         const transform = this.canvasTransform(this.mixedScrollTop);
@@ -1314,8 +1301,8 @@ const practice = {
         return this._planCache;
     },
 
-    activeSubVoices(role = (this.data.mode === 'practice' ? this.role : this.highlightRole), subVoice = this.subVoice) {
-        return role && subVoice === 2 ? { [role]: 2 } : undefined;
+    activeSubVoices() {
+        return undefined;
     },
 
     getCachedRolePlan(role, speed, model = this.model, subVoice = (role === this.role ? (this.subVoice || 1) : 1)) {
@@ -3145,7 +3132,7 @@ Page({
     if (this.data.exportedPdfPath) this.setData({ exportedPdfPath: '', exportNotice: '' });
     const ui = this.data.ui || (this.data.branding && this.data.branding.scorePage) || {};
     const core = getScoreCoreSync();
-    const needFallbackPayload = this.data.fallback || this.data.view === 'jianpu';
+    const needFallbackPayload = this.data.fallback;
     let legacy = prepared?.legacy || ((needFallbackPayload || !core || !this.fullSource) ? this.layoutLegacyView(this.scoreData, this.highlightRole) : null);
     this.legacyLayout = legacy;
     this.fullLayout = null;
@@ -3222,7 +3209,7 @@ Page({
   },
 
   initCanvas() {
-    if (this.ctx || !this.scoreData || this.pageHidden || this.unloaded || this.data.mode !== 'view' || this.data.view === 'jianpu' || this.data.canvasFallback) return;
+    if (this.ctx || !this.scoreData || this.pageHidden || this.unloaded || this.data.mode !== 'view' || this.data.canvasFallback) return;
     const ui = this.data.ui || (this.data.branding && this.data.branding.scorePage) || {};
     if (typeof wx.createSelectorQuery !== 'function') {
       this.setFallback(ui.canvasFallback || '');
@@ -3363,7 +3350,7 @@ Page({
   },
 
   handleScoreTouchStart(event) {
-    if (this.pageHidden || this.data.canvasFallback || this.data.view === 'jianpu') return;
+    if (this.pageHidden || this.data.canvasFallback) return;
     this._canvasTouch = true;
     this._suppressScoreTapUntil = this._suppressMixedTapUntil = 0;
     this._scorePan.start(this.localGestureEvent(event));
@@ -3422,7 +3409,6 @@ Page({
     if (this.data.mode === 'practice') return this.handleScoreViewMode({ currentTarget: { dataset: { mode: requested } } });
     const next = ['staff', 'jianpu'].includes(requested) ? requested : 'mixed';
     if (next === this.data.view) return;
-    if (next === 'jianpu') this.releaseCanvas();
     this.setData({ view: next, pageIndex: 0 }, () => {
       this.relayout();
       this.initCanvas();
@@ -3542,7 +3528,7 @@ Page({
       this.plan = null;
       this.setData({ roleName: formatSubVoiceRoleName(this.data.branding, part.role, nextSubVoice, Boolean(divisiRoles[part.role])) });
       this.rebuildPlan();
-      if (!subVoiceChanged && this.data.displayScope === 'all' && this.fullLayout && this.data.scoreViewMode !== 'jianpu' && !this.data.mixedFallback) {
+      if (!subVoiceChanged && this.data.displayScope === 'all' && this.fullLayout && !this.data.mixedFallback) {
         this._lastCanvasKey = '';
         return this.drawMixedScore();
       }

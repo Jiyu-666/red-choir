@@ -487,7 +487,7 @@ function fullLayoutCacheKey(core, sourceOrDoc, doc, opts, view, widthPt, heightP
 function layoutFullScoreWithCore(core, sourceOrDoc, options) {
   const opts = options || {};
   const doc = resolveDocArg(sourceOrDoc);
-  const view = opts.view === 'staff' ? 'staff' : 'mixed';
+  const view = opts.view === 'staff' ? 'staff' : opts.view === 'jianpu' ? 'jianpu' : 'mixed';
   const widthPt = Number.isFinite(opts.widthPt)
     ? opts.widthPt
     : Math.max(240, Number.isFinite(opts.viewportWidth) ? opts.viewportWidth : 360);

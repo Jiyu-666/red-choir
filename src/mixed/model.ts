@@ -2677,6 +2677,9 @@ export class SysStaff {
   /** Measured bounds for the additive multi-part choir layout; ordinary layout is unchanged. */
   choirInk?: [number, number];
   choirLabelY?: number;
+  jpBarTop?: number;
+  jpBarBot?: number;
+  jpDivisiY?: number;
   partStaff: PartStaff;
   distance = 0;
   /** 与上一可见谱表不相碰的最小距离（自动铺排 `layoutpass.ts::autoStaffDistances` 量的）；源谱版面档一页排不下时压到它为止 */
@@ -3304,6 +3307,8 @@ export class MixedOptions {
   jianpuPadParts?: ReadonlySet<number>;
   /** Part index -> preferred Jianpu melody voice (1 or 2). Defaults to minimal voice (1). */
   jianpuVoiceByPart?: Readonly<Record<number, 1 | 2>>;
+  /** Pure choral jianpu view (Notation.JianPu, no 5-line staff). */
+  pureJianpu?: boolean;
 
   // Engraver（model.hpp:1049）常量原样照搬
   mixStaffHeight = 30;

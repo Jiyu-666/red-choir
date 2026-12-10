@@ -344,7 +344,7 @@ function autoMeasureSlots(score: StaffLayout, mi: number): Slot[] {
     for (const ch of md.chords) {
       if (ch.grace) continue;
       for (const n of ch.notes) {
-        const isDivisiSec = n.staff === 0 && !n.jpMelody && ch.src.voice > 1 && Boolean(n.src?.pitch);
+        const isDivisiSec = n.staff === 0 && !n.jpMelody && Boolean(n.src?.pitch);
         if ((!n.jpMelody && !isDivisiSec) || n.staff !== 0) continue;
         const ink = jianpuColumnReach(eng, n, isDivisiSec);
         if (ink.isEmpty) continue;
@@ -619,7 +619,8 @@ function autoLayoutWidths(score: StaffLayout, input: LayoutInput): Set<number> {
   }
 
   const d = score.defaults;
-  const avail = d.pageWidth - d.leftMargin - d.rightMargin;
+  const jpIndent = score.options.pureJianpu ? 34 : 0;
+  const avail = d.pageWidth - d.leftMargin - d.rightMargin - jpIndent;
   const best: number[] = [0];
   const from: number[] = [0];
   const lead = score.measures.map((_, i) => autoLead(score, i));
@@ -736,6 +737,11 @@ export function staffChordSpans(score: StaffLayout): { width: number; byId: Map<
  *  从前写死 60：四个升号带拍号就不够，首音挤到小节线外。 */
 function autoLead(score: StaffLayout, mi: number): number {
   const mif = score.measures[mi]!;
+  if (score.options.pureJianpu) {
+    let lead = 12 + (mif.forward ? 24 : 0);
+    if (mi > 0) lead += midAttrWidth(score, mi);
+    return lead;
+  }
   let key = 0;
   let time = 0;
   for (const part of score.parts) {
@@ -807,6 +813,7 @@ function autoJustifySystems(score: StaffLayout): void {
   for (let si = 0; si < score.systems.length; si++) {
     const sys = score.systems[si];
     if (!sys.measures.length) continue;
+    if (score.options.pureJianpu) sys.leftMargin = Math.max(sys.leftMargin, 34);
     const avail = d.pageWidth - d.leftMargin - d.rightMargin - sys.leftMargin - sys.rightMargin;
     // 行首小节预留谱号/调号/拍号占位，使拉伸后仍有容纳区。
     sys.measures[0].width += autoLead(score, sys.firstMeasure);
@@ -1438,13 +1445,21 @@ function layoutAttr(score: StaffLayout): void {
 
     // parser.cpp::layoutAttr 里 `auto xpos = 5` 是 int，累加拍号宽（字形 bbox，带小数）时逐次截断
     let xpos = 5;
-    if (hasClef) { mif.clefPos = xpos; xpos += 32; }
-    if (hasKey || keyChange) { mif.keyPos = xpos; xpos = Math.trunc(xpos + keyWidth); }
-    const pad = jianpuHeaderPadding(score, mif, xpos, timeWidth);
-    xpos += pad.key;
-    if (timeChange) { mif.timePos = xpos; xpos = Math.trunc(xpos + timeWidth); }
-    xpos += pad.time;
-    if (mif.forward && nsys) { mif.leftBarlinePos = xpos + 20; xpos += 30; }
+    if (score.options.pureJianpu) {
+      if (mif.index === 0) { mif.keyPos = 0; mif.timePos = 0; }
+      xpos = nsys ? 12 : 6;
+      if (mif.index > 0 && keyChange) { mif.keyPos = xpos; xpos = Math.trunc(xpos + keyWidth); }
+      if (mif.index > 0 && timeChange) { mif.timePos = xpos; xpos = Math.trunc(xpos + timeWidth); }
+      if (mif.forward && nsys) { mif.leftBarlinePos = xpos + 12; xpos += 22; }
+    } else {
+      if (hasClef) { mif.clefPos = xpos; xpos += 32; }
+      if (hasKey || keyChange) { mif.keyPos = xpos; xpos = Math.trunc(xpos + keyWidth); }
+      const pad = jianpuHeaderPadding(score, mif, xpos, timeWidth);
+      xpos += pad.key;
+      if (timeChange) { mif.timePos = xpos; xpos = Math.trunc(xpos + timeWidth); }
+      xpos += pad.time;
+      if (mif.forward && nsys) { mif.leftBarlinePos = xpos + 20; xpos += 30; }
+    }
     mif.dataPos = xpos;
     mif.dataEnd = mif.width;
 

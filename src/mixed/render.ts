@@ -1082,27 +1082,46 @@ export function drawLineObjs(container: Group, sys: Sys, p: PartLayout, subStaff
   const owns = (staff = 0) => subStaff === undefined || subStaff === staff;
   const mixed = nota === Notation.Mixed && owns(0);
 
+  const stForPart = sys.staves.find((st) => st.part() === p && st.partStaff.subIndex === 0);
   if (mixed) {
-    let miny = 0;
-    for (const st of sys.staves) {
-      if (st.part() !== p) continue;
-      miny = st.minY;
-    }
+    const miny = stForPart ? stForPart.minY : 0;
     const grpJp = translated(0, miny - eng.mixStaffDist - eng.mixStaffHeight);
     grp.add(grpJp);
+    const divY = stForPart?.jpDivisiY;
+    const grpDiv = divY ? translated(0, divY) : null;
+    if (grpDiv) grpJp.add(grpDiv);
 
     for (const sl of p.slurs) {
       drawSlur(sys, eng, grp, sl, Notation.Normal);
       const nts = sl.startChord().notes;
       const nt = sl.above ? nts[nts.length - 1] : nts[0];
-      if (!nt.jpMelody) continue;
-      drawSlur(sys, eng, grpJp, sl, Notation.JianPu);
+      if (nt.jpMelody) drawSlur(sys, eng, grpJp, sl, Notation.JianPu);
+      else if (grpDiv && sl.startChord().src.voice > 1) drawSlur(sys, eng, grpDiv, sl, Notation.JianPu);
     }
     for (const obj of p.tied) {
       drawTied(sys, eng, grp, obj, Notation.Normal);
       const nt = obj.startNote;
-      if (!nt || !nt.jpMelody) continue;
-      drawTied(sys, eng, grpJp, obj, Notation.Mixed);
+      if (!nt) continue;
+      if (nt.jpMelody) drawTied(sys, eng, grpJp, obj, Notation.Mixed);
+      else if (grpDiv && nt.chord.src.voice > 1) drawTied(sys, eng, grpDiv, obj, Notation.Mixed);
+    }
+  } else if (nota === Notation.JianPu && owns(0)) {
+    const divY = stForPart?.jpDivisiY;
+    const grpDiv = divY ? translated(0, divY) : null;
+    if (grpDiv) grp.add(grpDiv);
+    for (const sl of p.slurs) {
+      if (!owns(sl.startNote?.staff)) continue;
+      const nts = sl.startChord().notes;
+      const nt = sl.above ? nts[nts.length - 1] : nts[0];
+      if (nt.jpMelody) drawSlur(sys, eng, grp, sl, Notation.JianPu);
+      else if (grpDiv && sl.startChord().src.voice > 1) drawSlur(sys, eng, grpDiv, sl, Notation.JianPu);
+    }
+    for (const obj of p.tied) {
+      if (!owns(obj.startNote?.staff)) continue;
+      const nt = obj.startNote;
+      if (!nt) continue;
+      if (nt.jpMelody) drawTied(sys, eng, grp, obj, Notation.Mixed);
+      else if (grpDiv && nt.chord.src.voice > 1) drawTied(sys, eng, grpDiv, obj, Notation.Mixed);
     }
   } else {
     for (const sl of p.slurs) {
@@ -1357,8 +1376,16 @@ function drawRepeatDots(
       addSmuflScaled(container, GlyphCodes.repeatDot, x, y0 + yoff + 15 * sc, fs, sc, sc);
       addSmuflScaled(container, GlyphCodes.repeatDot, x, y0 + yoff + 25 * sc, fs, sc, sc);
     }
-    addSmufl(container, GlyphCodes.repeatDot, x, y0 + 15, eng.musicFont.size);
-    addSmufl(container, GlyphCodes.repeatDot, x, y0 + 25, eng.musicFont.size);
+    if (eng.pureJianpu) {
+      const mid = ((st.jpBarTop ?? 0) + (st.jpBarBot ?? eng.mixStaffHeight)) / 2;
+      const sc = eng.mixStaffHeight / 40;
+      const fs = eng.musicFont.size;
+      addSmuflScaled(container, GlyphCodes.repeatDot, x, y0 + mid - 5 * sc, fs, sc, sc);
+      addSmuflScaled(container, GlyphCodes.repeatDot, x, y0 + mid + 5 * sc, fs, sc, sc);
+    } else {
+      addSmufl(container, GlyphCodes.repeatDot, x, y0 + 15, eng.musicFont.size);
+      addSmufl(container, GlyphCodes.repeatDot, x, y0 + 25, eng.musicFont.size);
+    }
   }
 }
 
@@ -1377,13 +1404,42 @@ function drawBarline(eng: MixedOptions, container: Group, sys: Sys): void {
     const m = sys.measures[idx];
     // 小节号（render.cpp:1706-1712）。默认 hideBarNumber=true 时不显示。
     if (m.showBarNumber && !eng.hideBarNumber) {
-      const num = new TextFrame();
-      num.text = m.number;
-      num.font = new Font(eng.wordFont, 20);
-      num.color = 0xff000000;
-      num.x = m.xpos();
-      num.y = -25;
-      container.add(num);
+      if (eng.pureJianpu) {
+        if (m.index > 0) {
+          const firstVis = sys.staves.find((sv) => sv.staffVisible);
+          const fnt = new Font(eng.wordFont, Math.max(16, eng.mixFont.size * 0.72));
+          const num = new TextFrame();
+          num.text = m.number;
+          num.font = fnt;
+          num.color = 0xff000000;
+          const nb = fnt.charBound(m.number);
+          const padX = 4.5, padY = 2.5;
+          const bx = m.xpos() - 2;
+          const rawTop = firstVis?.choirInk ? -(firstVis.choirInk[0] - 30) : (firstVis?.jpBarTop ?? 0);
+          const boxH = nb.height + padY * 2;
+          const boxW = Math.max(nb.width + padX * 2, boxH * 1.05);
+          const boxTop = Math.min((firstVis?.jpBarTop ?? 0) - boxH - 8, rawTop - boxH - 4);
+          num.x = bx + (boxW - nb.width) / 2 - nb.left;
+          num.y = boxTop + (boxH - nb.height) / 2 - nb.top;
+          const box = new GraphicPath();
+          box.fill = false; box.stroke = true; box.strokeColor = 0xff000000; box.strokeWidth = 0.85;
+          box.moveTo(bx, boxTop);
+          box.lineTo(bx + boxW, boxTop);
+          box.lineTo(bx + boxW, boxTop + boxH);
+          box.lineTo(bx, boxTop + boxH);
+          box.close();
+          container.add(box);
+          container.add(num);
+        }
+      } else {
+        const num = new TextFrame();
+        num.text = m.number;
+        num.font = new Font(eng.wordFont, 20);
+        num.color = 0xff000000;
+        num.x = m.xpos();
+        num.y = -25;
+        container.add(num);
+      }
     }
     let dx = 0;
     if (idx + 1 < sys.measures.length) dx = -sys.measures[idx + 1].sibKeyOffset;
@@ -1431,21 +1487,33 @@ function drawBarline(eng: MixedOptions, container: Group, sys: Sys): void {
       ? { kind: "barline", measure: sys.firstMeasure, edge: "before" }
       : { kind: "barline", measure: sys.firstMeasure + i - 1, edge: "after" };
 
-    for (const [first, last] of grps) {
-      const stb = sys.staves[last];
-      const top = sys.ypos(first);
-      const bot = sys.ypos(last) + stb.height();
-
+    if (eng.pureJianpu) {
       if (rep) x += 15;
-
-      // mixed jp-staff barline segment above main staff
-      if (mixStaves.has(first)) {
-        const mixTop = sys.staves[legacyMixedStaff ?? first].minY + top - eng.mixStaffHeight - eng.mixStaffDist;
-        const mixBot = mixTop + eng.mixStaffHeight;
-        drawBarlineItem(eng, container, st, x, mixTop, mixBot, rep, tag);
+      for (let si = 0; si < sys.staves.length; si++) {
+        const sv = sys.staves[si];
+        if (!sv.staffVisible) continue;
+        const y0 = sys.ypos(si);
+        const top = y0 + (sv.jpBarTop ?? 0);
+        const bot = y0 + (sv.jpBarBot ?? eng.mixStaffHeight);
+        width = drawBarlineItem(eng, container, st, x, top, bot, rep, tag);
       }
+    } else {
+      for (const [first, last] of grps) {
+        const stb = sys.staves[last];
+        const top = sys.ypos(first);
+        const bot = sys.ypos(last) + stb.height();
 
-      width = drawBarlineItem(eng, container, st, x, top, bot, rep, tag);
+        if (rep) x += 15;
+
+        // mixed jp-staff barline segment above main staff
+        if (mixStaves.has(first)) {
+          const mixTop = sys.staves[legacyMixedStaff ?? first].minY + top - eng.mixStaffHeight - eng.mixStaffDist;
+          const mixBot = mixTop + eng.mixStaffHeight;
+          drawBarlineItem(eng, container, st, x, mixTop, mixBot, rep, tag);
+        }
+
+        width = drawBarlineItem(eng, container, st, x, top, bot, rep, tag);
+      }
     }
 
     const mid = i + sys.firstMeasure;
@@ -1459,7 +1527,21 @@ function drawBarline(eng: MixedOptions, container: Group, sys: Sys): void {
 
   // connecting left vertical line
   if (sys.visibleStaves() > 1) {
-    addLine(container, 0.5, 0, 0.5, sys.height(), 1);
+    if (eng.pureJianpu) {
+      let f = -1, l = -1;
+      for (let k = 0; k < sys.staves.length; k++) {
+        if (!sys.staves[k].staffVisible) continue;
+        if (f < 0) f = k;
+        l = k;
+      }
+      if (f >= 0 && l >= 0) {
+        const y0 = sys.ypos(f) + (sys.staves[f].jpBarTop ?? 0);
+        const y1 = sys.ypos(l) + (sys.staves[l].jpBarBot ?? eng.mixStaffHeight);
+        addLine(container, 0.5, y0, 0.5, y1, 1);
+      }
+    } else {
+      addLine(container, 0.5, 0, 0.5, sys.height(), 1);
+    }
   }
 }
 
@@ -1468,15 +1550,19 @@ function drawBarline(eng: MixedOptions, container: Group, sys: Sys): void {
 
 function drawPartGroups(container: Group, sys: Sys): void {
   const eng = sys.score.options;
+  let drewBracket = false;
   for (const grp of sys.score.partGroups) {
     if (grp.symbol === GroupSymbol.None) continue;
     const [first, last] = sys.visibleStavesOf(grp);
     if (first < 0) continue;
-    const y0 = sys.ypos(first);
-    const y1 = sys.ypos(last) + sys.staves[last].height();
+    const y0 = eng.pureJianpu ? sys.ypos(first) + (sys.staves[first].jpBarTop ?? 0) : sys.ypos(first);
+    const y1 = eng.pureJianpu
+      ? sys.ypos(last) + (sys.staves[last].jpBarBot ?? eng.mixStaffHeight)
+      : sys.ypos(last) + sys.staves[last].height();
 
     if (grp.symbol === GroupSymbol.Bracket) {
-      const lw = 5;
+      drewBracket = true;
+      const lw = eng.pureJianpu ? 3.2 : 5;
       const bx = -10 + lw / 2 - 0.5;
       addLine(container, bx, y0 - 5, bx, y1 + 5, lw);
       addSmufl(container, GlyphCodes.bracketTop, -10, y0 - 4, eng.musicFont.size);
@@ -1485,6 +1571,23 @@ function drawPartGroups(container: Group, sys: Sys): void {
       const scaleX = 3.0;
       const scaleY = (y1 - y0) / 40;
       addSmuflScaled(container, GlyphCodes.brace, -14, y1, eng.musicFont.size, scaleX, scaleY);
+    }
+  }
+  if (eng.pureJianpu && !drewBracket && sys.visibleStaves() > 1) {
+    let first = -1, last = -1;
+    for (let k = 0; k < sys.staves.length; k++) {
+      if (!sys.staves[k].staffVisible) continue;
+      if (first < 0) first = k;
+      last = k;
+    }
+    if (first >= 0 && last > first) {
+      const y0 = sys.ypos(first) + (sys.staves[first].jpBarTop ?? 0);
+      const y1 = sys.ypos(last) + (sys.staves[last].jpBarBot ?? eng.mixStaffHeight);
+      const lw = 3.2;
+      const bx = -10 + lw / 2 - 0.5;
+      addLine(container, bx, y0 - 5, bx, y1 + 5, lw);
+      addSmufl(container, GlyphCodes.bracketTop, -10, y0 - 4, eng.musicFont.size);
+      addSmufl(container, GlyphCodes.bracketBottom, -10, y1 + 4, eng.musicFont.size);
     }
   }
 }
@@ -1596,6 +1699,15 @@ export function drawSysStaff(container: Group, sys: Sys, st: SysStaff, ypos: num
       }
     }
 
+    if (isJp && ps.subIndex === 0) {
+      const md = ps.part.measures[m.index];
+      drawJianpuOverlay(grp, sys, st, m);
+      if (md) {
+        drawLrc(eng, grp, md, ps.subIndex);
+        drawHarmony(eng, grp, md, ps.subIndex, scr.scaling, true);
+        drawTextBlocks(grp, md, ps.subIndex);
+      }
+    }
     // 简谱叠层（混排第一子谱表）：`jianpuoverlay.ts`
     if (nota === Notation.Mixed && ps.subIndex === 0) drawJianpuOverlay(grp, sys, st, m);
 
@@ -1641,8 +1753,26 @@ export function drawSystem(container: Group, sys: Sys): Group {
 
 /** Choir names live inside the music width rather than the legacy left indent. */
 export function drawChoirLabel(container: Group, sys: Sys, st: SysStaff, staffY: number): void {
-  const font = new Font(sys.score.options.wordFont, 10 / sys.score.scaling);
+  const eng = sys.score.options;
   const part = st.part();
+  if (eng.pureJianpu) {
+    const raw = (part.abbrev || part.name || part.pid || "").trim();
+    const label = /^[SATB]$/i.test(raw) ? raw.toUpperCase() + "." : raw;
+    if (!label) return;
+    const font = new Font(eng.wordFont, Math.max(15, eng.mixFont.size * 0.72), true);
+    const tf = new TextFrame();
+    tf.text = label;
+    tf.font = font;
+    tf.color = 0xff000000;
+    tf.inkBound = true;
+    const b = font.charBound(label);
+    const midY = staffY + ((st.jpBarTop ?? 0) + (st.jpBarBot ?? eng.mixStaffHeight)) / 2;
+    tf.x = -16 - b.width - b.left;
+    tf.y = midY - (b.top + b.bottom) / 2;
+    container.add(tf);
+    return;
+  }
+  const font = new Font(eng.wordFont, 10 / sys.score.scaling);
   const text = part.name === part.abbrev ? part.name : `${part.abbrev} · ${part.name}`;
   let line = "", row = 0;
   const add = () => {

@@ -21,6 +21,7 @@ import { graceHook } from "../engrave/grace";
 import { augDotCenter } from "../engrave/augdot";
 import {
   ChordLayout,
+  Notation,
   PartMeasureLayout,
   MeasureLayout,
   MixedOptions,
@@ -48,60 +49,119 @@ export function measureRestZeroCount(chDur: Fraction, measureDur: Fraction): num
 }
 
 /** 一个小节的简谱叠层。`grp` 是这个小节在五线谱层里的组（原点在谱表顶线、小节左缘）。 */
+export const JIANPU_DIVISI_ROW = "jianpu-divisi-row";
+export const JIANPU_HEADER = "jianpu-top-header";
+
 export function drawJianpuOverlay(grp: Group, sys: Sys, st: SysStaff, m: MeasureLayout): void {
   const scr = sys.score;
   const eng = scr.options;
   const ps = st.partStaff;
   const md = ps.part.measures[m.index];
   if (!md) return;
-  const jpOffY = st.minY - eng.mixStaffDist - eng.mixStaffHeight;
+  const isPureJp = ps.getNotation(m.offset) === Notation.JianPu;
+  const jpOffY = isPureJp ? 0 : st.minY - eng.mixStaffDist - eng.mixStaffHeight;
   const grpJp = translated(0, jpOffY);
   grpJp.classes.add(JIANPU_ROW);
   grpJp.data = st.partStaff.order;
   grp.add(grpJp);
 
-  // Jianpu key at the start of the score and at key changes.
-  const showKey = eng.showKeyChangeJp && (m.index === 0 || ps.keyChange(m.offset)) && m.keyPos !== null;
-  const fixedKey = showKey && eng.solfegeMode === "fixed";
-  const inlineKey = showKey && Boolean(eng.jianpuPadParts?.has(scr.parts.indexOf(ps.part)));
-  if (inlineKey && fixedKey) {
-    const { label, font } = fixedJianpuKey(eng, ps.getKey(m.offset));
-    const header = textAt(label, font, -font.charBound(label).left, eng.mixFont.size);
-    header.classes.add(JIANPU_KEY);
-    grpJp.add(header);
-  } else if (inlineKey) {
-    const key = movableJianpuKey(eng, ps.getKey(m.offset), m.index !== 0);
-    const header = new Group();
-    for (const item of key.items) header.add(item);
-    header.x = -inkBounds(header).left;
-    header.y = eng.mixFont.size;
-    header.classes.add(JIANPU_KEY);
-    grpJp.add(header);
-  } else if (showKey && !fixedKey) {
-    drawJpKey(eng, grp, m, ps, st);
-  }
+  const firstVisibleSt = sys.staves.find((s) => s.staffVisible);
+  const isTopStaff = firstVisibleSt === st;
 
-  // jp 拍号：曲首及任何拍号变更处（对齐 render.cpp drawSysStaff mixed 分支，
-  // 条件统一为 timeChange——layoutAttr 仅在变更时分配 timePos）。
-  if (ps.timeChange(m.offset) && m.timePos !== null) {
-    const time = jianpuTimeSignature(eng, ps.getTime(m.offset), m.timePos);
-    if (inlineKey) time.classes.add(JIANPU_TIME);
-    grpJp.add(time);
-  }
-  // 系统末尾的预告拍号（下一系统起始的新拍号）——与主谱 trailing 一致，
-  // 对齐 render.cpp:2361-2363 的 if(mixed) drawTime(...Mixed...)。
-  if (
-    m === sys.measures[sys.measures.length - 1] &&
-    sys.timeChangeWidth > 0 &&
-    m.index + 1 < scr.measures.length
-  ) {
-    const next = scr.measures[m.index + 1];
-    grpJp.add(jianpuTimeSignature(eng, ps.getTime(next.offset), m.width - sys.timeChangeWidth));
+  if (isPureJp) {
+    // Pure choral jianpu: print 1=X and time signature ONCE above bar 1 on top vocal staff (matching standard choral jianpu PDFs).
+    const showTopHeader = m.index === 0 && isTopStaff && eng.showKeyChangeJp;
+    const showMidKey = m.index > 0 && isTopStaff && eng.showKeyChangeJp && ps.keyChange(m.offset);
+    const showMidTime = m.index > 0 && isTopStaff && ps.timeChange(m.offset);
+    if (showTopHeader) {
+      const hdr = new Group();
+      hdr.classes.add(JIANPU_HEADER);
+      const hy = -eng.mixFont.size * 1.95;
+      let keyRight = 0;
+      if (eng.solfegeMode === "fixed") {
+        const { label, font } = fixedJianpuKey(eng, ps.getKey(m.offset));
+        const keyItem = textAt(label, font, -font.charBound(label).left, hy);
+        keyItem.classes.add(JIANPU_KEY);
+        hdr.add(keyItem);
+        keyRight = inkBounds(keyItem).right;
+      } else {
+        const key = movableJianpuKey(eng, ps.getKey(m.offset), false);
+        const keyGrp = new Group();
+        for (const item of key.items) keyGrp.add(item);
+        keyGrp.x = -inkBounds(keyGrp).left;
+        keyGrp.y = hy;
+        keyGrp.classes.add(JIANPU_KEY);
+        hdr.add(keyGrp);
+        keyRight = inkBounds(keyGrp).right;
+      }
+      const time = jianpuTimeSignature(eng, ps.getTime(m.offset), keyRight + 8);
+      time.y = hy - eng.mixFont.size * 0.85;
+      time.classes.add(JIANPU_TIME);
+      hdr.add(time);
+      grpJp.add(hdr);
+    } else {
+      if (showMidKey) {
+        const keyX = Math.max(2, (m.keyPos ?? 2));
+        if (eng.solfegeMode === "fixed") {
+          const { label, font } = fixedJianpuKey(eng, ps.getKey(m.offset));
+          const header = textAt(label, font, keyX, -eng.mixFont.size * 0.9);
+          header.classes.add(JIANPU_KEY);
+          grpJp.add(header);
+        } else {
+          const key = movableJianpuKey(eng, ps.getKey(m.offset), true);
+          const header = new Group();
+          for (const item of key.items) header.add(item);
+          header.x = keyX - inkBounds(header).left;
+          header.y = -eng.mixFont.size * 0.9;
+          header.classes.add(JIANPU_KEY);
+          grpJp.add(header);
+        }
+      }
+      if (showMidTime && m.timePos !== null) {
+        const time = jianpuTimeSignature(eng, ps.getTime(m.offset), m.timePos);
+        time.classes.add(JIANPU_TIME);
+        grpJp.add(time);
+      }
+    }
+  } else {
+    const showKey = eng.showKeyChangeJp && (m.index === 0 || ps.keyChange(m.offset)) && m.keyPos !== null;
+    const fixedKey = showKey && eng.solfegeMode === "fixed";
+    const inlineKey = showKey && Boolean(eng.jianpuPadParts?.has(scr.parts.indexOf(ps.part)));
+    if (inlineKey && fixedKey) {
+      const { label, font } = fixedJianpuKey(eng, ps.getKey(m.offset));
+      const header = textAt(label, font, -font.charBound(label).left, eng.mixFont.size);
+      header.classes.add(JIANPU_KEY);
+      grpJp.add(header);
+    } else if (inlineKey) {
+      const key = movableJianpuKey(eng, ps.getKey(m.offset), m.index !== 0);
+      const header = new Group();
+      for (const item of key.items) header.add(item);
+      header.x = -inkBounds(header).left;
+      header.y = eng.mixFont.size;
+      header.classes.add(JIANPU_KEY);
+      grpJp.add(header);
+    } else if (showKey && !fixedKey) {
+      drawJpKey(eng, grp, m, ps, st);
+    }
+
+    if (ps.timeChange(m.offset) && m.timePos !== null) {
+      const time = jianpuTimeSignature(eng, ps.getTime(m.offset), m.timePos);
+      if (inlineKey) time.classes.add(JIANPU_TIME);
+      grpJp.add(time);
+    }
+    if (
+      m === sys.measures[sys.measures.length - 1] &&
+      sys.timeChangeWidth > 0 &&
+      m.index + 1 < scr.measures.length
+    ) {
+      const next = scr.measures[m.index + 1];
+      grpJp.add(jianpuTimeSignature(eng, ps.getTime(next.offset), m.width - sys.timeChangeWidth));
+    }
   }
 
   for (const ch of md.chords) {
     for (const n of ch.notes) {
-      const col = chordGroup(ch.src.id); // 带身份标签：播放线、点选按它认（`prims.ts::chordGroup`）
+      const col = chordGroup(ch.src.id);
       col.classes.add(JIANPU_COLUMN);
       col.data = n;
       const alt = accidentalOf(ch, n, ps.subIndex);
@@ -111,10 +171,17 @@ export function drawJianpuOverlay(grp: Group, sys: Sys, st: SysStaff, m: Measure
     }
   }
   drawJpBeams(eng, grpJp, md);
-  drawDivisiJianpu(eng, grpJp, md, ps.subIndex);
-  if (fixedKey && !inlineKey) {
-    const fixedKeyY = Math.min(inkBounds(grpJp).top, -st.harmonyY);
-    drawJpKey(eng, grp, m, ps, st, fixedKeyY);
+  const divY = drawDivisiJianpu(eng, grpJp, md, ps.subIndex, isPureJp);
+  if (divY !== null) st.jpDivisiY = Math.max(st.jpDivisiY ?? 0, divY);
+
+  if (!isPureJp) {
+    const showKey = eng.showKeyChangeJp && (m.index === 0 || ps.keyChange(m.offset)) && m.keyPos !== null;
+    const fixedKey = showKey && eng.solfegeMode === "fixed";
+    const inlineKey = showKey && Boolean(eng.jianpuPadParts?.has(scr.parts.indexOf(ps.part)));
+    if (fixedKey && !inlineKey) {
+      const fixedKeyY = Math.min(inkBounds(grpJp).top, -st.harmonyY);
+      drawJpKey(eng, grp, m, ps, st, fixedKeyY);
+    }
   }
 }
 
@@ -244,47 +311,93 @@ export function jianpuColumnReach(eng: MixedOptions, n: NoteLayout, allowSeconda
   return inkBounds(col);
 }
 
-const DIVISI_COLOR = 0xff6e4836;
-const DIVISI_SCALE = 0.85;
+const DIVISI_COLOR = BLACK;
 
-/** Draw secondary voice (divisi) jianpu line directly underneath primary jianpu row when multiple voices exist on the same staff. */
-function drawDivisiJianpu(eng: MixedOptions, grpJp: Group, md: PartMeasureLayout, subStaff: number): void {
-  const secEntries: { ch: ChordLayout; n: NoteLayout }[] = [];
+/** Draw secondary voice (divisi) jianpu line directly underneath primary jianpu row in crisp black choral jianpu style. */
+function drawDivisiJianpu(eng: MixedOptions, grpJp: Group, md: PartMeasureLayout, subStaff: number, isPureJp = false): number | null {
+  const secVoiceOffsets = new Set<string>();
+  let hasPitchedSec = false;
   for (const ch of md.chords) {
     if (ch.cue || ch.slash || ch.grace) continue;
     if (ch.notes.some((n) => n.staff === subStaff && n.jpMelody)) continue;
-    const candidates = ch.notes.filter((n) => n.staff === subStaff && !n.jpMelody && n.visible && n.x >= 0 && n.src?.pitch);
-    if (!candidates.length) continue;
-    const chosen = ch.src.voice > 1 ? candidates[0]! : candidates[candidates.length - 1]!;
-    secEntries.push({ ch, n: chosen });
+    if (ch.notes.some((n) => n.staff === subStaff && n.visible && n.x >= 0 && n.src?.pitch)) {
+      hasPitchedSec = true;
+      secVoiceOffsets.add(ch.offset.toString());
+    }
   }
-  if (!secEntries.length) return;
 
-  const hasHighDot = secEntries.some(({ n }) => n.octaveJp() > 0);
-  const bounds = inkBounds(grpJp);
-  const pad = hasHighDot ? 7 : 4;
-  const yOff = Math.max(eng.mixFont.size * 1.55, (bounds.isEmpty ? eng.mixFont.size * 1.45 : bounds.bottom) + pad);
+  const secEntries: { ch: ChordLayout; n: NoteLayout }[] = [];
+  for (const ch of md.chords) {
+    if (ch.cue || ch.slash || ch.grace) continue;
+    const hasMelody = ch.notes.some((n) => n.staff === subStaff && n.jpMelody);
+    if (!hasMelody) {
+      if (ch.rest) {
+        if (!hasPitchedSec) continue;
+        const rn = ch.notes.find((n) => n.staff === subStaff && n.visible && n.x >= 0);
+        if (rn) secEntries.push({ ch, n: rn });
+        continue;
+      }
+      const candidates = ch.notes.filter((n) => n.staff === subStaff && !n.jpMelody && n.visible && n.x >= 0 && n.src?.pitch);
+      if (!candidates.length) continue;
+      const chosen = ch.src.voice > 1 ? candidates[0]! : candidates[candidates.length - 1]!;
+      secEntries.push({ ch, n: chosen });
+    } else if (!ch.rest && !secVoiceOffsets.has(ch.offset.toString())) {
+      // Multi-note chord in Voice 1 (chord-style divisi without separate Voice 2)
+      const lower = ch.notes.filter((n) => n.staff === subStaff && !n.jpMelody && n.visible && n.x >= 0 && n.src?.pitch);
+      if (lower.length) secEntries.push({ ch, n: lower[0]! });
+    }
+  }
+  if (!secEntries.length) return null;
+
+  const scale = isPureJp ? 0.96 : 0.92;
+  const font = eng.mixFont.scaled(scale);
+  const baseSt = mainRow(eng).st;
+  const st = { ...baseSt, dotRadius: baseSt.dotRadius * scale, beamWidth: baseSt.beamWidth * scale, gap: baseSt.gap * scale };
+  const rowY = eng.mixFont.size * scale;
+
+  let v1Bottom = eng.mixFont.size * 1.15;
+  for (const child of grpJp.children) {
+    if (child.classes.has(JIANPU_KEY) || child.classes.has(JIANPU_TIME) || child.classes.has(JIANPU_HEADER)) continue;
+    const b = inkBounds(child);
+    if (!b.isEmpty) v1Bottom = Math.max(v1Bottom, b.bottom);
+  }
+  const maxHighDots = Math.max(0, ...secEntries.map(({ ch, n }) => (ch.rest ? 0 : Math.max(0, n.octaveJp()))));
+  const digitTop = font.charBound("5").top + rowY;
+  const highDotTop = maxHighDots > 0 ? highDotY(digitTop, maxHighDots - 1, st) - st.dotRadius : digitTop;
+  const hasSecArc = secEntries.some(({ n }) => Boolean(n.src?.tie?.start || n.src?.tie?.stop))
+    || md.part.slurs.some((sl) => {
+      const sc = sl.startChord();
+      const ec = sl.endChord();
+      return (sc?.measure === md && sc.src.voice > 1) || (ec?.measure === md && ec.src.voice > 1);
+    });
+  const gap = (isPureJp ? 5.5 : 4.2) + (hasSecArc ? 8 : 0);
+  const yOff = Math.max(eng.mixFont.size * 1.32, v1Bottom + gap - highDotTop);
+
   const divGrp = translated(0, yOff);
-  divGrp.classes.add("jianpu-divisi-row");
-  const font = eng.mixFont.scaled(DIVISI_SCALE);
-  const st = { ...mainRow(eng).st, dotRadius: mainRow(eng).st.dotRadius * DIVISI_SCALE, beamWidth: mainRow(eng).st.beamWidth * DIVISI_SCALE };
-  const rowY = eng.mixFont.size * DIVISI_SCALE;
+  divGrp.classes.add(JIANPU_DIVISI_ROW);
 
   const sorted = [...secEntries].sort((a, b) => a.ch.offset.compareTo(b.ch.offset));
   const colEnds: { ch: ChordLayout; n: NoteLayout; lx: number; rx: number; bottom: number }[] = [];
 
   for (const { ch, n } of sorted) {
-    const str = String(n.number());
+    const col = chordGroup(ch.src.id);
+    col.classes.add(JIANPU_COLUMN);
+    col.data = n;
+
+    const str = ch.rest ? "0" : String(n.number());
     const nw = font.measureText(str);
-    const x = n.cx(eng.meta) - nw / 2;
+    const x = ch.rest
+      ? (ch.measureRest ? (md.measureInfo.dataPos + md.measureInfo.dataEnd) / 2 - nw / 2 : n.cx(eng.meta) - nw / 2)
+      : n.cx(eng.meta) - nw / 2;
     const digit = textItem(str, font, DIVISI_COLOR, x, rowY);
-    divGrp.add(digit);
+    digit.classes.add(JIANPU_DIGIT);
+    col.add(digit);
 
     const alt = !ch.rest ? n.jpAccidental() : null;
     if (alt !== null) {
       const dbox = { font, text: str, x, y: rowY, scale: 1 };
-      divGrp.add(new AccidentalGlyph(alt, dbox, {
-        music: eng.musicFont, color: DIVISI_COLOR, meta: eng.meta, kind: eng.accidentalStyle, scale: eng.accidentalScale * DIVISI_SCALE,
+      col.add(new AccidentalGlyph(alt, dbox, {
+        music: eng.musicFont, color: DIVISI_COLOR, meta: eng.meta, kind: eng.accidentalStyle, scale: eng.accidentalScale * scale,
       }).item);
     }
 
@@ -294,7 +407,7 @@ function drawDivisiJianpu(eng: MixedOptions, grpJp: Group, md: PartMeasureLayout
       const cx0 = (db.left + db.right) / 2;
       for (let i = 0; i < Math.abs(oct); i++) {
         const cy0 = oct > 0 ? highDotY(db.top, i, st) : lowDotY(db.bottom, ch.jpBeamCount(), i, st);
-        divGrp.add(jpDot(cx0, cy0, st.dotRadius, DIVISI_COLOR));
+        col.add(jpDot(cx0, cy0, st.dotRadius, DIVISI_COLOR));
       }
     }
     if (ch.noteType.compareTo(new Fraction(1)) > 0) {
@@ -303,15 +416,16 @@ function drawDivisiJianpu(eng: MixedOptions, grpJp: Group, md: PartMeasureLayout
       const dx = cnt > 0 ? (endPos - x) / cnt : 0;
       const midY = (db.top + db.bottom) / 2;
       for (let c = 1; c < cnt; c++) {
-        if (ch.rest) divGrp.add(textItem("0", font, DIVISI_COLOR, x + dx * c, rowY));
-        else divGrp.add(sustainDash(x + dx * c + nw / 2, midY, { font, color: DIVISI_COLOR }));
+        if (ch.rest) col.add(textItem("0", font, DIVISI_COLOR, x + dx * c, rowY));
+        else col.add(sustainDash(x + dx * c + nw / 2, midY, { font, color: DIVISI_COLOR }));
       }
     } else if (!ch.rest) {
       for (let d = 0; d < ch.dot; d++) {
         const pt = augDotCenter(db, d, st.dotRadius, st.gap);
-        divGrp.add(jpDot(pt.cx, pt.cy, st.dotRadius, DIVISI_COLOR));
+        col.add(jpDot(pt.cx, pt.cy, st.dotRadius, DIVISI_COLOR));
       }
     }
+    divGrp.add(col);
     colEnds.push({ ch, n, lx: x, rx: x + nw, bottom: db.bottom });
   }
 
@@ -339,6 +453,7 @@ function drawDivisiJianpu(eng: MixedOptions, grpJp: Group, md: PartMeasureLayout
     }
   }
   grpJp.add(divGrp);
+  return yOff;
 }
 
 const textAt = (text: string, font: Font, x: number, y: number): TextFrame => textItem(text, font, BLACK, x, y);

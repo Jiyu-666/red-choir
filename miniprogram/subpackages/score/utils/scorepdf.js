@@ -352,7 +352,7 @@ async function exportScorePdf(sourceOrDoc, options) {
     getPdfLibSync() ? Promise.resolve(getPdfLibSync()) : loadPdfLib(),
   ]);
 
-  const view = opts.view === 'staff' ? 'staff' : 'mixed';
+  const view = opts.view === 'staff' ? 'staff' : opts.view === 'jianpu' ? 'jianpu' : 'mixed';
   const widthPt = Number.isFinite(opts.widthPt) ? opts.widthPt : 595.28;
   const heightPt = Number.isFinite(opts.heightPt) ? opts.heightPt : 841.89;
   const layoutResult = layoutFullScoreWithCore(core, sourceOrDoc, {

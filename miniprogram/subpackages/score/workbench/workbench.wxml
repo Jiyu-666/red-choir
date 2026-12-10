@@ -13,7 +13,7 @@
         </button>
         <button class="bar-button bar-drawer {{drawerOpen ? 'bar-drawer-active' : ''}}" bindtap="handleDrawerToggle">{{drawerOpen ? workbench.closeDrawer : workbench.openDrawer}}</button>
     </view>
-    <view class="canvas-layer" wx:if="{{mode === 'view' && !fallback && view !== 'jianpu'}}" style="height: {{viewportHeight}}px;">
+    <view class="canvas-layer" wx:if="{{mode === 'view' && !fallback}}" style="height: {{viewportHeight}}px;">
         <scroll-view
             class="score-scroll"
             scroll-y="{{pageMode === 'scroll'}}"
@@ -57,7 +57,7 @@
         </view>
     </view>
 
-    <view class="mixed-score" wx:if="{{mode === 'practice' && measureCount && view !== 'jianpu' && !mixedFallback && !canvasFallback}}"
+    <view class="mixed-score" wx:if="{{mode === 'practice' && measureCount && !mixedFallback && !canvasFallback}}"
         style="height: {{mixedViewportHeight}}px;">
         <view class="mixed-score-surface">
             <scroll-view class="mixed-scroll" scroll-y="true" scroll-top="{{mixedScrollTopPx}}"
@@ -71,7 +71,7 @@
         <button wx:if="{{tappedNoteHint}}" class="mixed-note-hint" bindtap="clearTappedNoteHint"
             aria-label="{{branding.practice.dismissNoteHint}}">{{tappedNoteHint}} ×</button>
     </view>
-    <scroll-view class="fallback-scroll" scroll-y="true" wx:if="{{mode === 'view' && (fallback || view === 'jianpu')}}" scroll-into-view="{{fallbackMeasureId}}" style="height: {{viewportHeight}}px;">
+    <scroll-view class="fallback-scroll" scroll-y="true" wx:if="{{mode === 'view' && fallback}}" scroll-into-view="{{fallbackMeasureId}}" style="height: {{viewportHeight}}px;">
         <view wx:if="{{hasPiano && showPiano}}">{{ui.fallbackPiano}}</view>
         <view id="{{sys.anchor}}" class="fallback-system" wx:for="{{fallbackSystems}}" wx:key="index" wx:for-item="sys">
             <view class="fallback-sysno">{{ui.fallbackRowPrefix}}{{sys.index}}{{ui.fallbackRowSuffix}}</view>
@@ -90,7 +90,7 @@
         <view class="fallback-empty" wx:if="{{!fallbackSystems.length}}">{{branding.scorePage.empty}}</view>
     </scroll-view>
 
-    <block wx:if="{{mode === 'practice' && (view === 'jianpu' || mixedFallback || canvasFallback)}}">
+    <block wx:if="{{mode === 'practice' && (mixedFallback || canvasFallback)}}">
         <view class="mixed-fallback" wx:if="{{scoreViewMode === 'mixed' && mixedFallback}}">{{branding.practice.mixedUnavailable}}</view>
         <scroll-view
             wx:if="{{scoreRows.length}}"
@@ -212,12 +212,8 @@
                                 <button class="seg-btn {{solfegeMode === 'movable' ? 'seg-active' : ''}}" data-mode="movable" bindtap="handleSolfegeChange">{{ui.movableDo}}</button>
                                 <button class="seg-btn {{solfegeMode === 'fixed' ? 'seg-active' : ''}}" data-mode="fixed" bindtap="handleSolfegeChange">{{ui.fixedDo}}</button>
                             </view>
-                            <view class="solfege-switch" wx:if="{{choirReady && currentRoleHasDivisi}}">
-                                <button class="seg-btn {{subVoice !== 2 ? 'seg-active' : ''}}" data-voice="1" bindtap="handleSubVoiceChange" disabled="{{settingsLocked}}">{{ui.subVoice1}}</button>
-                                <button class="seg-btn {{subVoice === 2 ? 'seg-active' : ''}}" data-voice="2" bindtap="handleSubVoiceChange" disabled="{{settingsLocked}}">{{ui.subVoice2}}</button>
-                            </view>
                             <button class="seg-btn {{displayScope === 'single' ? 'seg-active' : ''}}" wx:if="{{choirReady}}" bindtap="handleDisplayScopeToggle">{{displayScope === 'single' ? ui.singlePart : ui.allParts}}</button>
-                            <button class="seg-btn" wx:if="{{hasPiano}}" bindtap="handlePianoToggle">{{showPiano ? ui.pianoShown : ui.pianoHidden}}</button>
+                            <button class="seg-btn" wx:if="{{hasPiano && view !== 'jianpu'}}" bindtap="handlePianoToggle">{{showPiano ? ui.pianoShown : ui.pianoHidden}}</button>
                         </view>
                     </block>
                 </view>
@@ -242,7 +238,7 @@
                         <button wx:if="{{previewing && !autoFollow}}" class="score-browse-action"
                             bindtap="handleJumpToPlaying">{{ui.backToPlayingPrefix}}{{playingMeasureNumber || startMeasureNumber}}{{ui.backToPlayingSuffix}}</button>
                     </view>
-                    <view class="score-browse-bar" wx:if="{{mode === 'practice' && measureCount && view !== 'jianpu' && !mixedFallback && mixedMaxScrollTop > 0}}">
+                    <view class="score-browse-bar" wx:if="{{mode === 'practice' && measureCount && !mixedFallback && mixedMaxScrollTop > 0}}">
                         <text>{{branding.practice.browseMeasurePrefix}}{{mixedBrowseMeasure}}/{{measureCount}}{{branding.practice.browseMeasureSuffix}}</text>
                         <slider class="score-browse-slider" min="0" max="{{mixedMaxScrollTop}}" value="{{mixedSliderTop}}"
                             block-size="18" activeColor="#c0392b" backgroundColor="#ead7cb"

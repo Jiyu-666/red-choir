@@ -11,7 +11,7 @@ import { Font } from "../pagetree/font";
 import { Group, TextFrame } from "../pagetree/pageitem";
 import { harmonyBand, LCR, SKYLINE_BIN, StaffLayout, Notation, ScoreCredit, Sys, type MeasureText, type PartLayout, type TextBlock } from "./model";
 import { inkBounds } from "./ink";
-import { drawJianpuOverlay } from "./jianpuoverlay";
+import { drawJianpuOverlay, JIANPU_HEADER } from "./jianpuoverlay";
 import { autoStaffDistances } from "./layoutpass";
 import { drawSystem, drawSysStaff, drawLineObjs, drawChoirLabel, endingPlace, harmonyWidthOf } from "./render";
 
@@ -722,8 +722,9 @@ export interface StaffPages {
 }
 
 /** 一份已读入的 `StaffLayout` 排成页（`showJianpuLayer` = 混排叠简谱层）。长图会改写 `score.defaults.pageHeight`。 */
-export function layoutStaffPages(score: StaffLayout, showJianpuLayer: boolean, jianpuPart: number | readonly number[] = 0, groupGap = 12, snippet = false): StaffPages {
-  if (showJianpuLayer && typeof jianpuPart !== "number") formatChoirScore(score, jianpuPart, groupGap);
+export function layoutStaffPages(score: StaffLayout, showJianpuLayer: boolean, jianpuPart: number | readonly number[] = 0, groupGap = 12, snippet = false, pureJianpu = false): StaffPages {
+  if (pureJianpu) formatChoirScore(score, typeof jianpuPart === "number" ? [jianpuPart] : jianpuPart, groupGap, true);
+  else if (showJianpuLayer && typeof jianpuPart !== "number") formatChoirScore(score, jianpuPart, groupGap, false);
   else if (showJianpuLayer) formatMixedScore(score, jianpuPart as number);
   else placeAboveStaff(score, false);
 
@@ -794,9 +795,101 @@ export function layoutStaffPages(score: StaffLayout, showJianpuLayer: boolean, j
 }
 
 /** Multi-part layout is opt-in. Existing book and single-layer geometry stays intact. */
-export function formatChoirScore(score: StaffLayout, parts: readonly number[], groupGap: number): void {
+export function formatChoirScore(score: StaffLayout, parts: readonly number[], groupGap: number, pureJianpu = false): void {
   const chosen = new Set(parts);
   const measureByStaff = score.options.jianpuPadParts !== undefined;
+  if (pureJianpu) {
+    const eng = score.options;
+    for (const [i, part] of score.parts.entries()) {
+      if (chosen.has(i) && part.staves[0]) part.staves[0].notation.set(new Fraction(0), Notation.JianPu);
+    }
+    for (const sys of score.systems) {
+      for (const st of sys.staves) {
+        if (!st.staffVisible) continue;
+        const part = st.part();
+        const sub = st.subIndex();
+        st.minY = 0;
+        st.harmonyY = 0;
+        st.jpDivisiY = undefined;
+
+        // 1. Measure pure jianpu numeral + divisi band across this system (excluding top 1=X header)
+        let numTop = Infinity;
+        let numBot = -Infinity;
+        for (const m of sys.measures) {
+          const ov = new Group();
+          drawJianpuOverlay(ov, sys, st, m);
+          for (const row of ov.children) {
+            for (const ch of row.children) {
+              if (ch.classes.has(JIANPU_HEADER)) continue;
+              const b = inkBounds(ch);
+              if (!b.isEmpty) {
+                numTop = Math.min(numTop, b.top);
+                numBot = Math.max(numBot, b.bottom);
+              }
+            }
+          }
+        }
+        if (!Number.isFinite(numTop)) numTop = 0;
+        if (!Number.isFinite(numBot)) numBot = eng.mixFont.size * 1.1;
+        st.jpBarTop = Math.min(0, numTop - 2);
+        st.jpBarBot = Math.max(eng.mixFont.size * 1.15, numBot + 2);
+
+        // 2. Align all below-row lyrics uniformly underneath the lowest jianpu/divisi ink
+        const sysLyrics = sys.measures.flatMap((m) => (part.measures[m.index]?.lyrics ?? []).filter((l) => l.staff === sub && !l.empty && !l.above));
+        if (sysLyrics.length) {
+          const verseNums = [...new Set(sysLyrics.map((l) => l.num))].sort((a, b) => Number(a) - Number(b));
+          const verseIdx = new Map(verseNums.map((v, idx) => [v, idx]));
+          const lyrFont = sysLyrics[0]!.font;
+          const ascent = Math.max(lyrFont.metrics.ascent, lyrFont.size * 0.8);
+          const rowStep = lyrFont.size * 1.35;
+          const base = st.jpBarBot + 7 + ascent;
+          for (const lrc of sysLyrics) {
+            lrc.y = -(base + (verseIdx.get(lrc.num) ?? 0) * rowStep);
+          }
+        }
+
+        // 3. Place dynamics / tempo textBlocks cleanly above the numeral band & slurs
+        const linesProbe = new Group();
+        linesProbe.y = -sys.yposPart(part, sub);
+        drawLineObjs(linesProbe, sys, part, sub);
+        const lineTop = inkBounds(linesProbe).top;
+        const dirBase = Math.min(st.jpBarTop, Number.isFinite(lineTop) ? lineTop : st.jpBarTop) - 6;
+        for (const m of sys.measures) {
+          const md = part.measures[m.index];
+          if (!md) continue;
+          for (const tb of md.textBlocks) {
+            if (tb.staff !== sub) continue;
+            tb.y = -dirBase;
+            tb.autoY = true;
+          }
+        }
+
+        // 4. Measure full ink (numerals + divisi + lyrics + dynamics + slurs + left label)
+        const ink = new Group();
+        drawSysStaff(ink, sys, st, 0);
+        const lines = new Group();
+        ink.add(lines);
+        lines.y = -sys.yposPart(part, sub);
+        drawLineObjs(lines, sys, part, sub);
+        st.choirLabelY = 0;
+        drawChoirLabel(ink, sys, st, 0);
+        const full = inkBounds(ink);
+        const isFirstVis = sys.staves.find((sv) => sv.staffVisible) === st;
+        const boxPad = isFirstVis && sys.measures[0] && sys.measures[0].index > 0 && !eng.hideBarNumber ? 30 : 0;
+        st.choirInk = [-full.top + boxPad, -full.bottom];
+      }
+      let previous: typeof sys.staves[number] | undefined;
+      for (const st of sys.staves) {
+        if (!st.staffVisible) continue;
+        if (previous) {
+          const [, bottom] = previous.getYBound(sys), [top] = st.getYBound(sys);
+          st.distance = Math.max(0, -bottom - previous.height() + top + groupGap);
+        } else st.distance = 0;
+        previous = st;
+      }
+    }
+    return;
+  }
   for (const [i, part] of score.parts.entries()) {
     if (chosen.has(i) && part.staves[0]) part.staves[0].notation.set(new Fraction(0), Notation.Mixed);
     if (measureByStaff && chosen.has(i)) part.calcMixedStaffY();

@@ -17,7 +17,7 @@ import {
 import { MixedOptions, DEFAULT_SCALING, StaffLayout, Sys, Notation, LCR, type NoteLayout } from "../../mixed/model";
 import { STAFF_SYSTEM } from "../../mixed/prims";
 import { inkBounds } from "../../mixed/ink";
-import { JIANPU_COLUMN, JIANPU_DIGIT, JIANPU_KEY, JIANPU_ROW, JIANPU_TIME } from "../../mixed/jianpuoverlay";
+import { JIANPU_COLUMN, JIANPU_DIGIT, JIANPU_DIVISI_ROW, JIANPU_KEY, JIANPU_ROW, JIANPU_TIME } from "../../mixed/jianpuoverlay";
 import { staffNoteheadPosition } from "../../mixed/render";
 import { musicInk } from "../../engrave/prims";
 import { applyStaffStyle } from "../../style/staff";
@@ -327,7 +327,7 @@ export function checkPageOverlaps(placed: StaffPages["placed"], minGap = -1e-3):
 
 export interface LayoutChoirParams {
   doc: ScoreDoc;
-  view?: "staff" | "mixed";
+  view?: "staff" | "mixed" | "jianpu";
   widthPt?: number;
   heightPt?: number | null;
   marginsPt?: readonly number[];
@@ -359,7 +359,7 @@ export interface LaidOutPage {
 
 export interface LayoutChoirResult {
   readonly title: string;
-  readonly view: "staff" | "mixed";
+  readonly view: "staff" | "mixed" | "jianpu";
   readonly scaling: number;
   readonly widthPt: number;
   readonly heightPt: number;
@@ -555,11 +555,22 @@ function pageNoteTargets(
   }
   for (const page of pages) {
     for (const system of page.root.children.filter((it) => it.classes.has(STAFF_SYSTEM))) {
-      for (const columns of jianpuRows(system).values()) {
-        for (const col of columns) {
-          const digit = col.children.find((it) => it.classes.has(JIANPU_DIGIT));
-          if (!digit) continue;
-          digits.set(col.data as NoteLayout, systemBox(inkBounds(digit), col, system));
+      for (const measure of system.children) {
+        for (const row of measure.children) {
+          if (!row.classes.has(JIANPU_ROW) || row.classes.has(INVISIBLE)) continue;
+          const collectCol = (col: PageItem) => {
+            if (!col.classes.has(JIANPU_COLUMN) || col.classes.has(INVISIBLE)) return;
+            const digit = col.children.find((it) => it.classes.has(JIANPU_DIGIT));
+            if (!digit || !col.data) return;
+            digits.set(col.data as NoteLayout, systemBox(inkBounds(digit), col, system));
+          };
+          for (const child of row.children) {
+            if (child.classes.has(JIANPU_DIVISI_ROW)) {
+              for (const sub of child.children) collectCol(sub);
+            } else {
+              collectCol(child);
+            }
+          }
         }
       }
     }
@@ -585,19 +596,27 @@ function pageNoteTargets(
           for (const n of ch.notes) {
             const pitch = n.src?.pitch;
             if (!pitch || n.staff !== staffIndex || !n.visible) continue;
-            const pos = staffNoteheadPosition(eng, n, code);
-            if (pos.x < 0) continue;
-            const ink = musicInk(code, eng.musicFont.makeWithSize(eng.musicFont.size * pos.scale), eng.meta);
-            const x = x0 + (m.xpos() + pos.x + ink.left) * systemScale;
-            const y = top + (staffY + n.cy() + ink.top) * systemScale;
             const jp = digits.get(n);
+            let xPt: number, yPt: number, wPt: number, hPt: number;
+            if (eng.pureJianpu) {
+              if (!jp) continue;
+              xPt = jp.left * scale; yPt = jp.top * scale;
+              wPt = jp.width * scale; hPt = jp.height * scale;
+            } else {
+              const pos = staffNoteheadPosition(eng, n, code);
+              if (pos.x < 0) continue;
+              const ink = musicInk(code, eng.musicFont.makeWithSize(eng.musicFont.size * pos.scale), eng.meta);
+              const x = x0 + (m.xpos() + pos.x + ink.left) * systemScale;
+              const y = top + (staffY + n.cy() + ink.top) * systemScale;
+              xPt = x * scale; yPt = y * scale;
+              wPt = ink.width * scale * systemScale; hPt = ink.height * scale * systemScale;
+            }
             const attrs = attrsByChord.get(ch.src)!;
             const tone = describeNoteSolfege(pitch, attrs.key, attrs.octaveChange);
             const transpose = attrs.transpose;
             targets[page]!.push({
               pageNo: pages[page]!.pageNo,
-              xPt: x * scale, yPt: y * scale,
-              wPt: ink.width * scale * systemScale, hPt: ink.height * scale * systemScale,
+              xPt, yPt, wPt, hPt,
               ...(jp && {
                 jpXPt: jp.left * scale, jpYPt: jp.top * scale,
                 jpWPt: jp.width * scale, jpHPt: jp.height * scale,
@@ -729,7 +748,8 @@ function clampHeaderFrames(rawPages: readonly Group[], pageWidthTenths: number):
 
 export function layoutChoirPages(params: LayoutChoirParams): LayoutChoirResult {
   const meta = ensureWechatEnv(params.measureCtx);
-  const view: "staff" | "mixed" = params.view === "staff" ? "staff" : "mixed";
+  const view: "staff" | "mixed" | "jianpu" = params.view === "staff" ? "staff" : params.view === "jianpu" ? "jianpu" : "mixed";
+  const pureJianpu = view === "jianpu";
 
   const solfegeMode = params.solfegeMode ?? "movable";
   const sourceParts = params.doc.songs[0]?.parts ?? [];
@@ -738,7 +758,7 @@ export function layoutChoirPages(params: LayoutChoirParams): LayoutChoirResult {
   const focus = params.focusPartIndices && new Set(params.focusPartIndices);
   const sourceIndices: number[] = [];
   sourceParts.forEach((part, i) => {
-    if ((focus && !focus.has(i)) || (params.showPiano === false && piano.has(part.id))) hidden.add(i);
+    if ((focus && !focus.has(i)) || ((params.showPiano === false || pureJianpu) && piano.has(part.id))) hidden.add(i);
     if (!hidden.has(i)) sourceIndices.push(i);
   });
   const filtered = withVisibleParts(params.doc, hidden);
@@ -763,7 +783,8 @@ export function layoutChoirPages(params: LayoutChoirParams): LayoutChoirResult {
   }
   const requested = typeof params.jianpuParts === "number" ? [params.jianpuParts] : params.jianpuParts;
   const jianpuParts = song.parts.flatMap((part, i) => piano.has(part.id) || (requested && !requested.includes(i)) ? [] : [i]);
-  if (view === "mixed" && params.dynamicJianpuSpacing !== false) options.jianpuPadParts = new Set(jianpuParts);
+  if ((view === "mixed" || pureJianpu) && params.dynamicJianpuSpacing !== false) options.jianpuPadParts = new Set(jianpuParts);
+  if (pureJianpu) options.pureJianpu = true;
 
   const widthPt = params.widthPt ?? 595.276;
   const heightPt = params.heightPt === undefined ? null : params.heightPt;
@@ -778,8 +799,11 @@ export function layoutChoirPages(params: LayoutChoirParams): LayoutChoirResult {
     const c = params.choirLayout;
     const scale = (c.staffMm * 72) / 25.4 / 40;
     options.staffSizeMm = c.staffMm;
-    options.mixStaffHeight = ((c.jianpuPt / scale) * 40) / options.jianpuFont.size;
+    const jpBoost = pureJianpu ? 1.24 : 1;
+    options.mixStaffHeight = (((c.jianpuPt * jpBoost) / scale) * 40) / options.jianpuFont.size;
     options.mixStaffDist = (c.layerGapMm * 40) / c.staffMm;
+  } else if (pureJianpu) {
+    options.mixStaffHeight = options.mixStaffHeight * 1.24;
   }
   if (params.staffSizeMm !== undefined && params.staffSizeMm !== null && params.staffSizeMm > 0) {
     options.staffSizeMm = params.staffSizeMm;
@@ -802,6 +826,7 @@ export function layoutChoirPages(params: LayoutChoirParams): LayoutChoirResult {
     jianpuParts,
     groupGap,
     params.snippet ?? false,
+    pureJianpu,
   );
 
   const d = score.defaults;

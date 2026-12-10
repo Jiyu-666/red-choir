@@ -175,3 +175,49 @@ test("select page flags stale local choir scores when cloud version or revision 
   );
   assert.equal(upToDate[0].needsSync, false);
 });
+
+test("bass F-clef vocal part shifts +1 octave in jianpu while piano left hand stays unshifted, and pure jianpu view lays out cleanly", () => {
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="4.0">
+  <part-list>
+    <score-part id="S"><part-name>S</part-name></score-part>
+    <score-part id="B"><part-name>B</part-name></score-part>
+    <score-part id="Pno"><part-name>P</part-name></score-part>
+  </part-list>
+  <part id="S"><measure number="1">
+    <attributes><divisions>1</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>
+    <note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type></note>
+  </measure></part>
+  <part id="B"><measure number="1">
+    <attributes><divisions>1</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>F</sign><line>4</line></clef></attributes>
+    <note><pitch><step>C</step><octave>4</octave></pitch><duration>2</duration><voice>1</voice><type>half</type></note>
+    <note><pitch><step>G</step><octave>2</octave></pitch><duration>2</duration><voice>1</voice><type>half</type></note>
+    <backup><duration>4</duration></backup>
+    <note><pitch><step>C</step><octave>3</octave></pitch><duration>4</duration><voice>2</voice><type>whole</type></note>
+  </measure></part>
+  <part id="Pno"><measure number="1">
+    <attributes><divisions>1</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes>
+    <note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>1</staff></note>
+    <backup><duration>4</duration></backup>
+    <note><pitch><step>C</step><octave>3</octave></pitch><duration>4</duration><voice>2</voice><type>whole</type><staff>2</staff></note>
+  </measure></part>
+</score-partwise>`;
+  const doc = loadScoreDoc(xml);
+  const bass = doc.songs[0].parts.find((pt) => pt.id === "B");
+  const bassNotes = bass.measures[0].elements.filter((e) => e.kind === "chord").flatMap((e) => e.notes);
+  assert.deepEqual(
+    bassNotes.map((n) => [n.pitch.step + n.pitch.octave, n.degree.number, n.degree.octaveShift]),
+    [["C4", 1, 1], ["G2", 5, -1], ["C3", 1, 0]],
+  );
+  const pno = doc.songs[0].parts.find((pt) => pt.id === "Pno");
+  const pnoLh = pno.measures[0].elements.find((e) => e.kind === "chord" && e.staff === 2).notes[0];
+  assert.equal(pnoLh.degree.octaveShift, -1, "multi-staff piano left hand stays unshifted");
+
+  const layoutCore = require("../../miniprogram/subpackages/score/layout.js");
+  const jp = layoutCore.layoutChoirPages({ doc, view: "jianpu", widthPt: 375, heightPt: null, solfegeMode: "movable" });
+  assert.equal(jp.view, "jianpu");
+  assert.equal(jp.overlaps.length, 0);
+  assert.equal(jp.jianpuOverlaps.length, 0);
+  assert.equal(jp.score.parts.length, 2, "pure jianpu hides grand-staff piano");
+  assert.ok(jp.noteHitTargets.flat().length >= 4, "pure jianpu emits tappable targets for both voices");
+});

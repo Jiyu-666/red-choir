@@ -253,10 +253,18 @@ export interface JianpuChordContext {
 export function* jianpuMeasures(part: Part, initialKey: Key): Generator<{ measure: Measure; entries: JianpuChordContext[] }> {
   let key = initialKey;
   let transpose: Transpose | undefined;
+  const isSingleStaff = !part.measures.some(
+    (m) => (m.attrs?.staves ?? 1) > 1 || (m.attrs?.clefs?.length ?? 0) > 1 || m.elements.some((el) => el.kind === "chord" && el.staff > 1),
+  );
   const clefOctaves = new Map<number, number>();
   const apply = (attrs: MeasureAttrs) => {
     if (attrs.key) key = attrs.key;
-    for (const clef of attrs.clefs ?? []) clefOctaves.set(clef.staff ?? 1, clef.octaveChange ?? 0);
+    for (const clef of attrs.clefs ?? []) {
+      const oct = clef.octaveChange !== undefined
+        ? clef.octaveChange
+        : (isSingleStaff && clef.sign === "F" ? -1 : 0);
+      clefOctaves.set(clef.staff ?? 1, oct);
+    }
   };
   for (const measure of part.measures) {
     if (measure.attrs) {
