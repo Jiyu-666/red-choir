@@ -1033,8 +1033,17 @@ export function buildNotes(
     if (ownerCache.has(a)) return ownerCache.get(a)!;
     let best: Sym | null = null;
     for (const h of heads) {
-      if (!overlapY(a.box, h.box) || a.px > h.box.left || xSpace(a.box, h.box) > sp) continue;
-      if (!best || Math.abs(h.py - a.py) < Math.abs(best.py - a.py)) best = h;
+      if (!overlapY(a.box, h.box) || a.px > h.box.left) continue;
+      const dx = xSpace(a.box, h.box);
+      const dy = Math.abs(h.py - a.py);
+      if (dx > sp) {
+        // Squeezed major-2nd interval: allow right-displaced head when an overlapping neighbor sits to its left.
+        const hasLeftClusterNeighbor = dx <= sp * 2.2 && dy <= sp * 0.45 && heads.some((m) =>
+          m !== h && m.ownerStaff === h.ownerStaff && Math.abs(m.py - h.py) <= sp * 1.1 &&
+          m.box.right <= h.box.left + sp * 0.4 && xSpace(a.box, m.box) <= sp);
+        if (!hasLeftClusterNeighbor) continue;
+      }
+      if (!best || dy < Math.abs(best.py - a.py)) best = h;
     }
     ownerCache.set(a, best);
     return best;

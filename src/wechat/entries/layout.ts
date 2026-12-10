@@ -25,7 +25,7 @@ import { headerRoleOfCredit } from "../../style/header";
 import { headerRoleFont } from "../../engrave/header";
 import { computeStyleForPaper, THEMES } from "../../style/themes";
 import { DEFAULT_CHOIR_LAYOUT, type ChoirLayout } from "../../choir/project";
-import { projectChoir, ROLES } from "../../choir/mapping";
+import { projectChoir, roleDivisiInfo, ROLES } from "../../choir/mapping";
 import { loadScoreDoc } from "../../model/fromxml";
 import { stavesOf, withVisibleParts } from "../../model/parts";
 import { applySolfegeMode, describeNoteSolfege, jianpuMeasures, type JianpuChordContext, type SolfegeMode } from "../../model/jianpu";
@@ -337,6 +337,7 @@ export interface LayoutChoirParams {
   lyricPt?: number | null;
   jianpuParts?: number | readonly number[];
   solfegeMode?: SolfegeMode;
+  jianpuVoiceByPart?: Readonly<Record<number, 1 | 2>>;
   pianoPartIds?: readonly string[];
   showPiano?: boolean;
   /** Indices in the source document, like hiddenParts. */
@@ -752,6 +753,14 @@ export function layoutChoirPages(params: LayoutChoirParams): LayoutChoirResult {
   applyStaffStyle(options, sheet);
   options.hideBarNumber = params.hideBarNumber ?? false;
   options.solfegeMode = solfegeMode;
+  if (params.jianpuVoiceByPart) {
+    const mappedVoices: Record<number, 1 | 2> = {};
+    sourceIndices.forEach((srcIdx, visIdx) => {
+      const v = params.jianpuVoiceByPart?.[srcIdx];
+      if (v === 1 || v === 2) mappedVoices[visIdx] = v;
+    });
+    options.jianpuVoiceByPart = mappedVoices;
+  }
   const requested = typeof params.jianpuParts === "number" ? [params.jianpuParts] : params.jianpuParts;
   const jianpuParts = song.parts.flatMap((part, i) => piano.has(part.id) || (requested && !requested.includes(i)) ? [] : [i]);
   if (view === "mixed" && params.dynamicJianpuSpacing !== false) options.jianpuPadParts = new Set(jianpuParts);
@@ -874,3 +883,5 @@ export {
   traceSvgPath,
 };
 export type { ChoirLayout, ScoreDoc, StaffPages, ItemVisitor, PageGeometry, PathTarget, SmuflGlyphOutline };
+
+export { roleDivisiInfo };

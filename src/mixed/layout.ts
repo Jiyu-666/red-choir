@@ -85,6 +85,7 @@ import {
   type PrintInput,
 } from "./layoutpass";
 import { melodyChords, topNote } from "../model/jianpu";
+import { lowestNoteIndex, resolveSubVoiceChords } from "../choir/mapping";
 import { defaultsFonts, measureWidth, noteStem, partSymbolOf, printLayout, staffDetailsOf, wedgeSpread, xmlAlign, xmlFont, xmlPos } from "../model/xmlsurface";
 
 /** 谱表上方的记号：MusicXML 元素名 → SMuFL 字形 */
@@ -160,6 +161,7 @@ class DocPartLoader {
   part: PartLayout;
   score: StaffLayout;
   src: DocPart;
+  partIndex: number;
   /** 本声部的 slur / tuplet（按收口先后），按收口那个和弦 id 分组 */
   marksByEnd = new Map<number, Mark[]>();
   chordById = new Map<number, ChordLayout>();
@@ -218,10 +220,11 @@ class DocPartLoader {
     ypos: number;
   }[] = [];
 
-  constructor(part: PartLayout, score: StaffLayout, src: DocPart, marks: Mark[]) {
+  constructor(part: PartLayout, score: StaffLayout, src: DocPart, marks: Mark[], partIndex = 0) {
     this.part = part;
     this.score = score;
     this.src = src;
+    this.partIndex = partIndex;
     const ids = new Set<number>();
     for (const m of src.measures) {
       for (const el of m.elements) {
@@ -381,8 +384,22 @@ class DocPartLoader {
     const md = this.part.newMeasure();
     md.measureInfo = mif;
     this.curDiv = div;
-    // 简谱叠层印的那一路：语义层的旋律取音（第一谱表最小 voice 的和弦，和弦取最高音）
-    this.melody = new Map(melodyChords(m, 1).map((c) => [c, topNote(c) ?? null] as const));
+    // 简谱叠层印的那一路：默认取第一谱表最小 voice；切二声部时优先 voice 2，合声段回落 voice 1
+    const wantSubVoice = this.score.options.jianpuVoiceByPart?.[this.partIndex] === 2;
+    const subPlan = wantSubVoice ? resolveSubVoiceChords(m, 1, 1, onsets) : null;
+    if (subPlan) {
+      const picked = new Map<DocChord, DocNote | null>();
+      for (const item of subPlan) {
+        if (picked.has(item.el)) continue;
+        const note = item.isAlt && item.el.notes.length > 1
+          ? (item.el.notes[lowestNoteIndex(item.el.notes)] ?? topNote(item.el) ?? null)
+          : (topNote(item.el) ?? null);
+        picked.set(item.el, note);
+      }
+      this.melody = picked;
+    } else {
+      this.melody = new Map(melodyChords(m, 1).map((c) => [c, topNote(c) ?? null] as const));
+    }
 
     this.arpegNotes.clear();
     this.loadVoiceStems(m);
@@ -1568,7 +1585,7 @@ export function layoutStaff(doc: ScoreDoc, options: MixedOptions): StaffLayout {
   }
 
   song.parts.forEach((src, i) => {
-    const pl = new DocPartLoader(score.parts[i], score, src, song.marks);
+    const pl = new DocPartLoader(score.parts[i], score, src, song.marks, i);
     pl.load();
     pl.linkLyrics();
   });

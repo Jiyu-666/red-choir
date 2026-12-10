@@ -7,7 +7,7 @@
  */
 const { getDemoSongById } = require('../../../data/songs.js');
 const { noteDisplay } = require('./notedisplay.js');
-const { buildImportedPlan, derivedDocOf, mappingCacheKey, pianoPartIdsOf, sourceDocOf } = require('../../../utils/songplan.js');
+const { buildImportedPlan, derivedDocOf, mappingCacheKey, pianoPartIdsOf, roleDivisiInfo, sourceDocOf } = require('../../../utils/songplan.js');
 const { buildTimeline, playSourceOfDoc, TempoClock, validateChoirControls } = require('../../../vendor/performance.js');
 const { getSong } = require('../../../utils/songstore.js');
 const { assertConfirmedScoreModel } = require('../../../utils/songmodel.js');
@@ -120,8 +120,10 @@ function buildScoreData(songId, options, candidate) {
   const solfegeMode = options?.solfegeMode === 'fixed' ? 'fixed' : 'movable';
   const allowDraft = options?.allowDraft === true;
   const allowUnmappedDraft = options?.allowUnmappedDraft === true;
+  const subVoices = options?.subVoices && typeof options.subVoices === 'object' ? options.subVoices : null;
+  const subSig = subVoices ? ROLES.filter((r) => subVoices[r] === 2).map((r) => `${r}:2`).join(',') : '';
   const cacheKey = (model && typeof model.revision === 'string' && model.revision)
-    ? `${model.id ?? songId ?? ''}|${speed}|${solfegeMode}|${allowDraft ? 1 : 0}|${allowUnmappedDraft ? 1 : 0}|${scoreDataModelKey(model)}`
+    ? `${model.id ?? songId ?? ''}|${speed}|${solfegeMode}|${allowDraft ? 1 : 0}|${allowUnmappedDraft ? 1 : 0}|${subSig}|${scoreDataModelKey(model)}`
     : null;
   if (cacheKey) {
     const hit = lruGet(scoreDataCache, cacheKey);
@@ -137,7 +139,12 @@ function buildScoreData(songId, options, candidate) {
     if (cacheKey) lruSet(scoreDataCache, cacheKey, draftResult, MAX_SCORE_DATA_CACHE);
     return { ...draftResult };
   }
-  const plans = ROLES.map((role) => buildImportedPlan(model, role, speed, { allowDraft: review.isDraft, solfegeMode }));
+  const plans = ROLES.map((role) => buildImportedPlan(model, role, speed, {
+    allowDraft: review.isDraft,
+    solfegeMode,
+    subVoice: subVoices?.[role] === 2 ? 2 : 1,
+  }));
+  const divisiRoles = roleDivisiInfo(sourceDocOf(model), model.mapping);
   const parts = (branding.select && branding.select.parts) || [];
   const roles = ROLES.map((role, i) => {
     const meta = parts.find((p) => p.id === role);
@@ -161,6 +168,8 @@ function buildScoreData(songId, options, candidate) {
     measureCount: first.measureCount || (first.measures || []).length,
     beatsPerMeasure: first.beatsPerMeasure,
     durationSeconds: first.durationSeconds,
+    divisiRoles,
+    hasDivisi: Object.values(divisiRoles).some(Boolean),
     ...review,
   };
   if (cacheKey) lruSet(scoreDataCache, cacheKey, result, MAX_SCORE_DATA_CACHE);
@@ -271,9 +280,12 @@ function buildFullScoreSource(songId, options, candidate) {
   const review = scoreReview(model, opts);
   let sourceDoc = sourceDocOf(model);
   let derivedDoc = null;
+  const divisiRoles = review.choirReady ? roleDivisiInfo(sourceDoc, model.mapping) : { S: false, A: false, T: false, B: false };
+  const hasDivisi = Object.values(divisiRoles).some(Boolean);
   if (review.choirReady) {
     try {
-      derivedDoc = derivedDocOf(model, { allowDraft: review.isDraft }).derived;
+      // Visual score display preserves internal voice 2 divisi on each SATB staff.
+      derivedDoc = derivedDocOf(model, { allowDraft: review.isDraft, preserveVoices: hasDivisi }).derived;
     } catch (err) {
       throw tagged('SCORE_MAPPING_REQUIRED', err && err.message ? err.message : '声部映射未确认或已失效');
     }
@@ -289,7 +301,7 @@ function buildFullScoreSource(songId, options, candidate) {
   const pianoPartIds = partScope === 'source' || !review.hasPiano
     ? review.pianoPartIds : choirDoc.songs[0].parts.slice(ROLES.length).map((part) => part.id);
   const srcParts = (sourceDoc.songs[0] && sourceDoc.songs[0].parts) || [];
-  const hasExtraParts = srcParts.length !== 4 || srcParts.some((p) => (p.staffCount || 1) > 1);
+  const hasExtraParts = srcParts.length !== 4 || srcParts.some((p) => (p.staffCount || 1) > 1) || hasDivisi;
   const result = {
     songId: model.id,
     title: model.title,
@@ -299,6 +311,8 @@ function buildFullScoreSource(songId, options, candidate) {
     partScope,
     solfegeMode,
     hasExtraParts,
+    hasDivisi,
+    divisiRoles,
     sourceDoc,
     derivedDoc,
     doc: activeDoc,

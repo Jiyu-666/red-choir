@@ -658,7 +658,8 @@ function buildDraftBindingsFromDoc(doc, existingMapping) {
   const unison = lanes.length > 0 && lanes.length < ROLES.length;
   const bindings = [];
   for (const { role, lane: suggested } of suggestions) {
-    const unused = lanes.find((lane) => !bindings.some((binding) => sameLane(binding, lane)));
+    const unused = lanes.find((lane) => lane.voice === 1 && !bindings.some((binding) => sameLane(binding, lane)))
+      || lanes.find((lane) => !bindings.some((binding) => sameLane(binding, lane)));
     const preferred = suggested && !pianoSet.has(suggested.partId) ? suggested : null;
     const lane = preferred || unused || (unison ? lanes[lanes.length - 1] : undefined);
     if (!lane) continue;

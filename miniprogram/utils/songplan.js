@@ -23,6 +23,7 @@ const {
   compileAccompanimentPlan,
   compilePerformance,
   projectChoir,
+  roleDivisiInfo,
   tempoEventsOfDoc,
   TempoClock,
   jianpuShape,
@@ -149,21 +150,34 @@ function sourceDocOf(model) {
   return source;
 }
 
+function subVoicesCacheSig(subVoices) {
+  if (!subVoices || typeof subVoices !== 'object') return '';
+  const parts = ROLES.filter((r) => subVoices[r] === 2).map((r) => `${r}:2`);
+  return parts.join(',');
+}
+
 function derivedDocOf(model, options) {
   if (!model || !model.mapping) throw new Error('声部映射未确认');
   const draftPreview = Boolean(options && options.allowDraft === true);
+  const preserveVoices = Boolean(options && options.preserveVoices === true);
+  const subVoices = options && options.subVoices && typeof options.subVoices === 'object' ? options.subVoices : undefined;
+  const subSig = subVoicesCacheSig(subVoices);
   if (!draftPreview && model.meta && model.meta.reviewStatus === 'draft') {
     throw new Error('草稿谱面尚未完成校对');
   }
   const cacheKey = (typeof model.revision === 'string' && model.revision)
-    ? `${mappingCacheKey(model)}|${draftPreview ? 1 : 0}`
+    ? `${mappingCacheKey(model)}|${draftPreview ? 1 : 0}|${preserveVoices ? 1 : 0}|${subSig}`
     : null;
   if (cacheKey) {
     const hit = lruGet(derivedDocCache, cacheKey);
     if (hit) return { source: hit.source, derived: hit.derived, issues: hit.issues };
   }
   const source = sourceDocOf(model);
-  const proj = projectChoir(source, model.mapping, model.revision, { draftPreview });
+  const proj = projectChoir(source, model.mapping, model.revision, {
+    draftPreview,
+    ...(preserveVoices ? { preserveVoices: true } : {}),
+    ...(subSig ? { subVoices } : {}),
+  });
   if (!proj.doc) {
     const codes = proj.issues.map((i) => i.code).join(', ');
     throw new Error('声部映射无效：' + codes);
@@ -269,10 +283,12 @@ function buildImportedPlan(model, role, speed, options) {
   const effSpeed = speed || 1;
   const allowDraft = opts.allowDraft === true;
   const solfegeMode = opts.solfegeMode === 'fixed' ? 'fixed' : 'movable';
+  const subVoice = (opts.subVoice === 2 || opts.subVoices?.[role] === 2) ? 2 : 1;
   const cacheKey = (model && typeof model.revision === 'string' && model.revision)
     ? [
         mappingCacheKey(model),
         role ?? '',
+        subVoice,
         effSpeed,
         opts.semitoneTranspose ?? 0,
         opts.octave ?? 0,
@@ -289,7 +305,8 @@ function buildImportedPlan(model, role, speed, options) {
     const hit = lruGet(importedPlanCache, cacheKey);
     if (hit) return { ...hit };
   }
-  const { source, derived } = derivedDocOf(model, opts);
+  const derivedOpts = subVoice === 2 ? { ...opts, subVoices: { [role]: 2 } } : opts;
+  const { source, derived } = derivedDocOf(model, derivedOpts);
   const compileOpts = { role, speed: effSpeed };
   if (opts.semitoneTranspose !== undefined) compileOpts.semitoneTranspose = opts.semitoneTranspose;
   if (opts.octave !== undefined) compileOpts.octave = opts.octave;
@@ -387,6 +404,7 @@ function buildImportedPlan(model, role, speed, options) {
   // 不读 model.meta——旧版保存的 meta 可能带着错误速度（WX-01 缺陷 2）。
   const built = {
     role,
+    subVoice,
     revision: plan.revision,
     occurrencePrecise: plan.occurrencePrecise,
     semitoneTranspose: plan.semitoneTranspose ?? (opts.semitoneTranspose ?? 0),
@@ -418,6 +436,7 @@ module.exports = {
   pianoPartIdsOf,
   buildImportedPlan,
   derivedDocOf,
+  roleDivisiInfo,
   effectiveBpmAt,
   tempoEventsInMeasure,
   TempoClock,

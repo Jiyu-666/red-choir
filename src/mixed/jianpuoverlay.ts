@@ -111,6 +111,7 @@ export function drawJianpuOverlay(grp: Group, sys: Sys, st: SysStaff, m: Measure
     }
   }
   drawJpBeams(eng, grpJp, md);
+  drawDivisiJianpu(eng, grpJp, md, ps.subIndex);
   if (fixedKey && !inlineKey) {
     const fixedKeyY = Math.min(inkBounds(grpJp).top, -st.harmonyY);
     drawJpKey(eng, grp, m, ps, st, fixedKeyY);
@@ -118,9 +119,9 @@ export function drawJianpuOverlay(grp: Group, sys: Sys, st: SysStaff, m: Measure
 }
 
 /** 这个音在简谱层要印的临时记号：语义层按旋律延续算好的（`Degree.accidental`），不照搬 MusicXML 的 <accidental>。 */
-function accidentalOf(ch: ChordLayout, n: NoteLayout, subStaff: number): Accidental | null {
+function accidentalOf(ch: ChordLayout, n: NoteLayout, subStaff: number, ignoreMelody = false): Accidental | null {
   // 与 `drawColumn` 同一组条件：不画数字的音（slash、cue）也不印升降号
-  if (ch.rest || ch.slash || ch.cue || n.staff !== subStaff || !n.visible || !n.jpMelody || n.x < 0) return null;
+  if (ch.rest || ch.slash || ch.cue || n.staff !== subStaff || !n.visible || (!ignoreMelody && !n.jpMelody) || n.x < 0) return null;
   return n.jpAccidental();
 }
 
@@ -224,16 +225,120 @@ function drawColumn(eng: MixedOptions, col: Group, md: PartMeasureLayout, ch: Ch
 }
 
 /** Engrave the beat-local column at its trial x; measure exactly the glyphs that will be painted. */
-export function jianpuColumnReach(eng: MixedOptions, n: NoteLayout) {
+export function jianpuColumnReach(eng: MixedOptions, n: NoteLayout, allowSecondary = false) {
   const ch = n.chord;
   const col = new Group();
   const x = n.x;
   if (ch.grace) n.x = 0; // 倚音尚未落位，用相对符头原点的墨迹量间距。
-  const alt = accidentalOf(ch, n, 0);
+  const alt = accidentalOf(ch, n, 0, allowSecondary);
   if (alt !== null) drawAccidental(eng, col, ch.measure, ch, n, alt);
-  drawColumn(eng, col, ch.measure, ch, n, 0, true);
+  if (allowSecondary) {
+    const prev = n.jpMelody;
+    n.jpMelody = true;
+    drawColumn(eng, col, ch.measure, ch, n, 0, true);
+    n.jpMelody = prev;
+  } else {
+    drawColumn(eng, col, ch.measure, ch, n, 0, true);
+  }
   n.x = x;
   return inkBounds(col);
+}
+
+const DIVISI_COLOR = 0xff6e4836;
+const DIVISI_SCALE = 0.85;
+
+/** Draw secondary voice (divisi) jianpu line directly underneath primary jianpu row when multiple voices exist on the same staff. */
+function drawDivisiJianpu(eng: MixedOptions, grpJp: Group, md: PartMeasureLayout, subStaff: number): void {
+  const secEntries: { ch: ChordLayout; n: NoteLayout }[] = [];
+  for (const ch of md.chords) {
+    if (ch.cue || ch.slash || ch.grace) continue;
+    if (ch.notes.some((n) => n.staff === subStaff && n.jpMelody)) continue;
+    const candidates = ch.notes.filter((n) => n.staff === subStaff && !n.jpMelody && n.visible && n.x >= 0 && n.src?.pitch);
+    if (!candidates.length) continue;
+    const chosen = ch.src.voice > 1 ? candidates[0]! : candidates[candidates.length - 1]!;
+    secEntries.push({ ch, n: chosen });
+  }
+  if (!secEntries.length) return;
+
+  const hasHighDot = secEntries.some(({ n }) => n.octaveJp() > 0);
+  const bounds = inkBounds(grpJp);
+  const pad = hasHighDot ? 7 : 4;
+  const yOff = Math.max(eng.mixFont.size * 1.55, (bounds.isEmpty ? eng.mixFont.size * 1.45 : bounds.bottom) + pad);
+  const divGrp = translated(0, yOff);
+  divGrp.classes.add("jianpu-divisi-row");
+  const font = eng.mixFont.scaled(DIVISI_SCALE);
+  const st = { ...mainRow(eng).st, dotRadius: mainRow(eng).st.dotRadius * DIVISI_SCALE, beamWidth: mainRow(eng).st.beamWidth * DIVISI_SCALE };
+  const rowY = eng.mixFont.size * DIVISI_SCALE;
+
+  const sorted = [...secEntries].sort((a, b) => a.ch.offset.compareTo(b.ch.offset));
+  const colEnds: { ch: ChordLayout; n: NoteLayout; lx: number; rx: number; bottom: number }[] = [];
+
+  for (const { ch, n } of sorted) {
+    const str = String(n.number());
+    const nw = font.measureText(str);
+    const x = n.cx(eng.meta) - nw / 2;
+    const digit = textItem(str, font, DIVISI_COLOR, x, rowY);
+    divGrp.add(digit);
+
+    const alt = !ch.rest ? n.jpAccidental() : null;
+    if (alt !== null) {
+      const dbox = { font, text: str, x, y: rowY, scale: 1 };
+      divGrp.add(new AccidentalGlyph(alt, dbox, {
+        music: eng.musicFont, color: DIVISI_COLOR, meta: eng.meta, kind: eng.accidentalStyle, scale: eng.accidentalScale * DIVISI_SCALE,
+      }).item);
+    }
+
+    const db = font.charBound(str).offset(x, rowY);
+    const oct = ch.rest ? 0 : n.octaveJp();
+    if (oct !== 0) {
+      const cx0 = (db.left + db.right) / 2;
+      for (let i = 0; i < Math.abs(oct); i++) {
+        const cy0 = oct > 0 ? highDotY(db.top, i, st) : lowDotY(db.bottom, ch.jpBeamCount(), i, st);
+        divGrp.add(jpDot(cx0, cy0, st.dotRadius, DIVISI_COLOR));
+      }
+    }
+    if (ch.noteType.compareTo(new Fraction(1)) > 0) {
+      const cnt = ch.measureRest ? measureRestZeroCount(ch.dur, md.measureInfo.dur) : ch.dur.toInt();
+      const endPos = md.measureInfo.getEntPos(ch.dur.plus(ch.offset));
+      const dx = cnt > 0 ? (endPos - x) / cnt : 0;
+      const midY = (db.top + db.bottom) / 2;
+      for (let c = 1; c < cnt; c++) {
+        if (ch.rest) divGrp.add(textItem("0", font, DIVISI_COLOR, x + dx * c, rowY));
+        else divGrp.add(sustainDash(x + dx * c + nw / 2, midY, { font, color: DIVISI_COLOR }));
+      }
+    } else if (!ch.rest) {
+      for (let d = 0; d < ch.dot; d++) {
+        const pt = augDotCenter(db, d, st.dotRadius, st.gap);
+        divGrp.add(jpDot(pt.cx, pt.cy, st.dotRadius, DIVISI_COLOR));
+      }
+    }
+    colEnds.push({ ch, n, lx: x, rx: x + nw, bottom: db.bottom });
+  }
+
+  for (let lev = 0; lev < 6; lev++) {
+    let runStart = -1;
+    for (let i = 0; i <= colEnds.length; i++) {
+      const cur = colEnds[i];
+      const sameBeat = cur && i > 0 && Math.floor(cur.ch.offset.toFloat() + 1e-6) === Math.floor(colEnds[i - 1]!.ch.offset.toFloat() + 1e-6);
+      const beamed = Boolean(cur && cur.ch.jpBeamCount() > lev);
+      if (beamed && (runStart < 0 || sameBeat)) {
+        if (runStart < 0) runStart = i;
+      } else {
+        if (runStart >= 0) {
+          const first = colEnds[runStart]!;
+          const last = colEnds[i - 1]!;
+          const y = beamY(Math.max(first.bottom, last.bottom), lev + 1, st);
+          const ln = new GraphicPath();
+          ln.fill = false; ln.stroke = true; ln.strokeColor = DIVISI_COLOR; ln.strokeWidth = st.beamWidth;
+          ln.moveTo(first.lx, y); ln.lineTo(last.rx, y);
+          divGrp.add(ln);
+          runStart = -1;
+        }
+        if (beamed) runStart = i;
+      }
+    }
+  }
+  grpJp.add(divGrp);
 }
 
 const textAt = (text: string, font: Font, x: number, y: number): TextFrame => textItem(text, font, BLACK, x, y);

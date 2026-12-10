@@ -34,7 +34,7 @@ function roleOfPartName(name) {
 function isPianoName(name) {
   if (!name) return false;
   const lower = String(name).trim().toLowerCase();
-  return PIANO_KEYWORDS.some((w) => lower.includes(w));
+  return lower === 'p' || lower === 'p.' || lower === 'pn' || PIANO_KEYWORDS.some((w) => lower.includes(w));
 }
 
 function sortLanes(lanes) {
@@ -154,12 +154,19 @@ function suggestBindings(doc) {
   const lanesOfPart = (pid) => sortLanes(lanes.filter((l) => l.partId === pid));
 
   const statsByPart = new Map(parts.map((p) => [p.id, partStats(p)]));
+  const singleStaffLyrics = parts
+    .map((p) => statsByPart.get(p.id))
+    .filter((st) => st && !st.isGrandStaff && st.lyricCount > 0)
+    .map((st) => st.lyricCount)
+    .sort((a, b) => a - b);
+  const medianVocalLyrics = singleStaffLyrics.length ? singleStaffLyrics[singleStaffLyrics.length >> 1] : 0;
   const excludedPartIds = new Set();
   for (const p of parts) {
     const st = statsByPart.get(p.id);
+    const strayWatermarkLyrics = medianVocalLyrics >= 15 && st && st.lyricCount <= Math.min(8, Math.floor(medianVocalLyrics * 0.2));
     if (isPianoName(p.name) || isPianoName(p.abbrev) || isPianoName(p.id)) {
       excludedPartIds.add(p.id);
-    } else if (parts.length >= 3 && st && st.isGrandStaff && st.lyricCount === 0 && !roleOfPartName(p.name)) {
+    } else if (parts.length >= 3 && st && st.isGrandStaff && (st.lyricCount === 0 || strayWatermarkLyrics) && !roleOfPartName(p.name)) {
       excludedPartIds.add(p.id);
     }
   }

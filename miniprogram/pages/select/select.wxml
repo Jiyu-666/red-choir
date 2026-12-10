@@ -62,6 +62,7 @@
             class="card option song-card choir-song-card {{selectedSongId === item.id ? 'option-active' : ''}}"
             data-id="{{item.id}}"
             data-cloud-only="{{item.isCloudOnly ? '1' : ''}}"
+            data-needs-sync="{{item.needsSync ? '1' : ''}}"
             data-choir-id="{{item.choirId || ''}}"
             data-score-id="{{item.scoreId || ''}}"
             bindtap="handleSongTap"

@@ -164,6 +164,14 @@ function hasCloudRuntime() {
         && typeof wx.cloud.callFunction === 'function';
 }
 
+function isCloudScoreStale(localItem, cloudItem) {
+    if (!localItem || !cloudItem) return false;
+    if (cloudItem.revision && localItem.revision && cloudItem.revision !== localItem.revision) return true;
+    const cloudVer = Number(cloudItem.version || 1);
+    const localVer = Number(localItem.cloudVersion || localItem.meta?.cloudVersion || 1);
+    return cloudVer > localVer;
+}
+
 function computeDemoFolded({ choirScoreCount, localNonDemoCount, validPracticeCount, foldPref }) {
     if (foldPref === 'folded') return true;
     if (foldPref === 'pinned') return false;
@@ -294,6 +302,8 @@ Page({
         return {
             id: m.id,
             title: m.title,
+            revision: m.revision || '',
+            cloudVersion: Number(meta.cloudVersion || 1),
             subtitle: (meta.measureCount || '?') + ' ' + selectText.measureUnit + ' · ' + bpmText
                 + (selectText.bpmUnit ? ' ' + selectText.bpmUnit : ' 拍/分')
                 + (meta.bpmAssumed ? selectText.assumedSuffix : ''),
@@ -335,11 +345,16 @@ Page({
             const localHit = localById.get(localId);
             if (localHit) {
                 matchedLocalIds.add(localId);
+                const needsSync = isCloudScoreStale(localHit, cs);
+                const cloudVersion = cs.version || 1;
                 merged.push({
                     ...localHit,
                     choirId,
                     scoreId: cs.scoreId,
-                    cloudVersion: cs.version || 1,
+                    cloudVersion,
+                    cloudRevision: cs.revision || '',
+                    needsSync,
+                    subtitle: needsSync ? `${localHit.subtitle} · v${cloudVersion} 待更新` : localHit.subtitle,
                     isCloudOnly: false,
                 });
             } else {
@@ -542,10 +557,14 @@ Page({
     scheduleChoirScorePrefetch(choirId, cloudScores) {
         this._cancelChoirScorePrefetch();
         if (this._choirApi || !choirId || !hasCloudRuntime()) return;
-        const localIds = new Set((this.data.importedSongs || []).map((s) => s.id));
+        const localById = new Map((this.data.importedSongs || []).map((s) => [s.id, s]));
         const targets = (Array.isArray(cloudScores) ? cloudScores : [])
-            .filter((cs) => cs && cs.scoreId && !localIds.has(cloudLibrary.choirScoreLocalId(choirId, cs.scoreId)))
-            .slice(0, 3);
+            .filter((cs) => {
+                if (!cs || !cs.scoreId) return false;
+                const localHit = localById.get(cloudLibrary.choirScoreLocalId(choirId, cs.scoreId));
+                return !localHit || isCloudScoreStale(localHit, cs);
+            })
+            .slice(0, 6);
         if (!targets.length || typeof setTimeout !== 'function') return;
         const token = this._prefetchSeq;
         this._prefetchTimer = setTimeout(async () => {
@@ -749,7 +768,7 @@ Page({
         this._userSelectedSong = true;
         this._autoSelectChoirPending = false;
         this.setData({ selectedSongId: id, notice: '' });
-        if (ds.cloudOnly === '1' && ds.choirId && ds.scoreId) {
+        if ((ds.cloudOnly === '1' || ds.needsSync === '1') && ds.choirId && ds.scoreId) {
             return this.syncCloudChoirScore({ choirId: ds.choirId, scoreId: ds.scoreId });
         }
     },
@@ -1033,7 +1052,7 @@ Page({
     findSelectedCloudOnly() {
         const { selectedSongId, filteredChoirSongs } = this.data;
         if (!selectedSongId) return null;
-        return (filteredChoirSongs || []).find((s) => s.id === selectedSongId && s.isCloudOnly) || null;
+        return (filteredChoirSongs || []).find((s) => s.id === selectedSongId && (s.isCloudOnly || s.needsSync)) || null;
     },
 
     openScoreById(readyId) {
@@ -1082,7 +1101,10 @@ Page({
         const cloudOnly = this.findSelectedCloudOnly();
         if (cloudOnly) {
             return this.syncCloudChoirScore({ choirId: cloudOnly.choirId, scoreId: cloudOnly.scoreId })
-                .then((readyId) => { if (readyId) this.openScoreById(readyId); });
+                .then((readyId) => {
+                    if (readyId) this.openScoreById(readyId);
+                    else if (!cloudOnly.isCloudOnly) this.openScoreById(selectedSongId);
+                });
         }
         this.openScoreById(selectedSongId);
     },
@@ -1093,7 +1115,10 @@ Page({
         const cloudOnly = this.findSelectedCloudOnly();
         if (cloudOnly) {
             return this.syncCloudChoirScore({ choirId: cloudOnly.choirId, scoreId: cloudOnly.scoreId })
-                .then((readyId) => { if (readyId) this.openPracticeById(readyId, selectedPartId); });
+                .then((readyId) => {
+                    if (readyId) this.openPracticeById(readyId, selectedPartId);
+                    else if (!cloudOnly.isCloudOnly) this.openPracticeById(selectedSongId, selectedPartId);
+                });
         }
         this.openPracticeById(selectedSongId, selectedPartId);
     },

@@ -481,10 +481,38 @@ function findRestAtSeconds(rests, seconds) {
     return (r && r.startSeconds <= seconds && r.endSeconds > seconds) ? r : null;
 }
 
+const SUB_VOICE_ZH = {
+    S: ['女高一 S1', '女高二 S2'],
+    A: ['女低一 A1', '女低二 A2'],
+    T: ['男高一 T1', '男高二 T2'],
+    B: ['男低一 B1', '男低二 B2'],
+};
+
 function formatRoleName(branding, role) {
     const parts = (branding && branding.select && branding.select.parts) || [];
     const found = parts.find((p) => p.id === role);
     return (found && found.name) || role;
+}
+
+function formatSubVoiceRoleName(branding, role, subVoice, hasDivisi) {
+    if (!hasDivisi) return formatRoleName(branding, role);
+    const vIdx = subVoice === 2 ? 1 : 0;
+    const isEn = isEnglishLocale();
+    if (!isEn && SUB_VOICE_ZH[role]) return SUB_VOICE_ZH[role][vIdx];
+    return `${formatRoleName(branding, role)} ${vIdx + 1}`;
+}
+
+function buildPracticePartsList(rolesList, divisiRoles, branding) {
+    const out = [];
+    for (const role of rolesList) {
+        if (divisiRoles && divisiRoles[role]) {
+            out.push({ role, subVoice: 1, label: formatSubVoiceRoleName(branding, role, 1, true) });
+            out.push({ role, subVoice: 2, label: formatSubVoiceRoleName(branding, role, 2, true) });
+        } else {
+            out.push({ role, subVoice: 1, label: formatRoleName(branding, role) });
+        }
+    }
+    return out;
 }
 
 const practice = {
@@ -670,10 +698,14 @@ const practice = {
         this.songId = model.id;
         this.role = role;
         this.highlightRole = role;
+        const divisiRoles = this.fullSource?.divisiRoles || this.data.divisiRoles || {};
+        const reqSubVoice = Number(options?.subVoice) === 2 && divisiRoles[role] ? 2 : 1;
+        this.subVoice = reqSubVoice;
+        const resolvedRoleName = formatSubVoiceRoleName(branding, role, reqSubVoice, Boolean(divisiRoles[role]));
 
         let basePlan;
         try {
-            basePlan = this.getCachedRolePlan(role, 1, model);
+            basePlan = this.getCachedRolePlan(role, 1, model, reqSubVoice);
         } catch (err) {
             const msg = (practiceText.planFailed || '') + (err && err.message ? '：' + err.message : '');
             this.setData({
@@ -704,7 +736,7 @@ const practice = {
         const initialSpeed = this.practiceAudio.speedForBpm(bpmDefault, this.bpm);
         try {
             this.plan = Math.abs(initialSpeed - 1) > 1e-6
-                ? this.getCachedRolePlan(role, initialSpeed)
+                ? this.getCachedRolePlan(role, initialSpeed, model, reqSubVoice)
                 : basePlan;
         } catch (err) {
             this.plan = basePlan;
@@ -793,7 +825,9 @@ const practice = {
             branding,
             songTitle,
             isDraft: allowDraft,
-            roleName,
+            roleName: resolvedRoleName,
+            subVoice: reqSubVoice,
+            currentRoleHasDivisi: Boolean(divisiRoles[role]),
             scoreRows: buildScoreRows(this.plan, solfegeMode, this.scoreModules.notedisplay.noteDisplay),
             mixedViewportHeight,
             scoreViewMode: this.data.view,
@@ -907,6 +941,7 @@ const practice = {
                 viewportWidth: this.mixedViewportWidth,
                 fontSize: this.data.fontSize,
                 solfegeMode,
+                subVoices: this.activeSubVoices(this.role, this.subVoice),
                 showPiano: includePiano,
                 focusPartIndices: displayScope === 'single'
                     ? this.scoreModules.scorelayout.choirFocusPartIndices(this.fullSource, this.role) : undefined,
@@ -1279,11 +1314,16 @@ const practice = {
         return this._planCache;
     },
 
-    getCachedRolePlan(role, speed, model = this.model) {
+    activeSubVoices(role = (this.data.mode === 'practice' ? this.role : this.highlightRole), subVoice = this.subVoice) {
+        return role && subVoice === 2 ? { [role]: 2 } : undefined;
+    },
+
+    getCachedRolePlan(role, speed, model = this.model, subVoice = (role === this.role ? (this.subVoice || 1) : 1)) {
         const cache = this.ensurePlanCache(model);
-        const key = `${speed}|${role}`;
+        const sv = subVoice === 2 ? 2 : 1;
+        const key = `${speed}|${role}|v${sv}`;
         if (cache && cache.rolesBySpeed.has(key)) return cache.rolesBySpeed.get(key);
-        const plan = buildImportedPlan(model, role, speed, this.planOptions);
+        const plan = buildImportedPlan(model, role, speed, { ...this.planOptions, subVoice: sv });
         if (cache) cache.rolesBySpeed.set(key, plan);
         return plan;
     },
@@ -1303,10 +1343,11 @@ const practice = {
         this.bpm = this.practiceAudio.clampPracticeBpm(this.bpmDefault, this.bpm);
         const speed = this.practiceAudio.speedForBpm(this.bpmDefault, this.bpm);
         const { semitoneTranspose } = this.data;
-        if (this.plan?.role !== this.role || this.plan?.speed !== speed || this.plan.semitoneTranspose !== semitoneTranspose) {
+        const sv = this.subVoice === 2 ? 2 : 1;
+        if (this.plan?.role !== this.role || (this.plan?.subVoice || 1) !== sv || this.plan?.speed !== speed || this.plan.semitoneTranspose !== semitoneTranspose) {
             if (this.plan) this.stopPreview();
             this.planOptions = { ...this.planOptions, semitoneTranspose };
-            this.plan = this.getCachedRolePlan(this.role, speed);
+            this.plan = this.getCachedRolePlan(this.role, speed, this.model, sv);
         }
         this.tempoClock = new TempoClock(this.plan.tempos, 1);
         this.firstPitch = this.plan.firstPitch;
@@ -2512,6 +2553,8 @@ const ZH_UI = {
   sharePdf: '转发 PDF',
   partScopeChoir: '合唱四部',
   partScopeSource: '原谱全声部',
+  subVoice1: '一声部',
+  subVoice2: '二声部',
   unisonDraftNotice: '当前显示原谱。请前往声部确认页设置齐唱或手动选择声部，再开始练唱或导出 PDF。',
   ambiguityBlocked: '这首导入曲仍存在未解决的声部/记谱歧义，请先完成校对确认',
   layoutFallbackWarning: '五线谱全量排版异常，已临时降级为简略视图',
@@ -2603,6 +2646,8 @@ const EN_UI = {
   sharePdf: 'Share PDF',
   partScopeChoir: 'SATB',
   partScopeSource: 'Full Score',
+  subVoice1: 'Voice 1',
+  subVoice2: 'Voice 2',
   unisonDraftNotice: 'Showing the original score. Set unison or assign parts manually on the Confirm Parts page before practicing or exporting a PDF.',
   ambiguityBlocked: 'Unresolved score ambiguities remain; please complete proofing first.',
   layoutFallbackWarning: 'Full staff layout failed; degraded to fallback view',
@@ -2746,6 +2791,9 @@ Page({
     selectedMeasure: null,
     choirReady: false,
     hasExtraParts: false,
+    subVoice: 1,
+    divisiRoles: {},
+    currentRoleHasDivisi: false,
     pageIndex: 0,
     pageCount: 1,
     fontSize: 28,
@@ -2933,7 +2981,14 @@ Page({
           solfegeMode: this.data.solfegeMode,
         }, model);
       } else {
-        data = buildScoreData(opts.songId, { allowDraft: isDraft, allowUnmappedDraft: true, solfegeMode: this.data.solfegeMode }, model);
+        const initRole = resolveDefaultRole(opts);
+        const initSub = Number(opts?.subVoice) === 2 ? 2 : 1;
+        data = buildScoreData(opts.songId, {
+          allowDraft: isDraft,
+          allowUnmappedDraft: true,
+          solfegeMode: this.data.solfegeMode,
+          subVoices: initSub === 2 ? { [initRole]: 2 } : undefined,
+        }, model);
       }
     } catch (err) {
       const detail = err && err.code === 'SCORE_MAPPING_REQUIRED'
@@ -2966,9 +3021,12 @@ Page({
     let title;
     let choirReady;
     let hasPiano;
+    const divisiRoles = this.fullSource?.divisiRoles || data?.divisiRoles || {};
     if (data) {
-      practiceParts = data.roles.filter((part) => part.notes.length || (isPracticeMode && part.role === preferredRole))
-        .map(({ role }) => ({ role, label: formatRoleName(branding, role) }));
+      const availRoles = data.roles
+        .filter((part) => part.notes.length || (isPracticeMode && part.role === preferredRole))
+        .map(({ role }) => role);
+      practiceParts = buildPracticePartsList(availRoles, divisiRoles, branding);
       measureCount = data.measureCount;
       measureNumbers = data.measureNumbers;
       title = data.title;
@@ -2984,17 +3042,21 @@ Page({
       choirReady = this.fullSource.choirReady;
       hasPiano = this.fullSource.hasPiano;
       const derivedParts = choirReady ? (this.fullSource.derivedDoc?.songs?.[0]?.parts || []) : [];
-      practiceParts = choirReady
+      const availRoles = choirReady
         ? VALID_ROLES.filter((role, idx) => {
           const part = derivedParts[idx];
           const hasNotes = Boolean(part?.measures?.some((m) => m.elements?.some((el) => el.kind === 'chord' && el.notes?.length)));
           return hasNotes || (isPracticeMode && role === preferredRole);
-        }).map((role) => ({ role, label: formatRoleName(branding, role) }))
+        })
         : [];
+      practiceParts = buildPracticePartsList(availRoles, divisiRoles, branding);
     }
     this._measureNumbers = measureNumbers;
-    const practicePartIndex = Math.max(0, practiceParts.findIndex((part) => part.role === preferredRole));
+    const requestedSubVoice = Number(opts?.subVoice) === 2 ? 2 : 1;
+    let practicePartIndex = practiceParts.findIndex((part) => part.role === preferredRole && (part.subVoice || 1) === requestedSubVoice);
+    if (practicePartIndex < 0) practicePartIndex = Math.max(0, practiceParts.findIndex((part) => part.role === preferredRole));
     this.highlightRole = practiceParts[practicePartIndex]?.role || '';
+    this.subVoice = practiceParts[practicePartIndex]?.subVoice || 1;
     this.setData({
       title,
       measureCount,
@@ -3002,6 +3064,9 @@ Page({
       choirReady,
       practiceParts,
       practicePartIndex,
+      subVoice: this.subVoice,
+      divisiRoles,
+      currentRoleHasDivisi: Boolean(divisiRoles[this.highlightRole]),
       hasExtraParts: !!(this.fullSource && this.fullSource.hasExtraParts),
       hasPiano,
       mixMode: MIX_MODES.includes(opts.mixMode) && (opts.mixMode !== 'piano' || hasPiano) ? opts.mixMode : choirReady ? 'lead' : 'full',
@@ -3048,6 +3113,7 @@ Page({
       view: this.data.view,
       fontSize: this.data.fontSize,
       solfegeMode: this.data.solfegeMode,
+      subVoices: this.activeSubVoices(highlightRole, this.subVoice),
       pianoPartIds: fullSource?.pianoPartIds,
       showPiano: this.data.showPiano,
       focusPartIndices,
@@ -3402,6 +3468,7 @@ Page({
     if (this.scoreData || this.data.mode !== 'practice') {
       this.scoreData = buildScoreData(this.data.songId, {
         allowDraft: this.data.isDraft, allowUnmappedDraft: true, solfegeMode: mode,
+        subVoices: this.activeSubVoices(),
       }, this.model || this._loadedModel);
     }
     if (this.fullSource) this.fullSource = { ...this.fullSource, solfegeMode: mode };
@@ -3443,27 +3510,55 @@ Page({
     else this.relayout();
   },
 
+  handleSubVoiceChange(event) {
+    const voice = Number(event?.currentTarget?.dataset?.voice) === 2 ? 2 : 1;
+    if (this.data.settingsLocked || voice === this.subVoice) return;
+    const role = this.data.mode === 'practice' ? this.role : this.highlightRole;
+    const idx = (this.data.practiceParts || []).findIndex((p) => p.role === role && (p.subVoice || 1) === voice);
+    if (idx >= 0) return this.handleRoleChange({ detail: { value: idx } });
+  },
+
   handleRoleChange(event) {
     const index = Number(event.detail.value);
     if (this.data.settingsLocked) return;
     const part = this.data.practiceParts[index];
     if (!part || index === this.data.practicePartIndex) return;
+    const prevSubVoice = this.subVoice || 1;
+    const prevRole = this.highlightRole;
+    const nextSubVoice = part.subVoice === 2 ? 2 : 1;
+    const divisiRoles = this.data.divisiRoles || this.fullSource?.divisiRoles || {};
+    const subVoiceChanged = prevSubVoice !== nextSubVoice || Boolean(divisiRoles[prevRole]) || Boolean(divisiRoles[part.role]);
     this.highlightRole = part.role;
-    this.setData({ practicePartIndex: index });
+    this.subVoice = nextSubVoice;
+    this.setData({
+      practicePartIndex: index,
+      subVoice: nextSubVoice,
+      currentRoleHasDivisi: Boolean(divisiRoles[part.role]),
+    });
     if (!this.data.customMixActive) this.setData({ mixChannels: this.presetMixChannels() });
     if (this.data.mode === 'practice' && this.plan) {
       this.stopPreview();
       this.role = part.role;
       this.plan = null;
-      this.setData({ roleName: formatRoleName(this.data.branding, part.role) });
+      this.setData({ roleName: formatSubVoiceRoleName(this.data.branding, part.role, nextSubVoice, Boolean(divisiRoles[part.role])) });
       this.rebuildPlan();
-      if (this.data.displayScope === 'all' && this.fullLayout && this.data.scoreViewMode !== 'jianpu' && !this.data.mixedFallback) {
+      if (!subVoiceChanged && this.data.displayScope === 'all' && this.fullLayout && this.data.scoreViewMode !== 'jianpu' && !this.data.mixedFallback) {
         this._lastCanvasKey = '';
         return this.drawMixedScore();
       }
       return this.relayoutMixedScore();
     }
-    if (this.data.displayScope === 'single') this.relayout();
+    if (subVoiceChanged && this.scoreData) {
+      try {
+        this.scoreData = buildScoreData(this.data.songId, {
+          allowDraft: this.data.isDraft,
+          allowUnmappedDraft: true,
+          solfegeMode: this.data.solfegeMode,
+          subVoices: this.activeSubVoices(part.role, nextSubVoice),
+        }, this.model || this._loadedModel);
+      } catch (_) { /* keep existing scoreData */ }
+    }
+    if (this.data.displayScope === 'single' || subVoiceChanged) this.relayout();
     else this.draw();
     if (this.data.previewing) return this.startReference();
   },
@@ -3698,11 +3793,14 @@ Page({
 
   prepareMicroEditView(model, isDraft) {
     const { songId, partScope, solfegeMode } = this.data;
-    const options = { partScope, allowDraft: isDraft, allowUnmappedDraft: true, solfegeMode };
+    const options = { partScope, allowDraft: isDraft, allowUnmappedDraft: true, solfegeMode, subVoices: this.activeSubVoices() };
     const scoreData = buildScoreData(songId, options, model);
     const fullSource = buildFullScoreSource(songId, options, model);
-    const practiceParts = scoreData.roles.filter((part) => part.notes.length).map(({ role, label }) => ({ role, label }));
-    const practicePartIndex = Math.max(0, practiceParts.findIndex((part) => part.role === this.highlightRole));
+    const divisiRoles = fullSource?.divisiRoles || scoreData?.divisiRoles || {};
+    const availRoles = scoreData.roles.filter((part) => part.notes.length).map(({ role }) => role);
+    const practiceParts = buildPracticePartsList(availRoles, divisiRoles, this.data.branding);
+    let practicePartIndex = practiceParts.findIndex((part) => part.role === this.highlightRole && (part.subVoice || 1) === (this.subVoice || 1));
+    if (practicePartIndex < 0) practicePartIndex = Math.max(0, practiceParts.findIndex((part) => part.role === this.highlightRole));
     const highlightRole = practiceParts[practicePartIndex]?.role || '';
     const legacy = this.layoutLegacyView(scoreData, highlightRole);
     const full = this.layoutFullView(fullSource, highlightRole);
@@ -4140,8 +4238,11 @@ Page({
       const model = loadScoreRecord(this.scoreData.songId);
       const bpmDefault = this.scoreData.bpmDefault ?? model.meta.bpmDefault;
       const speed = this.bpm === null ? 1 : speedForBpm(bpmDefault, clampPracticeBpm(bpmDefault, this.bpm));
+      const activeSub = this.activeSubVoices();
       const score = !this.data.choirReady ? buildSourcePlayback(model, speed)
-        : speed === 1 ? this.scoreData : buildScoreData(model.id, { speed, allowDraft: this.data.isDraft });
+        : (speed === 1 && !activeSub) ? this.scoreData : buildScoreData(model.id, {
+          speed, allowDraft: this.data.isDraft, subVoices: activeSub,
+        });
       const { semitoneTranspose, customMixActive, mixChannels } = this.data;
       const rolePlans = semitoneTranspose === 0 ? score.roles : score.roles.map((part) => ({
         ...part, notes: part.notes.map((note) => ({ ...note, pitch: note.pitch + semitoneTranspose })),
@@ -4924,6 +5025,7 @@ Page({
           allowDraft: this.data.isDraft,
           allowUnmappedDraft: true,
           solfegeMode: this.data.solfegeMode,
+          subVoices: this.activeSubVoices(),
         }, this.model || this._loadedModel);
       } catch (_) {
         this.scoreData = null;
@@ -4947,6 +5049,7 @@ Page({
     return {
       songId: this.data.songId,
       role,
+      subVoice: this.subVoice || 1,
       bpm: this.bpm,
       draft: this.data.isDraft ? '1' : '0',
       solfegeMode: this.data.solfegeMode,

@@ -212,6 +212,10 @@
                                 <button class="seg-btn {{solfegeMode === 'movable' ? 'seg-active' : ''}}" data-mode="movable" bindtap="handleSolfegeChange">{{ui.movableDo}}</button>
                                 <button class="seg-btn {{solfegeMode === 'fixed' ? 'seg-active' : ''}}" data-mode="fixed" bindtap="handleSolfegeChange">{{ui.fixedDo}}</button>
                             </view>
+                            <view class="solfege-switch" wx:if="{{choirReady && currentRoleHasDivisi}}">
+                                <button class="seg-btn {{subVoice !== 2 ? 'seg-active' : ''}}" data-voice="1" bindtap="handleSubVoiceChange" disabled="{{settingsLocked}}">{{ui.subVoice1}}</button>
+                                <button class="seg-btn {{subVoice === 2 ? 'seg-active' : ''}}" data-voice="2" bindtap="handleSubVoiceChange" disabled="{{settingsLocked}}">{{ui.subVoice2}}</button>
+                            </view>
                             <button class="seg-btn {{displayScope === 'single' ? 'seg-active' : ''}}" wx:if="{{choirReady}}" bindtap="handleDisplayScopeToggle">{{displayScope === 'single' ? ui.singlePart : ui.allParts}}</button>
                             <button class="seg-btn" wx:if="{{hasPiano}}" bindtap="handlePianoToggle">{{showPiano ? ui.pianoShown : ui.pianoHidden}}</button>
                         </view>

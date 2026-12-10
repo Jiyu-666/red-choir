@@ -9,6 +9,9 @@ export {
   enumerateLanes,
   chordSignature,
   projectChoir,
+  roleDivisiInfo,
+  lowestNoteIndex,
+  resolveSubVoiceChords,
 } from "../../choir/mapping";
 export { validateChoirControls } from "../../choir/musicgate";
 export { TempoClock } from "../../score/tempo";
@@ -31,5 +34,6 @@ export type {
   Lane,
   MappingIssue,
   RoleBinding,
+  RoleDivisiMap,
 } from "../../choir/mapping";
 export type { TempoPoint } from "../../score/tempo";

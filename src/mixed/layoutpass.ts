@@ -344,8 +344,9 @@ function autoMeasureSlots(score: StaffLayout, mi: number): Slot[] {
     for (const ch of md.chords) {
       if (ch.grace) continue;
       for (const n of ch.notes) {
-        if (!n.jpMelody || n.staff !== 0) continue;
-        const ink = jianpuColumnReach(eng, n);
+        const isDivisiSec = n.staff === 0 && !n.jpMelody && ch.src.voice > 1 && Boolean(n.src?.pitch);
+        if ((!n.jpMelody && !isDivisiSec) || n.staff !== 0) continue;
+        const ink = jianpuColumnReach(eng, n, isDivisiSec);
         if (ink.isEmpty) continue;
         const key = ch.offset.toString();
         const r = jpReach.get(key) ?? { left: 0, right: 0, dashHalf: 0, count: 0 };

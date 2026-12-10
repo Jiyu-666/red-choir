@@ -438,6 +438,9 @@ function fullLayoutCacheKey(core, sourceOrDoc, doc, opts, view, widthPt, heightP
   const marginsSig = Array.isArray(opts.marginsPt) ? opts.marginsPt.join(',') : 'default';
   const jianpuSig = Array.isArray(opts.jianpuParts) ? opts.jianpuParts.join(',') : (opts.jianpuParts ?? '');
   const focusSig = opts.focusPartIndices ? [...opts.focusPartIndices].join(',') : 'undef';
+  const subVoicesSig = opts.subVoices && typeof opts.subVoices === 'object'
+    ? ROLES.filter((r) => opts.subVoices[r] === 2).map((r) => `${r}:2`).join(',')
+    : '';
   const hiddenSig = opts.hiddenParts ? [...opts.hiddenParts].sort((a, b) => a - b).join(',') : 'undef';
   const choirSig = [
     choirLayout?.staffMm ?? '',
@@ -472,6 +475,7 @@ function fullLayoutCacheKey(core, sourceOrDoc, doc, opts, view, widthPt, heightP
     pianoSig,
     opts.showPiano === undefined ? 'undef' : String(opts.showPiano),
     focusSig,
+    subVoicesSig,
     opts.dynamicJianpuSpacing === undefined ? 'undef' : Boolean(opts.dynamicJianpuSpacing),
     choirSig,
     hiddenSig,
@@ -497,6 +501,24 @@ function layoutFullScoreWithCore(core, sourceOrDoc, options) {
   const hit = lruGet(fullLayoutCache, cacheKey);
   if (hit) return { ...hit };
 
+  let jianpuVoiceByPart;
+  if (opts.subVoices && typeof opts.subVoices === 'object') {
+    const map = {};
+    const docParts = doc.songs?.[0]?.parts || [];
+    if (sourceOrDoc?.partScope === 'choir') {
+      ROLES.forEach((role, idx) => {
+        if (opts.subVoices[role] === 2) map[idx] = 2;
+      });
+    } else if (sourceOrDoc?.mapping?.bindings?.length) {
+      for (const b of sourceOrDoc.mapping.bindings) {
+        if (!b || opts.subVoices[b.role] !== 2) continue;
+        const idx = docParts.findIndex((pt) => pt.id === b.partId);
+        if (idx >= 0) map[idx] = 2;
+      }
+    }
+    if (Object.keys(map).length) jianpuVoiceByPart = map;
+  }
+
   const result = core.layoutChoirPages({
     doc,
     view,
@@ -509,6 +531,7 @@ function layoutFullScoreWithCore(core, sourceOrDoc, options) {
     lyricPt: opts.lyricPt,
     jianpuParts: opts.jianpuParts,
     solfegeMode,
+    jianpuVoiceByPart,
     pianoPartIds: opts.pianoPartIds ?? sourceOrDoc?.pianoPartIds,
     showPiano: opts.showPiano,
     focusPartIndices: opts.focusPartIndices,

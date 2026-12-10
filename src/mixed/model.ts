@@ -3302,6 +3302,8 @@ export class MixedOptions {
   solfegeMode?: SolfegeMode;
   /** Zero-based layout part indices. When omitted, use the original staff spacing. */
   jianpuPadParts?: ReadonlySet<number>;
+  /** Part index -> preferred Jianpu melody voice (1 or 2). Defaults to minimal voice (1). */
+  jianpuVoiceByPart?: Readonly<Record<number, 1 | 2>>;
 
   // Engraver（model.hpp:1049）常量原样照搬
   mixStaffHeight = 30;

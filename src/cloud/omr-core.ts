@@ -144,7 +144,8 @@ function draftMappingOf(doc: ScoreDoc, revision: string) {
   const unison = lanes.length > 0 && lanes.length < ROLES.length;
   const bindings: ChoirMapping["bindings"] = [];
   for (const { role, lane: suggested } of suggestions) {
-    const unused = lanes.find((lane) => !bindings.some((binding) => sameLane(binding, lane)));
+    const unused = lanes.find((lane) => lane.voice === 1 && !bindings.some((binding) => sameLane(binding, lane)))
+      || lanes.find((lane) => !bindings.some((binding) => sameLane(binding, lane)));
     const preferred = suggested && !pianoPartIds.includes(suggested.partId) ? suggested : null;
     const lane = preferred ?? unused ?? (unison ? lanes[lanes.length - 1] : undefined);
     if (!lane) continue;
