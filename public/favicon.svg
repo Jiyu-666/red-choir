@@ -1,3 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512"><defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#edf1f8"/></linearGradient><clipPath id="cl"><rect width="512" height="512" rx="114"/></clipPath></defs>
-<g clip-path="url(#cl)"><rect width="512" height="512" fill="url(#bg)"/><g transform="translate(256,256) scale(1.2427) translate(-256,-256)"><rect x="50" y="136.5" width="412" height="15" fill="#1a62d0" opacity="0.48"/><rect x="50" y="192.5" width="412" height="15" fill="#1a62d0" opacity="0.48"/><rect x="50" y="248.5" width="412" height="15" fill="#1a62d0" opacity="0.48"/><rect x="50" y="304.5" width="412" height="15" fill="#1a62d0" opacity="0.48"/><rect x="50" y="360.5" width="412" height="15" fill="#1a62d0" opacity="0.48"/><g transform="translate(240,312)" fill="#1a62d0"><path fill-rule="evenodd" d="M92.09 -33.52 A98 68 -20 1 1 -92.09 33.52 A98 68 -20 1 1 92.09 -33.52 Z M59.69 -40.26 A72 33 -34 1 0 -59.69 40.26 A72 33 -34 1 0 59.69 -40.26 Z"/><g transform="skewX(-11)"><path d="M66 -196 L96 -201 L96 26 C96 50 116 54 140 38 L149 53 C108 84 66 72 66 30 Z"/><path d="M96 -201 L24 -186 L24 -168 L66 -172 Z"/></g></g></g></g>
-<rect x="3" y="3" width="506" height="506" rx="111" fill="none" stroke="#c9d3e3" stroke-width="6"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ce3b30"/>
+      <stop offset="100%" stop-color="#76131a"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#g)"/>
+  <g stroke="#fff4eb" stroke-opacity="0.25" stroke-width="1.2">
+    <line x1="12" y1="24" x2="52" y2="24"/>
+    <line x1="10" y1="30" x2="54" y2="30"/>
+    <line x1="10" y1="36" x2="54" y2="36"/>
+    <line x1="12" y1="42" x2="52" y2="42"/>
+  </g>
+  <circle cx="25" cy="40" r="6" fill="#fffaf5"/>
+  <rect x="29.5" y="16" width="3.5" height="24" rx="1.75" fill="#fffaf5"/>
+  <path d="M31 16 L46 13 V20 L31 23 Z" fill="#fffaf5"/>
+  <circle cx="42" cy="36" r="5.5" fill="#fffaf5"/>
+  <rect x="45.5" y="14" width="3.5" height="22" rx="1.75" fill="#fffaf5"/>
+</svg>

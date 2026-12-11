@@ -59,7 +59,7 @@ npm run mobile:sync
 
 ## 4. 上架前最后待办（仅需你准备的素材）
 
-- [ ] 准备一张 1024×1024 无透明底 App 图标（替换 `ios/App/App/Assets.xcassets/AppIcon.appiconset/` 与 `android/app/src/main/res/mipmap-*/` 默认图标）
+- [x] 准备一张 1024×1024 无透明底 App 图标（已生成并替换）（替换 `ios/App/App/Assets.xcassets/AppIcon.appiconset/` 与 `android/app/src/main/res/mipmap-*/` 默认图标）
 - [ ] 在 Mac 安装完整 Xcode 并登录 Apple Developer 账号（\$99/年）
 - [ ] 注册 Google Play Console 账号（\$25 一次性）
 - [ ] 用 iPhone 6.7" 模拟器 / 真机截 3–5 张实机功能截图上传商店详情页
